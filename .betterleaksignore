@@ -1,0 +1,4 @@
+# Accepted Betterleaks findings, one fingerprint (commit:file:rule:line) per line, each with a
+# comment above it giving the reason. Only test fixtures, placeholders and secrets already
+# rotated belong here: rotate a real secret at its issuer first, as it stays in history.
+# A value public by design is marked `gitleaks:allow` on its own line instead.
