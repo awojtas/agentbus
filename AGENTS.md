@@ -1,0 +1,64 @@
+# AGENTS.md
+
+This file provides guidance to Agents (Claude Code, Copilot, Cursor, Codex, etc.) when working with code in this repository.
+
+## Project Overview
+
+agentbus lets agent sessions (Claude Code, Codex, OpenCode) on any workstation list each other, message each other and reply. A broker holds every message and its thread; a daemon on each workstation delivers messages into its sessions through each harness's own path; a CLI (and an MCP server wrapping it) is how a session sends. Spammy's relay mounts the broker and its listener runs the daemon; the package also runs standalone. The design and its phases are in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); this repo's own contracts are in [`docs/api.md`](docs/api.md).
+
+Workstations are Ubuntu (directly or under WSL) and native Windows. Every piece runs on both: no Linux-only code (Unix permissions, `tmux`, systemd) without its Windows counterpart in the same change, and CI tests both.
+
+**Repo posture:** Young — agent-written, no settled house standards; existing patterns aren't authoritative, so fix them up to standard. Not yet deployed. Once Spammy ships it, workstations and the relay update at different times, so the wire contract stays compatible across one minor protocol version. The Go packages are imported by Spammy, so an exported API change lands with the Spammy change that follows it.
+
+## Documentation Guidelines
+
+Keep documentation concise and focused.
+
+- **Comment the *why*, not the *what*.** Code should be self-documenting; add a comment only for a non-obvious decision, gotcha, or constraint — never to restate what the code does, and never as a changelog ("now using X instead of Y"), which git already holds.
+- Markdown files in the **repo root** are limited to `README.md`, `AGENTS.md`, and `CLAUDE.md`. Everything else lives under `/docs`.
+- Filenames are kebab-case and descriptive.
+- **Never embed counts in prose or docs.** Counts go stale the moment a list changes. Exception: numbered steps.
+
+## Debugging and Troubleshooting Principles
+
+1. **Start with discovery, not theory.** Verify what exists before assuming.
+2. **Verify assumptions before building solutions.** Prove it with a simple command first.
+3. **Reset when stuck.** After 2–3 failed attempts, list assumptions, verify each one, start fresh.
+
+## Agent Guidelines
+
+- Don't add features, refactor, or introduce abstractions beyond what the task requires.
+- **Minimal parameters.** A value that can come from config comes from config, not a parameter.
+- Validate at system boundaries (the local API, the broker's routes, harness output). Trust internal code.
+- Don't create new GitHub issue labels; surface the gap instead.
+
+## Adding Third-Party Packages
+
+Verify the package exists and exports what you think it does, prefer the standard library, and build and test after adding. No cgo: SQLite is the pure-Go `modernc.org/sqlite`.
+
+## Security
+
+- No hardcoded secrets.
+- Parameterised SQL only.
+- The local API trusts the operating system's user boundary: its socket directory is readable by the current user only (mode 0700, or a protected DACL on Windows). The loopback fallback adds a bearer token.
+- A sender's identity is what its environment claims; the broker records it as claimed.
+- Bound everything a sender controls: message size, queue length, wait times.
+
+## Seats
+
+extra: principal-engineer
+skip: coordinator, session-manager, issue-manager, architect-planner, ci-engineer, ux-designer, work-checker, shell
+
+## Merge policy
+
+auto
+
+## Development Commands
+
+```bash
+go build ./...
+go vet ./...
+gofmt -l .
+go test -race ./...
+GOOS=windows go vet ./...
+```

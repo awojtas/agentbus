@@ -1,0 +1,58 @@
+# OS
+.DS_Store
+Thumbs.db
+nul
+
+# Editors / IDEs
+.idea/
+.vscode/settings.json
+*.iml
+*.ipr
+*.iws
+.history
+.atom/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Env / secrets
+.env
+.env.local
+.env.*.local
+.secrets/
+*-key.json
+
+# Tool caches
+.eslintcache
+.cache/
+
+# Build / deps (common defaults — extend per stack)
+/relay
+*.db
+*.db-shm
+*.db-wal
+node_modules/
+dist/
+npm-dist/
+build/
+out/
+
+# Claude Code — temp files, worktrees, and personal settings.
+# .claude/settings.json is the SHARED file and stays tracked; only the .local one is personal.
+tmpclaude-*-cwd
+tmpclaude*
+.claude/worktrees/
+.claude/settings.local.json
+
+# Screenshots dumped at repo root (Playwright MCP, ad-hoc debugging)
+/*.png
+/*.jpeg
+/*.jpg
+
+# Page tests
+/test/page/test-results/
+/test/page/playwright-report/

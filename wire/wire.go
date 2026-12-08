@@ -1,0 +1,177 @@
+// Package wire holds the types the CLI, the daemon and the broker exchange. The contracts that use
+// them are in docs/api.md.
+package wire
+
+import "time"
+
+// ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
+// major version at its own minor or the one before, so the package and its hosts can update apart.
+const ProtocolVersion = "1.0"
+
+// ProtocolHeader carries ProtocolVersion.
+const ProtocolHeader = "Agentbus-Protocol"
+
+// MaxText bounds a message's text in bytes.
+const MaxText = 16 << 10
+
+// SendWait is how long a send waits for its delivery result before reporting the message as queued.
+const SendWait = 30 * time.Second
+
+type Harness string
+
+const (
+	HarnessClaude   Harness = "claude"
+	HarnessCodex    Harness = "codex"
+	HarnessOpenCode Harness = "opencode"
+	HarnessOther    Harness = "other"
+)
+
+type SessionStatus string
+
+const (
+	StatusIdle SessionStatus = "idle"
+	StatusBusy SessionStatus = "busy"
+	// StatusGone is a session whose process has exited; it stays listed so its threads still resolve.
+	StatusGone SessionStatus = "gone"
+)
+
+// Session is a registered session as the broker lists it.
+type Session struct {
+	ID       string        `json:"id"`
+	Host     string        `json:"host"`
+	Title    string        `json:"title"`
+	Group    string        `json:"group,omitempty"`
+	Harness  Harness       `json:"harness"`
+	ParentID string        `json:"parentId,omitempty"`
+	Status   SessionStatus `json:"status"`
+	LastSeen time.Time     `json:"lastSeen"`
+}
+
+// Registration is what a session's hook or plugin sends its host's daemon. Registering again with
+// the same ID replaces the earlier registration, handle included.
+type Registration struct {
+	ID       string  `json:"id"`
+	Title    string  `json:"title"`
+	Group    string  `json:"group,omitempty"`
+	Harness  Harness `json:"harness"`
+	ParentID string  `json:"parentId,omitempty"`
+	Handle   Handle  `json:"handle"`
+}
+
+// Handle is how the daemon reaches a session. It stays on the session's host: the broker never
+// stores it.
+type Handle struct {
+	ClaudeSocket    string `json:"claudeSocket,omitempty"`
+	ClaudeToken     string `json:"claudeToken,omitempty"`
+	PID             int    `json:"pid,omitempty"`
+	CodexThread     string `json:"codexThread,omitempty"`
+	OpenCodeSession string `json:"openCodeSession,omitempty"`
+	Pane            string `json:"pane,omitempty"`
+}
+
+type Kind string
+
+const (
+	KindMessage Kind = "message"
+	// KindCompletion is a child's done line, routed to its parent.
+	KindCompletion Kind = "completion"
+	// KindProgress is a child's turn that ended with neither a done line nor a question; the parent
+	// reads it without being woken.
+	KindProgress Kind = "progress"
+)
+
+type State string
+
+const (
+	StateQueued    State = "queued"
+	StateDelivered State = "delivered"
+	// StateHeld is waiting on the recipient's owner to approve it (Claude Code's hold).
+	StateHeld        State = "held"
+	StateFailed      State = "failed"
+	StateUnconfirmed State = "unconfirmed"
+)
+
+// Message is one message in a thread, with its delivery state.
+type Message struct {
+	ID        string    `json:"id"`
+	Thread    string    `json:"thread"`
+	From      string    `json:"from"`
+	FromHost  string    `json:"fromHost"`
+	FromTitle string    `json:"fromTitle"`
+	To        string    `json:"to"`
+	ToHost    string    `json:"toHost"`
+	ToTitle   string    `json:"toTitle"`
+	Kind      Kind      `json:"kind"`
+	Urgent    bool      `json:"urgent,omitempty"`
+	Text      string    `json:"text"`
+	State     State     `json:"state"`
+	Reason    string    `json:"reason,omitempty"`
+	Sent      time.Time `json:"sent"`
+	Updated   time.Time `json:"updated"`
+}
+
+// Identity is the environment a CLI found itself in: the values of the variables the daemon's
+// config names (Config.IdentityVars). The daemon resolves it to a session ID.
+type Identity map[string]string
+
+// Config is what the daemon tells a client about itself.
+type Config struct {
+	Protocol     string   `json:"protocol"`
+	Host         string   `json:"host"`
+	IdentityVars []string `json:"identityVars"`
+}
+
+// SendRequest asks the daemon to send a message. To is a title or host/title for a new thread;
+// Thread instead replies on an existing one, to its other participant.
+type SendRequest struct {
+	ID     string   `json:"id"`
+	From   Identity `json:"from"`
+	To     string   `json:"to,omitempty"`
+	Thread string   `json:"thread,omitempty"`
+	Kind   Kind     `json:"kind"`
+	Urgent bool     `json:"urgent,omitempty"`
+	Text   string   `json:"text"`
+}
+
+// InboxRequest asks for the caller's recent messages, sent and received, newest first.
+type InboxRequest struct {
+	From  Identity `json:"from"`
+	Limit int      `json:"limit,omitempty"`
+}
+
+// ChildrenRequest asks for the sessions whose ParentID is the caller.
+type ChildrenRequest struct {
+	From Identity `json:"from"`
+}
+
+// Child is one child session with its latest completion and progress, if any.
+type Child struct {
+	Session        Session  `json:"session"`
+	LastCompletion *Message `json:"lastCompletion,omitempty"`
+	LatestProgress *Message `json:"latestProgress,omitempty"`
+}
+
+// ErrorCode names a refusal a client can act on.
+type ErrorCode string
+
+const (
+	ErrBadRequest    ErrorCode = "bad_request"
+	ErrProtocol      ErrorCode = "protocol"
+	ErrUnknownSender ErrorCode = "unknown_sender"
+	ErrUnknownTo     ErrorCode = "unknown_recipient"
+	// ErrAmbiguous is a title more than one session has; Candidates lists them, to pin with host/title.
+	ErrAmbiguous     ErrorCode = "ambiguous_title"
+	ErrUnknownThread ErrorCode = "unknown_thread"
+	ErrTooLarge      ErrorCode = "too_large"
+	ErrSelf          ErrorCode = "self"
+	ErrUnsupported   ErrorCode = "unsupported"
+)
+
+// Error is the body of every non-2xx response.
+type Error struct {
+	Code       ErrorCode `json:"code"`
+	Message    string    `json:"message"`
+	Candidates []Session `json:"candidates,omitempty"`
+}
+
+func (e *Error) Error() string { return e.Message }
