@@ -130,6 +130,12 @@ type harness struct {
 
 func start(t *testing.T) *harness {
 	t.Helper()
+	return startWith(t, nil)
+}
+
+// startWith starts a daemon whose config discover, when not nil, lists the host's own sessions.
+func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration, error)) *harness {
+	t.Helper()
 	claudeReceiptWait = 300 * time.Millisecond
 	t.Setenv("XDG_RUNTIME_DIR", shortDir(t))
 	store, err := broker.Open(filepath.Join(t.TempDir(), "bus.db"))
@@ -144,7 +150,7 @@ func start(t *testing.T) *harness {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, Config{Host: "h1", IdentityVars: []string{idVar}, Broker: client.NewBroker(bs.Client(), bs.URL, "")}, dir, claudeDir)
+		done <- run(ctx, Config{Host: "h1", IdentityVars: []string{idVar}, Broker: client.NewBroker(bs.Client(), bs.URL, ""), Discover: discover}, dir, claudeDir)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -331,5 +337,20 @@ func waitState(t *testing.T, store *broker.Store, id string, want wire.State) wi
 			t.Fatalf("state = %s (%q), want %s", m.State, m.Reason, want)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestMessageBeingDeliveredIsntQueuedAgain(t *testing.T) {
+	d := &daemon{
+		seen:   map[string]time.Time{"busy": {}, "old": time.Now().Add(-2 * seenFor)},
+		queues: map[string][]wire.Message{}, running: map[string]bool{"r": true},
+	}
+	// The recipient's delivery is running, so enqueue only adds to its queue.
+	d.enqueue(context.Background(), []wire.Message{{ID: "busy", To: "r"}, {ID: "old", To: "r"}})
+	if q := d.queues["r"]; len(q) != 1 || q[0].ID != "old" {
+		t.Fatalf("queue = %+v, want only the message whose result is long past", q)
+	}
+	if _, ok := d.seen["busy"]; !ok {
+		t.Error("forgot a message still being delivered")
 	}
 }
