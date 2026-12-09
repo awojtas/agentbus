@@ -116,6 +116,8 @@ type fakeCodex struct {
 	rollout string
 	mu      sync.Mutex
 	listed  bool
+	// parent is the session that launched it, if any.
+	parent string
 }
 
 func newFakeCodex(t *testing.T) *fakeCodex {
@@ -135,7 +137,7 @@ func newFakeCodex(t *testing.T) *fakeCodex {
 }
 
 func (f *fakeCodex) registration() wire.Registration {
-	return wire.Registration{ID: "thread-1", Title: "cx", Harness: wire.HarnessCodex,
+	return wire.Registration{ID: "thread-1", Title: "cx", Harness: wire.HarnessCodex, ParentID: f.parent,
 		Handle: wire.Handle{CodexThread: "thread-1", CodexRollout: f.rollout}}
 }
 
@@ -364,5 +366,50 @@ func TestCodexNeedsItsThread(t *testing.T) {
 	var we *wire.Error
 	if !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
 		t.Fatalf("err = %v, want bad_request", err)
+	}
+}
+
+func TestCodexChildReportsItsTurnsToItsParent(t *testing.T) {
+	old := reportPoll
+	reportPoll = 20 * time.Millisecond
+	t.Cleanup(func() { reportPoll = old })
+	f := newFakeCodex(t)
+	f.parent = "s1"
+	// A turn that ended before the daemon first saw the child is still reported.
+	f.write(`{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Wrote the parser."}}`)
+	h := f.startCodex(t)
+	time.Sleep(20 * reportPoll)
+
+	f.write(
+		`{"type":"event_msg","payload":{"type":"task_started"}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t2","last_agent_message":"Done.\n===AGENTDECK_DONE=== status=ok summary=parser merged"}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t3","last_agent_message":null}}`,
+	)
+	var msgs []wire.Message
+	deadline := time.Now().Add(5 * time.Second)
+	for len(msgs) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("reports = %+v, want two", msgs)
+		}
+		time.Sleep(20 * time.Millisecond)
+		all, err := h.store.Inbox(context.Background(), "s1", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs = all
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("reports = %+v, want two", msgs)
+	}
+	done, progress := msgs[0], msgs[1]
+	if progress.Kind != wire.KindProgress || progress.Urgent || progress.State != wire.StateRecorded || progress.Text != "Wrote the parser." || progress.From != "thread-1" {
+		t.Errorf("progress = %+v", progress)
+	}
+	if done.Kind != wire.KindCompletion || !done.Urgent || done.Text != "Done (ok): parser merged" || done.Thread != progress.Thread {
+		t.Errorf("completion = %+v", done)
+	}
+	kids, err := h.store.Children(context.Background(), "s1")
+	if err != nil || len(kids) != 1 || kids[0].LastCompletion == nil || kids[0].LastCompletion.ID != done.ID {
+		t.Fatalf("children = %+v, %v", kids, err)
 	}
 }

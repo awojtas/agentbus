@@ -136,6 +136,10 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.changes.bump()
+	if r.URL.Query().Get("wait") == "0" {
+		httpx.JSON(w, http.StatusOK, m)
+		return
+	}
 	t := time.NewTimer(s.sendWait)
 	defer t.Stop()
 	for m.State == wire.StateQueued {
