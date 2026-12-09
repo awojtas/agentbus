@@ -1,0 +1,25 @@
+{
+  "name": "@grainboxlimited/agentbus",
+  "version": "0.0.0",
+  "description": "Messaging between agent sessions across harnesses and hosts.",
+  "license": "MIT",
+  "homepage": "https://www.grainbox.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/awojtas/agentbus.git",
+    "directory": "npm/agentbus"
+  },
+  "bin": {
+    "agentbus": "bin/agentbus.js"
+  },
+  "files": [
+    "bin/",
+    "linux-x64/",
+    "linux-arm64/",
+    "win32-x64/",
+    "win32-arm64/"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

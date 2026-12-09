@@ -1,0 +1,176 @@
+name: Publish
+
+# Tests every pull request and push on Linux and Windows. Each push to main is the next minor
+# release: it is tagged, and its npm package, which carries the binaries for every platform, is
+# published. Pull requests build the package but publish nothing. Releasing: docs/releasing.md.
+on:
+  push:
+    branches: [main]
+    paths: ['**', '!docs/**', '!*.md']
+  # No path filter: the test jobs are required checks, and a filtered one never reports on a
+  # docs-only PR, which then waits on it for ever.
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# The Linux jobs use the homelab runners to conserve Actions minutes. To move them to GitHub's
+# runners, set the repository variable RUNNER to "ubuntu-latest", quotes included, as it is read
+# as JSON. Dependabot and fork PRs always run on GitHub's runners.
+jobs:
+  test:
+    runs-on: ${{ (github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER || '["self-hosted","homelab","e2e"]') }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          # A self-hosted runner keeps its Go caches between jobs, and restoring a snapshot over the
+          # read-only module cache fails.
+          cache: ${{ runner.environment == 'github-hosted' }}
+          # The workflow is in the key so a change to the builds below saves a fresh snapshot.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/publish.yml
+      # setup-go only saves on a new key, so the snapshot ages, and Go trims entries unused for 5 days.
+      - if: runner.environment == 'github-hosted'
+        run: find "$(go env GOCACHE)" -type f -exec touch {} +
+      - run: go vet ./...
+      - run: test -z "$(gofmt -l .)"
+      - run: go test -race ./...
+
+  # No homelab Windows runner, so GitHub's. No -race: on Windows it needs cgo and a C toolchain.
+  test-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/publish.yml
+      - run: find "$(go env GOCACHE)" -type f -exec touch {} +
+      - run: go vet ./...
+      - run: go test ./...
+
+  release:
+    needs: [test, test-windows]
+    runs-on: ${{ (github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER || '["self-hosted","homelab","e2e"]') }}
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Each push to main is the next minor release, tagged once its package is built. A re-run
+      # keeps the tag the commit already has. Other refs build as v0.0.0, which is never published.
+      - id: version
+        run: |
+          set -eu
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "version=v0.0.0" >>"$GITHUB_OUTPUT"
+            echo "new=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tags=$(git ls-remote --refs --tags origin 'refs/tags/v*' | sed 's|refs/tags/||' |
+            grep -E '\sv[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          v=$(echo "$tags" | awk -v sha="$GITHUB_SHA" '$1 == sha {print $2}' | sort -V | tail -n 1)
+          new=false
+          if [ -z "$v" ]; then
+            last=$(echo "$tags" | awk '{print $2}' | sort -V | tail -n 1)
+            if [ -z "$last" ]; then
+              v=v0.1.0
+            else
+              IFS=. read -r major minor _ <<<"${last#v}"
+              v="v$major.$((minor + 1)).0"
+            fi
+            new=true
+          fi
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+          echo "new=$new" >>"$GITHUB_OUTPUT"
+          echo "$v"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/publish.yml
+      # For npm pack.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/build-release.sh "$VERSION"
+
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: npm-dist/grainboxlimited-agentbus-*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+      - name: Tag the release
+        if: steps.version.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          git tag "$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$VERSION"
+
+      - if: github.ref == 'refs/heads/main' && vars.NPM_PUBLISH != 'true'
+        run: echo "::warning::npm publishing is off until the repository variable NPM_PUBLISH is true. The package is in this run's npm-package artifact. See docs/releasing.md."
+
+  # Off until the owner's first publish by hand, as npm trusts this workflow only for a package
+  # that already exists (docs/releasing.md).
+  publish-npm:
+    needs: release
+    if: github.ref == 'refs/heads/main' && vars.NPM_PUBLISH == 'true'
+    # npm requires a hosted runner for trusted publishing.
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+          path: npm-dist
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Publish the npm package
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -eu
+          v=${VERSION#v}
+          # A re-run skips a version an earlier attempt published, as npm refuses a version twice. The
+          # ./ matters: npm reads dir/file.tgz as a GitHub repo.
+          if npm view "@grainboxlimited/agentbus@$v" version >/dev/null 2>&1; then
+            echo "@grainboxlimited/agentbus@$v is already published"
+          else
+            npm publish "./npm-dist/grainboxlimited-agentbus-$v.tgz" --access public
+          fi

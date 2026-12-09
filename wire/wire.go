@@ -155,16 +155,20 @@ type Child struct {
 type ErrorCode string
 
 const (
-	ErrBadRequest    ErrorCode = "bad_request"
-	ErrProtocol      ErrorCode = "protocol"
+	ErrBadRequest ErrorCode = "bad_request"
+	ErrProtocol   ErrorCode = "protocol"
+	// ErrUnauthorized is a loopback request without the endpoint's bearer token.
+	ErrUnauthorized  ErrorCode = "unauthorized"
 	ErrUnknownSender ErrorCode = "unknown_sender"
 	ErrUnknownTo     ErrorCode = "unknown_recipient"
 	// ErrAmbiguous is a title more than one session has; Candidates lists them, to pin with host/title.
 	ErrAmbiguous     ErrorCode = "ambiguous_title"
 	ErrUnknownThread ErrorCode = "unknown_thread"
-	ErrTooLarge      ErrorCode = "too_large"
-	ErrSelf          ErrorCode = "self"
-	ErrUnsupported   ErrorCode = "unsupported"
+	// ErrNotFound is a session or message ID the broker has no record of.
+	ErrNotFound    ErrorCode = "not_found"
+	ErrTooLarge    ErrorCode = "too_large"
+	ErrSelf        ErrorCode = "self"
+	ErrUnsupported ErrorCode = "unsupported"
 )
 
 // Error is the body of every non-2xx response.

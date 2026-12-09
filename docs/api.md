@@ -12,7 +12,7 @@ The daemon serves HTTP on its host's local endpoint (package `local`):
 | Socket | `agentbus.sock` in that directory | The same, as `AF_UNIX` |
 | Loopback fallback | Not used | `127.0.0.1` on a random port; `endpoint.json` in the directory holds `{"url", "token"}`, and each request carries `Authorization: Bearer <token>` |
 
-The fallback is for clients that can't open a Unix socket (the OpenCode plugin, if Bun can't on
+A loopback request without the right token is 401 `unauthorized`. The fallback is for clients that can't open a Unix socket (the OpenCode plugin, if Bun can't on
 Windows). Only the daemon listens; every client dials.
 
 ## Local API (CLI and plugins to the daemon)
@@ -34,6 +34,11 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 | `POST /v1/send` | `wire.SendRequest` | `wire.Message` |
 | `POST /v1/inbox` | `wire.InboxRequest` | `[]wire.Message`, newest first |
 | `POST /v1/children` | `wire.ChildrenRequest` | `[]wire.Child` |
+
+`/v1/register`'s `id` is the session's identity: the first variable in `identityVars` that is set
+in the session's environment, so the host lists its own variable (Spammy's `SPAMMY_SESSION_ID`)
+before the harnesses' own. For Claude Code, the handle's `pid` is the number in the socket's name
+(`<pid>.sock`), since the hook's parent process is a shell.
 
 `/v1/send`:
 
@@ -63,7 +68,11 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error); 2 usage; 3 the daemon isn't running.
 
+Not in phase 1: `--urgent`, and the routing of completion and progress messages to a sender's
+parent, which arrive with completion routing in phase 3. Until then a completion needs an explicit
+`to` or `thread`.
+
 ## Broker store
 
 `broker.Store` keeps sessions, threads and messages in SQLite, migrated forward on open. It never
-stores a session's handle. A thread has exactly two participants, fixed by its first message.
+stores a session's handle. An unknown session or message ID is `not_found`. A thread has exactly two participants, fixed by its first message.
