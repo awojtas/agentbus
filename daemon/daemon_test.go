@@ -168,6 +168,19 @@ func start(t *testing.T) *harness {
 	h.register(t, wire.Registration{ID: "s1", Title: "sender", Harness: wire.HarnessOther})
 	h.register(t, wire.Registration{ID: "r1", Title: "recv", Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
+	// Registering answers before the sync loop reports to the broker.
+	deadline = time.Now().Add(5 * time.Second)
+	for _, title := range []string{"sender", "recv"} {
+		for {
+			if _, err := store.Resolve(context.Background(), title); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never reached the broker", title)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	return h
 }
 
