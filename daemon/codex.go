@@ -1,0 +1,354 @@
+package daemon
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/awojtas/agentbus/wire"
+)
+
+const (
+	// codexRPCWait bounds one exchange with a Codex app-server. Its first start on a host has taken
+	// over 12 seconds, fetching its plugin marketplaces.
+	codexRPCWait = 45 * time.Second
+	// codexTail is how much of a rollout's end is read for the session's state.
+	codexTail = 256 << 10
+	// maxRPCLine bounds one line from the app-server; a queue listing echoes every queued message.
+	maxRPCLine = 8 << 20
+)
+
+// codexBin is the Codex CLI, and codexPoll how often a delivery looks for its message in the
+// rollout. Tests replace both.
+var (
+	codexBin  = "codex"
+	codexPoll = time.Second
+)
+
+// codexAppServer is how the daemon starts its app-server: its own process, embedded, so it needs
+// no shared daemon, with hooks and notify off since it only edits a thread's queue. A thread a
+// shared daemon runs still picks the message up: the queue is kept on disk.
+var codexAppServer = []string{"app-server", "--disable", "hooks", "-c", "notify=[]"}
+
+// codex delivers through a Codex thread's queue (thread/queue/add), which Codex drains once the
+// thread's current turn ends, never during one. The protocol is in Spammy's
+// docs/inter-agent-messaging.md (Delivery, and Phase 0 findings).
+type codex struct {
+	log *slog.Logger
+	// poll is how often a delivery looks for its message in the rollout.
+	poll time.Duration
+}
+
+// codexClientID is the clientUserMessageId a message is queued with. Codex records it on the
+// user message it starts the turn with, which is how delivery is confirmed; derived from the
+// message's ID, so a redelivery after a restart finds the first one rather than queueing twice.
+func codexClientID(msgID string) string {
+	h := sha256.Sum256([]byte("agentbus:" + msgID))
+	h[6] = h[6]&0x0f | 0x80 // version 8: custom
+	h[8] = h[8]&0x3f | 0x80 // RFC 9562 variant
+	return fmt.Sprintf("%x-%x-%x-%x-%x", h[0:4], h[4:6], h[6:8], h[8:10], h[10:16])
+}
+
+// status reads whether the thread is mid-turn from the end of its rollout. A session that has
+// registered no rollout, or whose rollout doesn't exist yet, hasn't started a turn.
+func (c *codex) status(h wire.Handle) wire.SessionStatus {
+	if h.PID != 0 && !alive(h.PID) {
+		return wire.StatusGone
+	}
+	if h.CodexRollout == "" {
+		return wire.StatusIdle
+	}
+	f, err := os.Open(h.CodexRollout)
+	if err != nil {
+		return wire.StatusIdle
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return wire.StatusIdle
+	}
+	from := max(info.Size()-codexTail, 0)
+	buf := make([]byte, info.Size()-from)
+	if _, err := f.ReadAt(buf, from); err != nil && !errors.Is(err, io.EOF) {
+		return wire.StatusIdle
+	}
+	busy, seen := codexTurn(buf)
+	if !seen && from > 0 {
+		// A turn long enough to fill the tail is still running.
+		return wire.StatusBusy
+	}
+	if busy {
+		return wire.StatusBusy
+	}
+	return wire.StatusIdle
+}
+
+// codexTurn reports whether the rollout lines in b end inside a turn, and whether they hold any
+// turn event at all.
+func codexTurn(b []byte) (busy, seen bool) {
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if !bytes.Contains(line, []byte(`"event_msg"`)) {
+			continue
+		}
+		var e struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Type string `json:"type"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &e) != nil || e.Type != "event_msg" {
+			continue
+		}
+		switch e.Payload.Type {
+		case "task_started":
+			busy, seen = true, true
+		case "task_complete", "turn_aborted":
+			busy, seen = false, true
+		}
+	}
+	return busy, seen
+}
+
+// deliver queues m on the session's thread and waits until the rollout shows a turn started with
+// it. current gives the session's handle as registered now, and false once the session has gone;
+// its message is then taken back off the queue, so it can't surface when the thread is next
+// resumed. It returns StateQueued only when ctx ends first, leaving the message queued at Codex for
+// the next daemon to find.
+func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, current func() (wire.Handle, bool)) (wire.State, string) {
+	if h.CodexThread == "" {
+		return wire.StateFailed, "the session registered no Codex thread"
+	}
+	id := codexClientID(m.ID)
+	w := &rolloutWatch{want: []byte(id)}
+	if w.landed(h.CodexRollout) {
+		return wire.StateDelivered, ""
+	}
+	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m))
+	if err != nil {
+		if ctx.Err() != nil {
+			return wire.StateQueued, ""
+		}
+		return wire.StateFailed, err.Error()
+	}
+	for {
+		if !sleep(ctx, c.poll) {
+			return wire.StateQueued, ""
+		}
+		now, ok := current()
+		if ok {
+			h = now
+		}
+		if w.landed(h.CodexRollout) {
+			return wire.StateDelivered, ""
+		}
+		if ok && now.CodexThread == h.CodexThread {
+			continue
+		}
+		if err := c.withdraw(ctx, h.CodexThread, item); err != nil {
+			c.log.Warn("agentbus: taking a message back off an ended Codex thread's queue", "thread", h.CodexThread, "err", err)
+		}
+		// It may have started a turn between the last look and the withdrawal.
+		if w.landed(h.CodexRollout) {
+			return wire.StateDelivered, ""
+		}
+		return wire.StateFailed, "the session has ended"
+	}
+}
+
+// rolloutWatch looks for a user message in a rollout, reading only what was added since its last
+// look: a turn can run for an hour, and a rollout can be many megabytes.
+type rolloutWatch struct {
+	want   []byte
+	path   string
+	offset int64
+}
+
+// landed reports whether the rollout records a user message carrying w.want. Without a rollout the
+// thread has started no turn, so nothing has landed.
+func (w *rolloutWatch) landed(path string) bool {
+	if path == "" {
+		return false
+	}
+	if path != w.path {
+		w.path, w.offset = path, 0
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if _, err := f.Seek(w.offset, io.SeekStart); err != nil {
+		return false
+	}
+	r := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			// A line still being written is read again, whole, next time.
+			return false
+		}
+		w.offset += int64(len(line))
+		if bytes.Contains(line, w.want) && bytes.Contains(line, []byte(`"UserMessage"`)) {
+			return true
+		}
+	}
+}
+
+type queuedSubmission struct {
+	ID       string `json:"id"`
+	ClientID string `json:"clientUserMessageId"`
+}
+
+// enqueue queues text on thread as clientID, unless an earlier daemon already did, and returns the
+// queue item's ID.
+func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (string, error) {
+	var item string
+	err := c.rpc(ctx, func(call rpcCall) error {
+		var listed struct {
+			Data []queuedSubmission `json:"data"`
+		}
+		if err := call("thread/queue/list", map[string]any{"threadId": thread}, &listed); err != nil {
+			return err
+		}
+		for _, q := range listed.Data {
+			if q.ClientID == clientID {
+				item = q.ID
+				return nil
+			}
+		}
+		var added struct {
+			Queued queuedSubmission `json:"queuedSubmission"`
+		}
+		err := call("thread/queue/add", map[string]any{
+			"threadId":            thread,
+			"clientUserMessageId": clientID,
+			"input":               []map[string]any{{"type": "text", "text": text}},
+		}, &added)
+		item = added.Queued.ID
+		return err
+	})
+	return item, err
+}
+
+func (c *codex) withdraw(ctx context.Context, thread, item string) error {
+	return c.rpc(ctx, func(call rpcCall) error {
+		return call("thread/queue/delete", map[string]any{"threadId": thread, "queuedSubmissionId": item}, nil)
+	})
+}
+
+// rpcCall makes one JSON-RPC request and decodes its result into out, when out isn't nil.
+type rpcCall func(method string, params, out any) error
+
+// rpc starts an app-server, initializes it, runs f against it and stops it.
+func (c *codex) rpc(ctx context.Context, f func(rpcCall) error) error {
+	bin, err := exec.LookPath(codexBin)
+	if err != nil {
+		return errors.New("Codex isn't installed on this host")
+	}
+	ctx, cancel := context.WithTimeout(ctx, codexRPCWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, codexAppServer...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderr := &limitedWriter{n: 4 << 10}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start Codex's app-server: %w", err)
+	}
+	defer func() {
+		stdin.Close()
+		cancel()
+		cmd.Wait()
+	}()
+
+	enc := json.NewEncoder(stdin)
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64<<10), maxRPCLine)
+	next := 0
+	call := func(method string, params, out any) error {
+		next++
+		if err := enc.Encode(map[string]any{"id": next, "method": method, "params": params}); err != nil {
+			return fmt.Errorf("%s: %w", method, err)
+		}
+		for sc.Scan() {
+			var resp struct {
+				ID     *int            `json:"id"`
+				Method string          `json:"method"`
+				Result json.RawMessage `json:"result"`
+				Error  *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if json.Unmarshal(sc.Bytes(), &resp) != nil || resp.ID == nil || resp.Method != "" || *resp.ID != next {
+				// A notification, or a request from the server this client doesn't take.
+				continue
+			}
+			if resp.Error != nil {
+				return fmt.Errorf("Codex refused %s: %s", method, resp.Error.Message)
+			}
+			if out == nil {
+				return nil
+			}
+			return json.Unmarshal(resp.Result, out)
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("Codex's app-server didn't answer %s in time", method)
+		}
+		detail := strings.TrimSpace(stderr.String())
+		if i := strings.LastIndex(detail, "\n"); i >= 0 {
+			detail = detail[i+1:]
+		}
+		return fmt.Errorf("Codex's app-server stopped before answering %s: %s", method, detail)
+	}
+	if err := call("initialize", map[string]any{
+		"clientInfo":   map[string]string{"name": "agentbus", "version": wire.ProtocolVersion},
+		"capabilities": map[string]any{"experimentalApi": true},
+	}, nil); err != nil {
+		return err
+	}
+	if err := enc.Encode(map[string]string{"method": "initialized"}); err != nil {
+		return err
+	}
+	return f(call)
+}
+
+// limitedWriter keeps the first n bytes written to it and drops the rest. The process writes it
+// while a call reads it.
+type limitedWriter struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	n   int
+}
+
+func (l *limitedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if k := min(len(p), l.n); k > 0 {
+		l.buf.Write(p[:k])
+		l.n -= k
+	}
+	return len(p), nil
+}
+
+func (l *limitedWriter) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}

@@ -3,6 +3,7 @@
 package local
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,5 +56,24 @@ func TestEndpointFileIsUserOnly(t *testing.T) {
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("endpoint.json mode %o", fi.Mode().Perm())
+	}
+}
+
+func TestClientReportsABlockedSocket(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root connects whatever the socket's mode")
+	}
+	dir := testDir(t)
+	ln, err := Listen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	// Connecting needs write permission on the socket, so a mode of 0 refuses it as a sandbox does.
+	if err := os.Chmod(filepath.Join(dir, socketName), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Client(dir); !errors.Is(err, ErrBlocked) {
+		t.Fatalf("Client = %v, want ErrBlocked", err)
 	}
 }

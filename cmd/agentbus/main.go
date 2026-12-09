@@ -258,7 +258,8 @@ func (c *cli) register(args []string) int {
 	fs.StringVar(&r.Handle.ClaudeSocket, "claude-socket", "", "Claude Code's messaging socket (default for claude: $CLAUDE_CODE_MESSAGING_SOCKET)")
 	fs.StringVar(&r.Handle.ClaudeToken, "claude-token", "", "Claude Code's messaging token (default for claude: $CLAUDE_CODE_MESSAGING_TOKEN)")
 	fs.IntVar(&r.Handle.PID, "pid", 0, "the session's process ID (default for claude: this command's parent)")
-	fs.StringVar(&r.Handle.CodexThread, "codex-thread", "", "Codex's thread ID")
+	fs.StringVar(&r.Handle.CodexThread, "codex-thread", "", "Codex's thread ID (default for codex: $CODEX_THREAD_ID)")
+	fs.StringVar(&r.Handle.CodexRollout, "codex-rollout", "", "Codex's rollout file for the thread")
 	fs.StringVar(&r.Handle.OpenCodeSession, "opencode-session", "", "OpenCode's session ID")
 	fs.StringVar(&r.Handle.Pane, "pane", "", "the terminal pane that holds the session")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
@@ -284,6 +285,9 @@ func (c *cli) register(args []string) int {
 			r.Handle.PID = client.ClaudePID(r.Handle.ClaudeSocket, getppid)
 		}
 	}
+	if r.Harness == wire.HarnessCodex && r.Handle.CodexThread == "" {
+		r.Handle.CodexThread = getenv(c.env, "CODEX_THREAD_ID")
+	}
 	if r.Title == "" {
 		if wd, err := os.Getwd(); err == nil {
 			r.Title = filepath.Base(wd)
@@ -294,13 +298,18 @@ func (c *cli) register(args []string) int {
 		if err != nil {
 			return err
 		}
-		// The session's ID is its identity: the first of the daemon's identity variables it has.
+		// The session's ID is its identity: the first of the daemon's identity variables it has. A
+		// Codex session's is its thread, since its commands can inherit another session's variables
+		// (docs/api.md, Local API).
 		id := client.Identity(cfg.IdentityVars, c.env)
 		for _, v := range cfg.IdentityVars {
 			if id[v] != "" {
 				r.ID = id[v]
 				break
 			}
+		}
+		if r.Harness == wire.HarnessCodex {
+			r.ID = r.Handle.CodexThread
 		}
 		if r.ID == "" {
 			return fmt.Errorf("no session identity: none of %s is set", strings.Join(cfg.IdentityVars, ", "))
@@ -361,6 +370,10 @@ func (c *cli) call(f func(context.Context, *client.Client) error) int {
 	}
 	if err == nil {
 		return exitOK
+	}
+	if errors.Is(err, local.ErrBlocked) {
+		fmt.Fprintln(c.stderr, local.ErrBlocked.Error())
+		return exitRefused
 	}
 	if errors.Is(err, client.ErrNotRunning) || errors.Is(err, local.ErrNotRunning) || errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(c.stderr, client.ErrNotRunning.Error())

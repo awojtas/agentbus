@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,16 +20,21 @@ import (
 	"github.com/awojtas/agentbus/wire"
 )
 
+// syncEvery is how often the daemon reports its sessions, so the broker sees ended ones go, and a
+// Codex delivery sees its session's end. Tests shorten it.
+var syncEvery = 30 * time.Second
+
 const (
-	// syncEvery is how often the daemon reports its sessions, so the broker sees ended ones go.
-	syncEvery = 30 * time.Second
 	// idlePoll is how often a delivery waiting for its recipient to be idle looks again.
 	idlePoll = time.Second
-	// seenFor is how long a message handed to a delivery is remembered, so a poll answered before
-	// its result reached the broker doesn't deliver it twice.
+	// seenFor is how long a message is remembered once its delivery has a result, so a poll answered
+	// before the result reached the broker doesn't deliver it twice. One still being delivered is
+	// remembered however long its recipient stays busy.
 	seenFor = time.Hour
 	// maxTitle bounds a registered title.
 	maxTitle = 200
+	// discoverWait bounds one call to Config.Discover.
+	discoverWait = 20 * time.Second
 )
 
 // Config is what the daemon's host gives it.
@@ -38,6 +45,10 @@ type Config struct {
 	// own first (docs/api.md, Local API).
 	IdentityVars []string
 	Broker       *client.Broker
+	// Discover, when set, lists the sessions the host runs and can describe itself, so they need
+	// no hook to register. It is called on every report to the broker, and a session drops out
+	// when it stops being listed. A registration with the same ID takes precedence.
+	Discover func(context.Context) ([]wire.Registration, error)
 	// Log defaults to slog.Default.
 	Log *slog.Logger
 }
@@ -61,17 +72,23 @@ type daemon struct {
 	log    *slog.Logger
 	reg    *registry
 	claude *claude
+	codex  *codex
+	// synced is closed once the first report has been tried, so no message is delivered before
+	// the host's discovered sessions are known.
+	synced chan struct{}
 	// syncNow asks the sync loop to report at once.
 	syncNow chan struct{}
 	// syncMu runs one report at a time, each from a snapshot taken under it, so an older snapshot
 	// can't reach the broker after a newer one and mark a new session gone.
 	syncMu sync.Mutex
 
-	mu      sync.Mutex
-	seen    map[string]time.Time
-	queues  map[string][]wire.Message
-	running map[string]bool
-	wg      sync.WaitGroup
+	mu sync.Mutex
+	// discovered is Config.Discover's latest answer, by session ID.
+	discovered map[string]wire.Registration
+	seen       map[string]time.Time
+	queues     map[string][]wire.Message
+	running    map[string]bool
+	wg         sync.WaitGroup
 }
 
 func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
@@ -94,8 +111,10 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	}
 	d := &daemon{
 		cfg: cfg, log: log, reg: reg,
-		syncNow: make(chan struct{}, 1),
-		seen:    map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
+		syncNow: make(chan struct{}, 1), synced: make(chan struct{}),
+		codex:      &codex{log: log, poll: codexPoll},
+		discovered: map[string]wire.Registration{},
+		seen:       map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
 	}
 	d.claude = &claude{
 		dir: claudeConfigDir, receiptPath: claudeReceiptPath(dir), log: log,
@@ -135,23 +154,81 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 
 // status is a registered session's state, from its harness.
 func (d *daemon) status(r wire.Registration) wire.SessionStatus {
-	if r.Harness == wire.HarnessClaude {
+	switch r.Harness {
+	case wire.HarnessClaude:
 		return d.claude.status(r.Handle)
+	case wire.HarnessCodex:
+		return d.codex.status(r.Handle)
 	}
-	// Phase 2 delivers to Claude Code only; other harnesses are listed while their process lives.
+	// Other harnesses are listed while their process lives, and can't be delivered to yet.
 	if r.Handle.PID != 0 && !alive(r.Handle.PID) {
 		return wire.StatusGone
 	}
 	return wire.StatusIdle
 }
 
+// lookup finds a session by ID among the registered, then the discovered.
+func (d *daemon) lookup(id string) (wire.Registration, bool) {
+	if r, ok := d.reg.get(id); ok {
+		return r, true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	r, ok := d.discovered[id]
+	return r, ok
+}
+
+// discover replaces the discovered sessions with Config.Discover's answer. A failed call keeps the
+// last answer, so a session isn't reported gone because its host couldn't list it once.
+func (d *daemon) discover(ctx context.Context) {
+	if d.cfg.Discover == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, discoverWait)
+	defer cancel()
+	list, err := d.cfg.Discover(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.log.Warn("agentbus: listing the host's sessions", "err", err)
+		}
+		return
+	}
+	found := make(map[string]wire.Registration, len(list))
+	for _, r := range list {
+		if err := validRegistration(r); err != nil {
+			d.log.Warn("agentbus: the host listed a session it can't register", "id", r.ID, "err", err)
+			continue
+		}
+		found[r.ID] = r
+	}
+	d.mu.Lock()
+	d.discovered = found
+	d.mu.Unlock()
+}
+
+// sessions is every session to report: the registered, then the discovered not also registered.
+func (d *daemon) sessions() (registered, discovered []wire.Registration) {
+	registered = d.reg.all()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id, r := range d.discovered {
+		if _, ok := d.reg.get(id); !ok {
+			discovered = append(discovered, r)
+		}
+	}
+	slices.SortFunc(discovered, func(a, b wire.Registration) int { return strings.Compare(a.ID, b.ID) })
+	return registered, discovered
+}
+
 // sync drops sessions that have ended and reports the rest to the broker.
 func (d *daemon) sync(ctx context.Context) error {
 	d.syncMu.Lock()
 	defer d.syncMu.Unlock()
+	d.discover(ctx)
+	registered, discovered := d.sessions()
 	var reports []wire.Report
 	var gone []string
-	for _, r := range d.reg.all() {
+	for _, r := range registered {
 		st := d.status(r)
 		if st == wire.StatusGone {
 			gone = append(gone, r.ID)
@@ -164,6 +241,16 @@ func (d *daemon) sync(ctx context.Context) error {
 	if _, err := d.reg.remove(gone...); err != nil {
 		d.log.Warn("agentbus: saving the registry", "err", err)
 	}
+	for _, r := range discovered {
+		// The host lists only the sessions it runs, so a discovered session isn't gone while listed.
+		st := d.status(r)
+		if st == wire.StatusGone {
+			st = wire.StatusIdle
+		}
+		reports = append(reports, wire.Report{
+			ID: r.ID, Title: r.Title, Group: r.Group, Harness: r.Harness, ParentID: r.ParentID, Status: st,
+		})
+	}
 	return d.cfg.Broker.Sync(ctx, d.cfg.Host, reports)
 }
 
@@ -171,8 +258,14 @@ func (d *daemon) syncLoop(ctx context.Context) {
 	t := time.NewTicker(syncEvery)
 	defer t.Stop()
 	failing := false
+	first := true
 	for {
-		if err := d.sync(ctx); err != nil && ctx.Err() == nil {
+		err := d.sync(ctx)
+		if first {
+			close(d.synced)
+			first = false
+		}
+		if err != nil && ctx.Err() == nil {
 			if !failing {
 				d.log.Warn("agentbus: reporting sessions to the broker", "err", err)
 			}
@@ -199,6 +292,11 @@ func (d *daemon) requestSync() {
 // pollLoop long-polls the broker for this host's queued messages and hands each to its recipient's
 // queue.
 func (d *daemon) pollLoop(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-d.synced:
+	}
 	since := ""
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -224,7 +322,7 @@ func (d *daemon) enqueue(ctx context.Context, msgs []wire.Message) {
 	defer d.mu.Unlock()
 	now := time.Now()
 	for id, t := range d.seen {
-		if now.Sub(t) > seenFor {
+		if !t.IsZero() && now.Sub(t) > seenFor {
 			delete(d.seen, id)
 		}
 	}
@@ -232,7 +330,8 @@ func (d *daemon) enqueue(ctx context.Context, msgs []wire.Message) {
 		if _, ok := d.seen[m.ID]; ok {
 			continue
 		}
-		d.seen[m.ID] = now
+		// The zero time marks a delivery in progress; deliverAll stamps it with the result.
+		d.seen[m.ID] = time.Time{}
 		d.queues[m.To] = append(d.queues[m.To], m)
 		if !d.running[m.To] {
 			d.running[m.To] = true
@@ -266,6 +365,9 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 			d.mu.Unlock()
 			continue
 		}
+		d.mu.Lock()
+		d.seen[m.ID] = time.Now()
+		d.mu.Unlock()
 		d.report(m.ID, st, reason)
 	}
 }
@@ -274,11 +376,19 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 // StateQueued only when ctx ends first.
 func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, string) {
 	for {
-		r, ok := d.reg.get(m.To)
+		r, ok := d.lookup(m.To)
 		if !ok {
 			return wire.StateFailed, "the session isn't registered on " + d.cfg.Host
 		}
-		if r.Harness != wire.HarnessClaude {
+		switch r.Harness {
+		case wire.HarnessClaude:
+		case wire.HarnessCodex:
+			// Codex holds a queued message until the thread's turn ends, so it isn't waited for here.
+			return d.codex.deliver(ctx, r.Handle, m, func() (wire.Handle, bool) {
+				now, ok := d.lookup(m.To)
+				return now.Handle, ok && d.codex.status(now.Handle) != wire.StatusGone
+			})
+		default:
 			return wire.StateFailed, fmt.Sprintf("agentbus can't deliver to %s sessions yet", r.Harness)
 		}
 		switch d.claude.status(r.Handle) {

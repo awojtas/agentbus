@@ -62,7 +62,11 @@ func validRegistration(r wire.Registration) error {
 		if r.Handle.ClaudeSocket == "" || r.Handle.PID <= 0 {
 			return bad("a Claude Code session needs its messaging socket and process ID")
 		}
-	case wire.HarnessCodex, wire.HarnessOpenCode, wire.HarnessOther:
+	case wire.HarnessCodex:
+		if r.Handle.CodexThread == "" {
+			return bad("a Codex session needs its thread ID")
+		}
+	case wire.HarnessOpenCode, wire.HarnessOther:
 	default:
 		return bad("unknown harness " + string(r.Harness))
 	}
@@ -94,7 +98,7 @@ func (d *daemon) handleUnregister(w http.ResponseWriter, r *http.Request) {
 func (d *daemon) sender(id wire.Identity) (string, error) {
 	for _, v := range d.cfg.IdentityVars {
 		if val := id[v]; val != "" {
-			if _, ok := d.reg.get(val); ok {
+			if _, ok := d.lookup(val); ok {
 				return val, nil
 			}
 			return "", &wire.Error{Code: wire.ErrUnknownSender, Message: "this session (" + val + ") isn't registered with agentbus on " + d.cfg.Host}

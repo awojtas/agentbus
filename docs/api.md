@@ -40,7 +40,10 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 `/v1/register`'s `id` is the session's identity: the first variable in `identityVars` that is set
 in the session's environment, so the host lists its own variable (Spammy's `SPAMMY_SESSION_ID`)
 before the harnesses' own. For Claude Code, the handle's `pid` is the number in the socket's name
-(`<pid>.sock`), since the hook's parent process is a shell.
+(`<pid>.sock`), since the hook's parent process is a shell. A Codex session's `id` is its thread
+(`handle.codexThread`, required), and a host lists `CODEX_THREAD_ID` first: a Codex thread run by
+Codex's shared app-server daemon runs its commands in the daemon's environment, which holds the
+variables of whichever session started the daemon, and only `CODEX_THREAD_ID` is the thread's own.
 
 `/v1/send`:
 
@@ -83,10 +86,15 @@ listener) runs it. It keeps its registrations in `registry.json` in its director
 daemon still reaches sessions registered before it, and every 30 seconds, and on each change, it
 reports them to the broker, leaving out any whose process has ended.
 
+A host that runs sessions itself can list them with `Config.Discover`, so they need no hook to
+register: each report calls it, a session it stops listing is reported gone, and a registration
+with the same ID takes precedence. A failed call keeps its last answer. No message is delivered
+before the first report, so a restarted daemon knows its discovered sessions first.
+
 Delivery: the daemon long-polls `pending` and keeps one queue per recipient, delivering in order and
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
 until the broker takes it; a message is remembered for an hour so a poll answered before its result
-landed doesn't deliver it twice. Phase 2 delivers to Claude Code only; a message to any other
+landed doesn't deliver it twice. It delivers to Claude Code and Codex; a message to any other
 harness fails with the reason.
 
 Claude Code: the daemon reads the session's status from `sessions/<pid>.json` in Claude Code's
@@ -96,6 +104,18 @@ describes, claiming no permission mode. It listens for receipts on `cc-socks/<it
 `$XDG_RUNTIME_DIR` (or `claude-<pid>.sock` in its own directory without one), since Claude Code
 writes a receipt only to the process that sent the message. A held receipt within 3 seconds makes
 the answer `held`, and a later receipt updates it; no receipt means delivered.
+
+Codex: the daemon starts its own `codex app-server` (embedded, with hooks and notify off) and calls
+`thread/queue/add`. Codex keeps the queue on disk and starts a turn with the message once the
+thread's current turn ends, never during one, whether the thread runs in its TUI or in Codex's
+shared daemon. The message's `clientUserMessageId` is a UUID derived from its ID, and delivered
+means the thread's rollout records a user message carrying it. Before queueing, the daemon looks for
+that ID in the rollout and in the queue (`thread/queue/list`), so a message a stopped daemon left
+queued isn't queued twice. While it waits, a session that stops being listed, or whose process
+ends, has its message taken back off the queue (`thread/queue/delete`) and fails with "the session
+has ended", so it can't surface when the thread is next resumed. The session's status is read from
+the end of its rollout: busy after a `task_started` event, idle after `task_complete` or
+`turn_aborted`.
 
 ## CLI
 
@@ -111,7 +131,8 @@ the answer `held`, and a later receipt updates it; no receipt means delivered.
 | `children` | The caller's children, their last completion and latest progress |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
-standard error); 2 usage; 3 the daemon isn't running.
+standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without
+network access); 2 usage; 3 the daemon isn't running.
 
 Not in phase 1: `--urgent`, and the routing of completion and progress messages to a sender's
 parent, which arrive with completion routing in phase 3. Until then a completion needs an explicit

@@ -34,6 +34,10 @@ const (
 // ErrNotRunning is returned by Client when no daemon answers in dir.
 var ErrNotRunning = errors.New("agentbus daemon is not running")
 
+// ErrBlocked is returned by Client when the daemon's socket is there but this process may not
+// connect to it: a sandbox, such as Codex's without network access, refuses the connection.
+var ErrBlocked = errors.New("this process may not connect to the agentbus daemon; a sandbox may be blocking it")
+
 // Listen makes dir user-only and listens on its socket. It refuses with an error if a daemon
 // already answers there, and removes a socket nothing answers on.
 func Listen(dir string) (net.Listener, error) {
@@ -156,6 +160,9 @@ func Client(dir string) (*http.Client, string, error) {
 	}
 	ep, err := readEndpoint(filepath.Join(dir, endpointName))
 	if err != nil {
+		if errors.Is(sockErr, os.ErrPermission) {
+			return nil, "", fmt.Errorf("%w: %v", ErrBlocked, sockErr)
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", fmt.Errorf("%w: %v", ErrNotRunning, sockErr)
 		}

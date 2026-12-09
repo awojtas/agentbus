@@ -65,10 +65,12 @@ type Registration struct {
 // Handle is how the daemon reaches a session. It stays on the session's host: the broker never
 // stores it.
 type Handle struct {
-	ClaudeSocket    string `json:"claudeSocket,omitempty"`
-	ClaudeToken     string `json:"claudeToken,omitempty"`
-	PID             int    `json:"pid,omitempty"`
-	CodexThread     string `json:"codexThread,omitempty"`
+	ClaudeSocket string `json:"claudeSocket,omitempty"`
+	ClaudeToken  string `json:"claudeToken,omitempty"`
+	PID          int    `json:"pid,omitempty"`
+	CodexThread  string `json:"codexThread,omitempty"`
+	// CodexRollout is the thread's rollout file, where its turns and delivered messages show.
+	CodexRollout    string `json:"codexRollout,omitempty"`
 	OpenCodeSession string `json:"openCodeSession,omitempty"`
 	Pane            string `json:"pane,omitempty"`
 }
