@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -37,16 +36,6 @@ const requestTimeout = wire.SendWait + 15*time.Second
 
 // getppid is replaced in tests.
 var getppid = os.Getppid
-
-// claudePID is the Claude Code process behind a session: its messaging socket is named <pid>.sock.
-// A hook runs through a shell, so this command's parent is the shell, not Claude; the parent is
-// only the fallback.
-func claudePID(socket string) int {
-	if pid, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(socket), ".sock")); err == nil && pid > 0 {
-		return pid
-	}
-	return getppid()
-}
 
 const usage = `usage: agentbus <command> [flags]
 
@@ -284,14 +273,15 @@ func (c *cli) register(args []string) int {
 		return exitUsage
 	}
 	if r.Harness == wire.HarnessClaude {
+		h := client.ClaudeHandle(c.env, getppid)
 		if r.Handle.ClaudeSocket == "" {
-			r.Handle.ClaudeSocket = getenv(c.env, "CLAUDE_CODE_MESSAGING_SOCKET")
+			r.Handle.ClaudeSocket = h.ClaudeSocket
 		}
 		if r.Handle.ClaudeToken == "" {
-			r.Handle.ClaudeToken = getenv(c.env, "CLAUDE_CODE_MESSAGING_TOKEN")
+			r.Handle.ClaudeToken = h.ClaudeToken
 		}
 		if r.Handle.PID == 0 {
-			r.Handle.PID = claudePID(r.Handle.ClaudeSocket)
+			r.Handle.PID = client.ClaudePID(r.Handle.ClaudeSocket, getppid)
 		}
 	}
 	if r.Title == "" {

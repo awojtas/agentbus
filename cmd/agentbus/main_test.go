@@ -42,11 +42,11 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/v1/config":
-		reply(200, wire.Config{Protocol: wire.ProtocolVersion, Host: "dev01", IdentityVars: []string{"SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
+		reply(200, wire.Config{Protocol: wire.ProtocolVersion, Host: "host1", IdentityVars: []string{"SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
 	case "/v1/sessions":
 		reply(200, []wire.Session{
-			{ID: "s1", Host: "dev01", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
-			{ID: "s2", Host: "dev04", Title: "bob", Harness: wire.HarnessCodex, Status: wire.StatusBusy},
+			{ID: "s1", Host: "host1", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+			{ID: "s2", Host: "host2", Title: "bob", Harness: wire.HarnessCodex, Status: wire.StatusBusy},
 		})
 	case "/v1/send":
 		var req wire.SendRequest
@@ -57,7 +57,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(403, wire.Error{Code: wire.ErrUnknownSender, Message: "this session isn't registered"})
 		case req.To == "bob":
 			reply(409, wire.Error{Code: wire.ErrAmbiguous, Message: `more than one session is titled "bob"`,
-				Candidates: []wire.Session{{Host: "dev01", Title: "bob"}, {Host: "dev04", Title: "bob"}}})
+				Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
 		case req.Thread == "nope":
 			reply(404, wire.Error{Code: wire.ErrUnknownThread, Message: "no thread nope"})
 		default:
@@ -71,16 +71,16 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req wire.InboxRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		d.inboxes = append(d.inboxes, req)
-		reply(200, []wire.Message{{ID: "m1", Thread: "t1", FromHost: "dev01", FromTitle: "alice", ToHost: "dev04",
+		reply(200, []wire.Message{{ID: "m1", Thread: "t1", FromHost: "host1", FromTitle: "alice", ToHost: "host2",
 			ToTitle: "bob", Kind: wire.KindMessage, Text: "hello\nsecond line", State: wire.StateQueued, Sent: sent}})
 	case "/v1/register":
 		var req wire.Registration
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		d.regs = append(d.regs, req)
-		reply(200, wire.Session{ID: req.ID, Host: "dev01", Title: req.Title, Harness: req.Harness, Status: wire.StatusIdle})
+		reply(200, wire.Session{ID: req.ID, Host: "host1", Title: req.Title, Harness: req.Harness, Status: wire.StatusIdle})
 	case "/v1/children":
 		reply(200, []wire.Child{{
-			Session:        wire.Session{Host: "dev01", Title: "kid", Harness: wire.HarnessClaude, Status: wire.StatusBusy},
+			Session:        wire.Session{Host: "host1", Title: "kid", Harness: wire.HarnessClaude, Status: wire.StatusBusy},
 			LastCompletion: &wire.Message{Text: "done: shipped", Sent: sent},
 		}})
 	default:
@@ -120,7 +120,7 @@ func runCLI(stdin string, env []string, args ...string) result {
 func TestList(t *testing.T) {
 	d := start(t)
 	r := runCLI("", env, "list")
-	want := "dev01/alice  claude  idle\ndev04/bob    codex   busy\n"
+	want := "host1/alice  claude  idle\nhost2/bob    codex   busy\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("list = %d %q %q, want %q", r.code, r.stdout, r.stderr, want)
 	}
@@ -141,13 +141,13 @@ var sentLine = regexp.MustCompile(`^sent ([0-9a-f]{32}) · thread (\S+) · deliv
 
 func TestSend(t *testing.T) {
 	d := start(t)
-	r := runCLI("", env, "send", "dev04/bob", "hi there")
+	r := runCLI("", env, "send", "host2/bob", "hi there")
 	m := sentLine.FindStringSubmatch(r.stdout)
 	if r.code != 0 || m == nil || m[2] != "t1" {
 		t.Fatalf("send = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	got := d.sends[0]
-	if got.ID != m[1] || got.To != "dev04/bob" || got.Text != "hi there" || got.Kind != wire.KindMessage ||
+	if got.ID != m[1] || got.To != "host2/bob" || got.Text != "hi there" || got.Kind != wire.KindMessage ||
 		got.From["SPAMMY_SESSION_ID"] != "spammy-1" || got.From["CLAUDE_CODE_MESSAGING_SOCKET"] != "/tmp/cc.sock" {
 		t.Fatalf("daemon got %+v", got)
 	}
@@ -156,7 +156,7 @@ func TestSend(t *testing.T) {
 	}
 
 	// Stdin, with flags after the positionals.
-	r = runCLI("from stdin\n", env, "send", "dev04/bob", "-", "--json")
+	r = runCLI("from stdin\n", env, "send", "host2/bob", "-", "--json")
 	var msg wire.Message
 	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &msg) != nil || msg.Text != "from stdin" {
 		t.Fatalf("send - --json = %d %q %q", r.code, r.stdout, r.stderr)
@@ -166,7 +166,7 @@ func TestSend(t *testing.T) {
 	}
 
 	// "--" lets text start with a dash.
-	r = runCLI("", env, "send", "--", "dev04/bob", "-5 degrees")
+	r = runCLI("", env, "send", "--", "host2/bob", "-5 degrees")
 	if r.code != 0 || d.sends[2].Text != "-5 degrees" {
 		t.Fatalf("send -- = %d %q, text %q", r.code, r.stderr, d.sends[2].Text)
 	}
@@ -187,7 +187,7 @@ func TestReply(t *testing.T) {
 func TestRefusals(t *testing.T) {
 	start(t)
 	r := runCLI("", env, "send", "bob", "hi")
-	want := "more than one session is titled \"bob\"\n  dev01/bob\n  dev04/bob\n"
+	want := "more than one session is titled \"bob\"\n  host1/bob\n  host2/bob\n"
 	if r.code != 1 || r.stderr != want || r.stdout != "" {
 		t.Fatalf("ambiguous = %d %q, want %q", r.code, r.stderr, want)
 	}
@@ -207,7 +207,7 @@ func TestRefusals(t *testing.T) {
 func TestInbox(t *testing.T) {
 	d := start(t)
 	r := runCLI("", env, "inbox", "--limit", "5")
-	want := "t1  " + sent.Local().Format("2006-01-02 15:04") + "  dev01/alice → dev04/bob  queued  hello…\n"
+	want := "t1  " + sent.Local().Format("2006-01-02 15:04") + "  host1/alice → host2/bob  queued  hello…\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("inbox = %d %q, want %q", r.code, r.stdout, want)
 	}
@@ -228,7 +228,7 @@ func TestRegister(t *testing.T) {
 	t.Cleanup(func() { getppid = old })
 
 	r := runCLI("", env, "register", "--harness", "claude", "--title", "alice", "--group", "g", "--parent", "spammy-0")
-	if r.code != 0 || r.stdout != "registered dev01/alice\n" {
+	if r.code != 0 || r.stdout != "registered host1/alice\n" {
 		t.Fatalf("register = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	want := wire.Registration{ID: "spammy-1", Title: "alice", Group: "g", Harness: wire.HarnessClaude, ParentID: "spammy-0",
@@ -268,7 +268,7 @@ func TestRegister(t *testing.T) {
 func TestChildren(t *testing.T) {
 	start(t)
 	r := runCLI("", env, "children")
-	want := "dev01/kid  claude  busy\n  done " + sent.Local().Format("2006-01-02 15:04") + ": done: shipped\n"
+	want := "host1/kid  claude  busy\n  done " + sent.Local().Format("2006-01-02 15:04") + ": done: shipped\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("children = %d %q, want %q", r.code, r.stdout, want)
 	}
@@ -345,23 +345,8 @@ func TestDaemonNotRunning(t *testing.T) {
 // Stdin is bounded: a long text reaches the daemon cut just past wire.MaxText, which it refuses.
 func TestStdinBounded(t *testing.T) {
 	d := start(t)
-	runCLI(strings.Repeat("x", wire.MaxText*2), env, "send", "dev04/bob", "-")
+	runCLI(strings.Repeat("x", wire.MaxText*2), env, "send", "host2/bob", "-")
 	if n := len(d.sends[0].Text); n != wire.MaxText+1 {
 		t.Fatalf("sent %d bytes, want %d", n, wire.MaxText+1)
-	}
-}
-
-func TestClaudePID(t *testing.T) {
-	old := getppid
-	getppid = func() int { return 4242 }
-	t.Cleanup(func() { getppid = old })
-	for socket, want := range map[string]int{
-		"/run/user/1000/cc-socks/1860160.sock": 1860160,
-		"/tmp/cc.sock":                         4242,
-		"":                                     4242,
-	} {
-		if got := claudePID(socket); got != want {
-			t.Errorf("claudePID(%q) = %d, want %d", socket, got, want)
-		}
 	}
 }

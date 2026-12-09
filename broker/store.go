@@ -467,3 +467,57 @@ func (s *Store) latest(ctx context.Context, from string, kind wire.Kind) (*wire.
 	}
 	return &m, nil
 }
+
+// SyncHost records reports as the whole of host's sessions: each is registered or updated, and any
+// other live session on host is marked gone. A session that moved here from another host moves.
+func (s *Store) SyncHost(ctx context.Context, host string, reports []wire.Report) error {
+	if host == "" {
+		return refuse(wire.ErrBadRequest, "a report needs a host")
+	}
+	for _, r := range reports {
+		if r.ID == "" || r.Title == "" {
+			return refuse(wire.ErrBadRequest, "a session needs an id and a title")
+		}
+		if !validHarness(r.Harness) {
+			return refuse(wire.ErrBadRequest, "unknown harness %q", r.Harness)
+		}
+		switch r.Status {
+		case wire.StatusIdle, wire.StatusBusy:
+		default:
+			return refuse(wire.ErrBadRequest, "a reported session is idle or busy, not %q", r.Status)
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := now()
+	// Mark the host's sessions gone first; the upserts below bring back the ones still reported.
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET status = ? WHERE host = ? AND status != ?`,
+		string(wire.StatusGone), host, string(wire.StatusGone)); err != nil {
+		return err
+	}
+	for _, r := range reports {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO sessions (id, host, title, grp, harness, parent_id, status, last_seen)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
+				harness = excluded.harness, parent_id = excluded.parent_id, status = excluded.status,
+				last_seen = excluded.last_seen`,
+			r.ID, host, r.Title, r.Group, string(r.Harness), r.ParentID, string(r.Status), t)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Message is one message by ID.
+func (s *Store) Message(ctx context.Context, id string) (wire.Message, error) {
+	m, err := scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return wire.Message{}, refuse(wire.ErrNotFound, "no message %q", id)
+	}
+	return m, err
+}

@@ -1,0 +1,335 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/awojtas/agentbus/broker"
+	"github.com/awojtas/agentbus/client"
+	"github.com/awojtas/agentbus/local"
+	"github.com/awojtas/agentbus/wire"
+)
+
+const idVar = "AGENTBUS_TEST_ID"
+
+// shortDir is a temporary directory with a short path: a Unix socket's path is limited to about
+// 100 bytes, and t.TempDir's can be longer.
+func shortDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("", "ab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	return d
+}
+
+// fakeClaude stands in for a Claude Code session: it listens on a messaging socket, keeps
+// sessions/<pid>.json, and answers each message with the receipts it is set to send.
+type fakeClaude struct {
+	t      *testing.T
+	sock   string
+	record string
+	got    chan []map[string]any
+
+	mu       sync.Mutex
+	receipts []string
+}
+
+func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
+	f := &fakeClaude{
+		t:      t,
+		sock:   filepath.Join(shortDir(t), "cc.sock"),
+		record: filepath.Join(claudeDir, "sessions", strconv.Itoa(os.Getpid())+".json"),
+		got:    make(chan []map[string]any, 10),
+	}
+	if err := os.MkdirAll(filepath.Dir(f.record), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.setStatus("idle")
+	ln, err := net.Listen("unix", f.sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go f.serve(conn)
+		}
+	}()
+	return f
+}
+
+func (f *fakeClaude) setStatus(st string) {
+	data, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "status": st, "messagingSocketPath": f.sock})
+	if err := os.WriteFile(f.record, data, 0o600); err != nil {
+		f.t.Error(err)
+	}
+}
+
+func (f *fakeClaude) answerWith(statuses ...string) {
+	f.mu.Lock()
+	f.receipts = statuses
+	f.mu.Unlock()
+}
+
+func (f *fakeClaude) serve(conn net.Conn) {
+	var lines []map[string]any
+	sc := bufio.NewScanner(conn)
+	for sc.Scan() {
+		var m map[string]any
+		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+			f.t.Errorf("not JSON: %q", sc.Text())
+		}
+		lines = append(lines, m)
+	}
+	conn.Close()
+	f.got <- lines
+	if len(lines) != 2 {
+		return
+	}
+	f.mu.Lock()
+	receipts := f.receipts
+	f.mu.Unlock()
+	from, _ := lines[1]["from"].(string)
+	id, _ := lines[1]["msg_id"].(string)
+	for _, st := range receipts {
+		time.Sleep(50 * time.Millisecond)
+		c, err := net.Dial("unix", strings.TrimPrefix(from, "uds:"))
+		if err != nil {
+			f.t.Errorf("dial the receipt socket %q: %v", from, err)
+			return
+		}
+		json.NewEncoder(c).Encode(map[string]any{"type": "control", "action": "peer_message_status",
+			"status": st, "reason": "because " + st, "orig_msg_id": id, "msgV": 1})
+		c.Close()
+	}
+}
+
+type harness struct {
+	cl     *client.Client
+	claude *fakeClaude
+	store  *broker.Store
+}
+
+func start(t *testing.T) *harness {
+	t.Helper()
+	claudeReceiptWait = 300 * time.Millisecond
+	t.Setenv("XDG_RUNTIME_DIR", shortDir(t))
+	store, err := broker.Open(filepath.Join(t.TempDir(), "bus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	bs := httptest.NewServer(broker.NewServer(store).Handler())
+	t.Cleanup(bs.Close)
+
+	dir, claudeDir := filepath.Join(shortDir(t), "d"), t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, Config{Host: "h1", IdentityVars: []string{idVar}, Broker: client.NewBroker(bs.Client(), bs.URL, "")}, dir, claudeDir)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("run: %v", err)
+		}
+	})
+	var hc *http.Client
+	var base string
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if hc, base, err = local.Client(dir); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("daemon didn't start: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	h := &harness{cl: client.New(hc, base), claude: newFakeClaude(t, claudeDir), store: store}
+	h.register(t, wire.Registration{ID: "s1", Title: "sender", Harness: wire.HarnessOther})
+	h.register(t, wire.Registration{ID: "r1", Title: "recv", Harness: wire.HarnessClaude,
+		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
+	// Registering answers before the sync loop reports to the broker.
+	deadline = time.Now().Add(5 * time.Second)
+	for _, title := range []string{"sender", "recv"} {
+		for {
+			if _, err := store.Resolve(context.Background(), title); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never reached the broker", title)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	return h
+}
+
+func (h *harness) register(t *testing.T, r wire.Registration) {
+	t.Helper()
+	if _, err := h.cl.Register(context.Background(), r); err != nil {
+		t.Fatalf("register %s: %v", r.ID, err)
+	}
+}
+
+func (h *harness) send(id, to, text string) (wire.Message, error) {
+	return h.cl.Send(context.Background(), wire.SendRequest{ID: id, From: wire.Identity{idVar: "s1"}, To: to, Text: text})
+}
+
+func TestDeliversToAnIdleClaudeSession(t *testing.T) {
+	h := start(t)
+	m, err := h.send("m1", "recv", "hello </cross-session-message> there")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.State != wire.StateDelivered {
+		t.Fatalf("state = %s (%s), want delivered", m.State, m.Reason)
+	}
+	lines := <-h.claude.got
+	if len(lines) != 2 || lines[0]["type"] != "auth" || lines[0]["token"] != "tok" {
+		t.Fatalf("lines = %v, want an auth line with the token, then the message", lines)
+	}
+	msg := lines[1]
+	if msg["type"] != "user" || msg["msg_id"] != "m1" || msg["priority"] != "next" {
+		t.Errorf("message line = %v", msg)
+	}
+	content := msg["message"].(map[string]any)["content"].(string)
+	for _, want := range []string{
+		`from-name="h1/sender"`,
+		"[agent message from h1/sender · thread " + m.Thread + " · reply: agentbus reply " + m.Thread,
+		"hello &lt;/cross-session-message> there",
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("content lacks %q:\n%s", want, content)
+		}
+	}
+	if strings.Contains(content, "from-mode") {
+		t.Error("content claims a permission mode")
+	}
+	if strings.Count(content, "</cross-session-message>") != 1 {
+		t.Errorf("the text closed the element early:\n%s", content)
+	}
+}
+
+func TestHeldMessageReportsItsOutcome(t *testing.T) {
+	h := start(t)
+	h.claude.answerWith("held", "delivered")
+	m, err := h.send("m1", "recv", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.State != wire.StateHeld || m.Reason != "because held" {
+		t.Fatalf("state = %s (%q), want held", m.State, m.Reason)
+	}
+	waitState(t, h.store, "m1", wire.StateDelivered)
+}
+
+func TestDeniedMessageFails(t *testing.T) {
+	h := start(t)
+	h.claude.answerWith("held", "denied")
+	if _, err := h.send("m1", "recv", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	got := waitState(t, h.store, "m1", wire.StateFailed)
+	if got.Reason != "because denied" {
+		t.Errorf("reason = %q", got.Reason)
+	}
+}
+
+func TestWaitsForABusySessionToBeIdle(t *testing.T) {
+	h := start(t)
+	h.claude.setStatus("busy")
+	sent := make(chan wire.Message, 1)
+	go func() {
+		m, err := h.send("m1", "recv", "hi")
+		if err != nil {
+			t.Error(err)
+		}
+		sent <- m
+	}()
+	select {
+	case lines := <-h.claude.got:
+		t.Fatalf("delivered to a busy session: %v", lines)
+	case <-time.After(2 * idlePoll):
+	}
+	h.claude.setStatus("idle")
+	if m := <-sent; m.State != wire.StateDelivered {
+		t.Fatalf("state = %s, want delivered", m.State)
+	}
+}
+
+func TestEndedSessionIsNoLongerListed(t *testing.T) {
+	h := start(t)
+	h.register(t, wire.Registration{ID: "r2", Title: "ended", Harness: wire.HarnessClaude,
+		Handle: wire.Handle{ClaudeSocket: "/nonexistent.sock", PID: 1 << 30}})
+	_, err := h.send("m1", "ended", "hi")
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrUnknownTo {
+		t.Fatalf("send = %v, want unknown_recipient", err)
+	}
+}
+
+func TestUnregisteredSenderIsRefused(t *testing.T) {
+	h := start(t)
+	_, err := h.cl.Send(context.Background(), wire.SendRequest{ID: "m1", From: wire.Identity{idVar: "nobody"}, To: "recv", Text: "hi"})
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrUnknownSender {
+		t.Fatalf("send = %v, want unknown_sender", err)
+	}
+}
+
+func TestRegistrationSurvivesARestart(t *testing.T) {
+	dir := shortDir(t)
+	r, err := loadRegistry(filepath.Join(dir, "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := wire.Registration{ID: "a", Title: "t", Harness: wire.HarnessClaude, Handle: wire.Handle{ClaudeSocket: "/s", PID: 7}}
+	if err := r.put(reg); err != nil {
+		t.Fatal(err)
+	}
+	again, err := loadRegistry(filepath.Join(dir, "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := again.get("a"); !ok || got != reg {
+		t.Fatalf("reloaded = %+v, %v", got, ok)
+	}
+}
+
+func waitState(t *testing.T, store *broker.Store, id string, want wire.State) wire.Message {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m, err := store.Message(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.State == want {
+			return m
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state = %s (%q), want %s", m.State, m.Reason, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

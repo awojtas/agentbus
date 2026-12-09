@@ -2,7 +2,7 @@
   "name": "@grainboxlimited/agentbus",
   "version": "0.0.0",
   "description": "Messaging between agent sessions across harnesses and hosts.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://www.grainbox.com",
   "repository": {
     "type": "git",

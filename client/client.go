@@ -26,6 +26,10 @@ const maxResponse = 16 << 20
 type Client struct {
 	hc   *http.Client
 	base string
+	// token is sent as a bearer token when set: the broker's host authenticates its daemons.
+	token string
+	// broker marks a client of the broker, whose dial failures don't mean the local daemon is down.
+	broker bool
 }
 
 func New(hc *http.Client, baseURL string) *Client {
@@ -98,33 +102,42 @@ func lookup(environ []string, key string) string {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	_, err := c.exchange(ctx, method, path, in, out)
+	return err
+}
+
+// exchange is do, also returning the answer's headers.
+func (c *Client) exchange(ctx context.Context, method, path string, in, out any) (http.Header, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set(wire.ProtocolHeader, wire.ProtocolVersion)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		if notRunning(err) {
-			return fmt.Errorf("%w: %v", ErrNotRunning, err)
+		if !c.broker && notRunning(err) {
+			return nil, fmt.Errorf("%w: %v", ErrNotRunning, err)
 		}
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		e := &wire.Error{}
@@ -137,15 +150,15 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 			}
 			e = &wire.Error{Code: e.Code, Message: msg}
 		}
-		return e
+		return resp.Header, e
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {
-		return nil
+		return resp.Header, nil
 	}
 	if err := json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("decode %s answer: %w", path, err)
+		return resp.Header, fmt.Errorf("decode %s answer: %w", path, err)
 	}
-	return nil
+	return resp.Header, nil
 }
 
 // notRunning reports an error from dialing an endpoint nobody listens on: a missing socket file or
