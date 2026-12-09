@@ -1,0 +1,142 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/awojtas/agentbus/client"
+	"github.com/awojtas/agentbus/wire"
+)
+
+func newServer(t *testing.T) (*Server, *client.Broker) {
+	t.Helper()
+	store, err := Open(filepath.Join(t.TempDir(), "bus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	s := NewServer(store)
+	s.sendWait, s.pollWait = 200*time.Millisecond, 300*time.Millisecond
+	hs := httptest.NewServer(s.Handler())
+	t.Cleanup(hs.Close)
+	b := client.NewBroker(hs.Client(), hs.URL, "")
+	ctx := context.Background()
+	if err := b.Sync(ctx, "h1", []wire.Report{{ID: "a", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Sync(ctx, "h2", []wire.Report{{ID: "b", Title: "bob", Harness: wire.HarnessClaude, Status: wire.StatusBusy}}); err != nil {
+		t.Fatal(err)
+	}
+	return s, b
+}
+
+func TestSendAnswersQueuedWhenNobodyDelivers(t *testing.T) {
+	_, b := newServer(t)
+	m, err := b.Send(context.Background(), wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.State != wire.StateQueued || m.ToHost != "h2" {
+		t.Fatalf("got %+v, want queued for h2", m)
+	}
+}
+
+func TestSendAnswersTheDeliveryResult(t *testing.T) {
+	s, b := newServer(t)
+	s.sendWait = 5 * time.Second
+	ctx := context.Background()
+	go func() {
+		msgs, _, err := b.Pending(ctx, "h2", "")
+		for err == nil && len(msgs) == 0 {
+			time.Sleep(10 * time.Millisecond)
+			msgs, _, err = b.Pending(ctx, "h2", "")
+		}
+		if err == nil {
+			err = b.SetState(ctx, msgs[0].ID, wire.StateUpdate{State: wire.StateDelivered})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}()
+	m, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.State != wire.StateDelivered {
+		t.Fatalf("state = %s, want delivered", m.State)
+	}
+}
+
+func TestPendingHoldsUntilAChange(t *testing.T) {
+	_, b := newServer(t)
+	ctx := context.Background()
+	msgs, ver, err := b.Pending(ctx, "h2", "")
+	if err != nil || len(msgs) != 0 || ver == "" {
+		t.Fatalf("first poll = %v, %q, %v; want none, a version, no error", msgs, ver, err)
+	}
+
+	start := time.Now()
+	if _, _, err := b.Pending(ctx, "h2", ver); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < 250*time.Millisecond {
+		t.Errorf("a poll with nothing new answered after %v, want it held", time.Since(start))
+	}
+
+	got := make(chan []wire.Message, 1)
+	go func() {
+		msgs, _, err := b.Pending(ctx, "h2", ver)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- msgs
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if _, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := <-got; len(msgs) != 1 || msgs[0].ID != "m1" {
+		t.Fatalf("held poll answered %v, want m1", msgs)
+	}
+
+	if _, _, err := b.Pending(ctx, "h2", "1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSyncMarksUnreportedSessionsGone(t *testing.T) {
+	_, b := newServer(t)
+	ctx := context.Background()
+	if err := b.Sync(ctx, "h2", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"})
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrUnknownTo {
+		t.Fatalf("send to an ended session = %v, want unknown_recipient", err)
+	}
+	sessions, err := b.Sessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if s.ID == "b" && s.Status != wire.StatusGone {
+			t.Errorf("bob is %s, want gone", s.Status)
+		}
+	}
+}
+
+func TestRefusesAnotherProtocolVersion(t *testing.T) {
+	s, _ := newServer(t)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/v1/sessions", nil)
+	req.Header.Set(wire.ProtocolHeader, "2.0")
+	s.Handler().ServeHTTP(rec, req)
+	if rec.Code != 400 {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+}

@@ -16,6 +16,7 @@ trap 'rm -rf "$stage"' EXIT
 # npm 9's in-place upgrade, skips the optional one and leaves no binary.
 pkg="$stage/agentbus"
 cp -r npm/agentbus "$pkg"
+cp LICENSE "$pkg/"
 # Each directory is named for Node's process.platform-process.arch, which bin/agentbus.js reads.
 for target in linux/amd64 linux/arm64 windows/amd64 windows/arm64; do
   goos=${target%/*}

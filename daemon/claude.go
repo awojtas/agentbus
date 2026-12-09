@@ -1,0 +1,253 @@
+package daemon
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/awojtas/agentbus/wire"
+)
+
+const (
+	// claudeDial bounds connecting to a session's socket, which answers at once or not at all.
+	claudeDial = 2 * time.Second
+	// maxReceiptLine bounds one line on the receipt socket.
+	maxReceiptLine = 64 << 10
+)
+
+// claudeReceiptWait is how long a delivery waits for a receipt. Claude Code sends none for a
+// message it delivers at once, and a hold receipt within a second. Tests shorten it.
+var claudeReceiptWait = 3 * time.Second
+
+// claude delivers through Claude Code's cross-session messaging socket. The protocol is in
+// Spammy's docs/inter-agent-messaging.md (Delivery, and Phase 0 findings).
+type claude struct {
+	// dir is Claude Code's configuration directory, which holds sessions/<pid>.json.
+	dir string
+	// receiptPath is the socket this process listens on for receipts. Claude Code writes a receipt
+	// only to the process that sent the message, so the sender and this listener share a process.
+	receiptPath string
+	log         *slog.Logger
+	// late gets a receipt that arrives after its delivery returned: a held message's outcome.
+	late func(id string, st wire.State, reason string)
+
+	mu      sync.Mutex
+	waiting map[string]chan receipt
+}
+
+type receipt struct {
+	Type   string `json:"type"`
+	Action string `json:"action"`
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+	Orig   string `json:"orig_msg_id"`
+}
+
+// claudeDir is $CLAUDE_CONFIG_DIR, or .claude in the home directory.
+func claudeDir() (string, error) {
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return d, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".claude"), nil
+}
+
+// claudeReceiptPath is where Claude Code keeps its own sockets when there is a runtime directory,
+// and the daemon's directory otherwise.
+func claudeReceiptPath(daemonDir string) string {
+	name := strconv.Itoa(os.Getpid()) + ".sock"
+	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
+		return filepath.Join(rt, "cc-socks", name)
+	}
+	return filepath.Join(daemonDir, "claude-"+name)
+}
+
+// listen serves the receipt socket until ctx ends.
+func (c *claude) listen(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Dir(c.receiptPath), 0o700); err != nil {
+		return err
+	}
+	os.Remove(c.receiptPath)
+	ln, err := net.Listen("unix", c.receiptPath)
+	if err != nil {
+		return fmt.Errorf("listen for Claude Code receipts: %w", err)
+	}
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go c.readReceipts(conn)
+		}
+	}()
+	return nil
+}
+
+func (c *claude) readReceipts(conn net.Conn) {
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 0, 4096), maxReceiptLine)
+	for sc.Scan() {
+		var r receipt
+		if json.Unmarshal(sc.Bytes(), &r) != nil || r.Type != "control" || r.Action != "peer_message_status" || r.Orig == "" {
+			continue
+		}
+		c.mu.Lock()
+		ch, ok := c.waiting[r.Orig]
+		c.mu.Unlock()
+		if ok {
+			select {
+			case ch <- r:
+				continue
+			default:
+			}
+		}
+		st, reason := receiptState(r)
+		c.late(r.Orig, st, reason)
+	}
+}
+
+// receiptState maps a receipt's status. Only held and delivered were seen in phase 0; a denial's
+// or expiry's exact status wasn't captured, so anything else is a failure with Claude Code's reason.
+func receiptState(r receipt) (wire.State, string) {
+	switch r.Status {
+	case "held":
+		return wire.StateHeld, r.Reason
+	case "delivered":
+		return wire.StateDelivered, r.Reason
+	}
+	reason := r.Reason
+	if reason == "" {
+		reason = "Claude Code answered " + r.Status
+	}
+	return wire.StateFailed, reason
+}
+
+// claudeRecord is the part of sessions/<pid>.json the adapter reads.
+type claudeRecord struct {
+	Status string `json:"status"`
+	Socket string `json:"messagingSocketPath"`
+}
+
+// status reads the session's state from Claude Code's own record of it. A record for another
+// socket means the pid now belongs to a different session.
+func (c *claude) status(h wire.Handle) wire.SessionStatus {
+	if !alive(h.PID) {
+		return wire.StatusGone
+	}
+	data, err := os.ReadFile(filepath.Join(c.dir, "sessions", strconv.Itoa(h.PID)+".json"))
+	if err != nil {
+		// Claude Code writes the record soon after it starts; until then the session isn't ready.
+		return wire.StatusBusy
+	}
+	var rec claudeRecord
+	if json.Unmarshal(data, &rec) != nil {
+		return wire.StatusBusy
+	}
+	if rec.Socket != "" && rec.Socket != h.ClaudeSocket {
+		return wire.StatusGone
+	}
+	if rec.Status == "idle" {
+		return wire.StatusIdle
+	}
+	return wire.StatusBusy
+}
+
+// deliver writes m to the session's socket and waits briefly for a receipt.
+func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wire.State, string) {
+	if h.ClaudeSocket == "" {
+		return wire.StateFailed, "the session registered no Claude Code socket"
+	}
+	ch := make(chan receipt, 1)
+	c.mu.Lock()
+	c.waiting[m.ID] = ch
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.waiting, m.ID)
+		c.mu.Unlock()
+	}()
+
+	if err := c.write(ctx, h, m); err != nil {
+		return wire.StateFailed, err.Error()
+	}
+	t := time.NewTimer(claudeReceiptWait)
+	defer t.Stop()
+	select {
+	case r := <-ch:
+		return receiptState(r)
+	case <-t.C:
+		return wire.StateDelivered, ""
+	case <-ctx.Done():
+		return wire.StateUnconfirmed, "the daemon stopped before Claude Code answered"
+	}
+}
+
+func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) error {
+	d := net.Dialer{Timeout: claudeDial}
+	conn, err := d.DialContext(ctx, "unix", h.ClaudeSocket)
+	if err != nil {
+		return fmt.Errorf("can't reach the session's socket: %w", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	from := "uds:" + c.receiptPath
+	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": h.ClaudeToken})
+	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
+	content := fmt.Sprintf("<cross-session-message from=%s from-name=%s>\n%s\n</cross-session-message>",
+		attr(from), attr(m.FromHost+"/"+m.FromTitle), escapeBody(frame(m)))
+	user, _ := json.Marshal(map[string]any{
+		"msgV":     1,
+		"msg_id":   m.ID,
+		"type":     "user",
+		"message":  map[string]string{"role": "user", "content": content},
+		"priority": "next",
+		"from":     from,
+	})
+	if _, err := conn.Write(append(append(append(auth, '\n'), user...), '\n')); err != nil {
+		return fmt.Errorf("write to the session's socket: %w", err)
+	}
+	if uc, ok := conn.(*net.UnixConn); ok {
+		uc.CloseWrite()
+	}
+	// Claude Code closes the connection once it has read the message.
+	if _, err := io.Copy(io.Discard, io.LimitReader(conn, maxReceiptLine)); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+		c.log.Debug("agentbus: reading Claude Code's close", "err", err)
+	}
+	return nil
+}
+
+// frame is how a message reads in the recipient: marked as from another agent, with how to reply.
+func frame(m wire.Message) string {
+	return fmt.Sprintf("[agent message from %s/%s · thread %s · reply: agentbus reply %s \"…\"]\n%s",
+		m.FromHost, m.FromTitle, m.Thread, m.Thread, m.Text)
+}
+
+func attr(s string) string {
+	return `"` + strings.NewReplacer(`&`, "&amp;", `"`, "&quot;", `<`, "&lt;", `>`, "&gt;", "\n", " ").Replace(s) + `"`
+}
+
+// escapeBody stops a message's text from closing its element early.
+func escapeBody(s string) string {
+	return strings.ReplaceAll(s, "</cross-session-message", "&lt;/cross-session-message")
+}

@@ -56,7 +56,7 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	register(t, s, "dev01", "a", "alpha", "")
+	register(t, s, "host1", "a", "alpha", "")
 	var v int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 1 {
 		t.Fatalf("user_version = %d, %v", v, err)
@@ -87,11 +87,11 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 func TestUpsertReplaces(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "dev01", "a", "alpha", "")
+	register(t, s, "host1", "a", "alpha", "")
 	if err := s.SetStatus(ctx, "a", wire.StatusBusy); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.UpsertSession(ctx, "dev01", wire.Registration{ID: "a", Title: "beta", Group: "g", Harness: wire.HarnessCodex, ParentID: "p"})
+	_, err := s.UpsertSession(ctx, "host1", wire.Registration{ID: "a", Title: "beta", Group: "g", Harness: wire.HarnessCodex, ParentID: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestUpsertReplaces(t *testing.T) {
 	if g.Title != "beta" || g.Group != "g" || g.Harness != wire.HarnessCodex || g.ParentID != "p" || g.Status != wire.StatusIdle {
 		t.Fatalf("not replaced: %+v", g)
 	}
-	if _, err := s.UpsertSession(ctx, "dev01", wire.Registration{ID: "b", Title: "x", Harness: "vim"}); code(t, err) != wire.ErrBadRequest {
+	if _, err := s.UpsertSession(ctx, "host1", wire.Registration{ID: "b", Title: "x", Harness: "vim"}); code(t, err) != wire.ErrBadRequest {
 		t.Fatal("unknown harness accepted")
 	}
 	if code(t, s.SetStatus(ctx, "nope", wire.StatusIdle)) != wire.ErrNotFound {
@@ -114,10 +114,10 @@ func TestUpsertReplaces(t *testing.T) {
 func TestResolve(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "dev01", "a1", "alpha", "")
-	register(t, s, "dev01", "b1", "beta", "")
-	register(t, s, "dev04", "b4", "beta", "")
-	register(t, s, "dev04", "g4", "gamma", "")
+	register(t, s, "host1", "a1", "alpha", "")
+	register(t, s, "host1", "b1", "beta", "")
+	register(t, s, "host2", "b4", "beta", "")
+	register(t, s, "host2", "g4", "gamma", "")
 	if err := s.EndSession(ctx, "g4"); err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestResolve(t *testing.T) {
 	if got, err := s.Resolve(ctx, "alpha"); err != nil || got.ID != "a1" {
 		t.Fatalf("title: %v, %v", got, err)
 	}
-	if got, err := s.Resolve(ctx, "dev04/beta"); err != nil || got.ID != "b4" {
+	if got, err := s.Resolve(ctx, "host2/beta"); err != nil || got.ID != "b4" {
 		t.Fatalf("host/title: %v, %v", got, err)
 	}
 	_, err := s.Resolve(ctx, "beta")
@@ -144,19 +144,19 @@ func TestResolve(t *testing.T) {
 func TestSendAndReply(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "dev01", "a", "alpha", "")
-	register(t, s, "dev04", "b", "beta", "")
+	register(t, s, "host1", "a", "alpha", "")
+	register(t, s, "host2", "b", "beta", "")
 
 	m := send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "hi"})
-	if len(m.Thread) != 8 || m.To != "b" || m.ToHost != "dev04" || m.FromTitle != "alpha" || m.State != wire.StateQueued || m.Kind != wire.KindMessage {
+	if len(m.Thread) != 8 || m.To != "b" || m.ToHost != "host2" || m.FromTitle != "alpha" || m.State != wire.StateQueued || m.Kind != wire.KindMessage {
 		t.Fatalf("sent: %+v", m)
 	}
 	r := send(t, s, "b", wire.SendRequest{ID: "m2", Thread: m.Thread, Text: "hello"})
-	if r.Thread != m.Thread || r.To != "a" || r.ToHost != "dev01" {
+	if r.Thread != m.Thread || r.To != "a" || r.ToHost != "host1" {
 		t.Fatalf("reply: %+v", r)
 	}
 
-	register(t, s, "dev01", "c", "gamma", "")
+	register(t, s, "host1", "c", "gamma", "")
 	if code(t, func() error {
 		_, err := s.Send(ctx, "c", wire.SendRequest{ID: "m3", Thread: m.Thread, Text: "x"})
 		return err
@@ -179,8 +179,8 @@ func TestSendAndReply(t *testing.T) {
 func TestSendIdempotent(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "dev01", "a", "alpha", "")
-	register(t, s, "dev01", "b", "beta", "")
+	register(t, s, "host1", "a", "alpha", "")
+	register(t, s, "host1", "b", "beta", "")
 	m := send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "hi"})
 	if err := s.SetState(ctx, "m1", wire.StateDelivered, ""); err != nil {
 		t.Fatal(err)
@@ -203,8 +203,8 @@ func TestSendIdempotent(t *testing.T) {
 func TestSendRefusals(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "dev01", "a", "alpha", "")
-	register(t, s, "dev01", "b", "beta", "")
+	register(t, s, "host1", "a", "alpha", "")
+	register(t, s, "host1", "b", "beta", "")
 	cases := []struct {
 		from string
 		req  wire.SendRequest
@@ -231,9 +231,9 @@ func TestSendRefusals(t *testing.T) {
 func TestPendingAndInbox(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "dev01", "a", "alpha", "")
-	register(t, s, "dev04", "b", "beta", "")
-	register(t, s, "dev04", "c", "gamma", "")
+	register(t, s, "host1", "a", "alpha", "")
+	register(t, s, "host2", "b", "beta", "")
+	register(t, s, "host2", "c", "gamma", "")
 	send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "1"})
 	send(t, s, "a", wire.SendRequest{ID: "m2", To: "gamma", Text: "2"})
 	send(t, s, "a", wire.SendRequest{ID: "m3", To: "beta", Text: "3"})
@@ -242,7 +242,7 @@ func TestPendingAndInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p, err := s.Pending(ctx, "dev04")
+	p, err := s.Pending(ctx, "host2")
 	if err != nil || len(p) != 2 || p[0].ID != "m1" || p[1].ID != "m2" {
 		t.Fatalf("pending: %v, %v", p, err)
 	}
@@ -262,10 +262,10 @@ func TestPendingAndInbox(t *testing.T) {
 func TestChildren(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "dev01", "p", "parent", "")
-	register(t, s, "dev01", "k1", "kid1", "p")
-	register(t, s, "dev01", "k2", "kid2", "p")
-	register(t, s, "dev01", "x", "other", "")
+	register(t, s, "host1", "p", "parent", "")
+	register(t, s, "host1", "k1", "kid1", "p")
+	register(t, s, "host1", "k2", "kid2", "p")
+	register(t, s, "host1", "x", "other", "")
 	send(t, s, "k1", wire.SendRequest{ID: "c1", To: "parent", Kind: wire.KindCompletion, Text: "done 1"})
 	send(t, s, "k1", wire.SendRequest{ID: "g1", To: "parent", Kind: wire.KindProgress, Text: "step 1"})
 	send(t, s, "k1", wire.SendRequest{ID: "c2", To: "parent", Kind: wire.KindCompletion, Text: "done 2"})

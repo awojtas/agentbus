@@ -2,7 +2,11 @@
 // them are in docs/api.md.
 package wire
 
-import "time"
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
@@ -169,6 +173,8 @@ const (
 	ErrTooLarge    ErrorCode = "too_large"
 	ErrSelf        ErrorCode = "self"
 	ErrUnsupported ErrorCode = "unsupported"
+	// ErrInternal is a failure on the answering end; its detail is in that end's log.
+	ErrInternal ErrorCode = "internal"
 )
 
 // Error is the body of every non-2xx response.
@@ -179,3 +185,65 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Message }
+
+// The broker API: what a host's daemon sends the broker. The host mounts the broker's handler
+// behind its own authentication (docs/api.md, Broker API).
+
+// PollWait is how long the broker holds a pending poll open before answering with no change.
+const PollWait = 25 * time.Second
+
+// VersionHeader carries the broker's change counter on a pending poll's answer. A daemon sends it
+// back as since, and the broker answers once the counter has moved past it.
+const VersionHeader = "Agentbus-Version"
+
+// Report is a session as its host's daemon reports it: a registration without its handle, and its
+// current status.
+type Report struct {
+	ID       string        `json:"id"`
+	Title    string        `json:"title"`
+	Group    string        `json:"group,omitempty"`
+	Harness  Harness       `json:"harness"`
+	ParentID string        `json:"parentId,omitempty"`
+	Status   SessionStatus `json:"status"`
+}
+
+// Post is a send the daemon has resolved to its sender's session ID.
+type Post struct {
+	ID     string `json:"id"`
+	From   string `json:"from"`
+	To     string `json:"to,omitempty"`
+	Thread string `json:"thread,omitempty"`
+	Kind   Kind   `json:"kind"`
+	Urgent bool   `json:"urgent,omitempty"`
+	Text   string `json:"text"`
+}
+
+// Lookup names the session an inbox or children request is for.
+type Lookup struct {
+	Session string `json:"session"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+// StateUpdate is a delivery result the daemon reports for one message.
+type StateUpdate struct {
+	State  State  `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Compatible reports whether a peer speaking version v can talk to this package: the same major
+// version, at this minor or the one before.
+func Compatible(v string) bool {
+	maj, min, ok := splitVersion(v)
+	ourMaj, ourMin, _ := splitVersion(ProtocolVersion)
+	return ok && maj == ourMaj && (min == ourMin || min == ourMin-1)
+}
+
+func splitVersion(v string) (int, int, bool) {
+	a, b, ok := strings.Cut(v, ".")
+	if !ok {
+		return 0, 0, false
+	}
+	maj, err1 := strconv.Atoi(a)
+	min, err2 := strconv.Atoi(b)
+	return maj, min, err1 == nil && err2 == nil && maj >= 0 && min >= 0
+}

@@ -78,7 +78,7 @@ func ListenLoopback(dir string) (net.Listener, string, error) {
 		return nil, "", err
 	}
 	path := filepath.Join(dir, endpointName)
-	if err := writeAtomic(path, data); err != nil {
+	if err := WriteAtomic(path, data); err != nil {
 		ln.Close()
 		return nil, "", err
 	}
@@ -98,11 +98,11 @@ func (l *loopbackListener) Close() error {
 	return l.Listener.Close()
 }
 
-// writeAtomic writes through a temporary file in the same user-only directory, so a client never
+// WriteAtomic writes through a temporary file in the same user-only directory, so a client never
 // reads half a file. os.CreateTemp makes the file 0600 on Unix; on Windows it inherits the
 // directory's DACL.
-func writeAtomic(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".endpoint-*")
+func WriteAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
 	if err != nil {
 		return err
 	}

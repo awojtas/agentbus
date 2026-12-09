@@ -12,7 +12,9 @@ The daemon serves HTTP on its host's local endpoint (package `local`):
 | Socket | `agentbus.sock` in that directory | The same, as `AF_UNIX` |
 | Loopback fallback | Not used | `127.0.0.1` on a random port; `endpoint.json` in the directory holds `{"url", "token"}`, and each request carries `Authorization: Bearer <token>` |
 
-A loopback request without the right token is 401 `unauthorized`. The fallback is for clients that can't open a Unix socket (the OpenCode plugin, if Bun can't on
+A daemon takes `daemon.lock` in that directory before it listens, so two started together can't
+both claim the socket; the second exits. A loopback request without the right token is 401
+`unauthorized`. The fallback is for clients that can't open a Unix socket (the OpenCode plugin, if Bun can't on
 Windows). Only the daemon listens; every client dials.
 
 ## Local API (CLI and plugins to the daemon)
@@ -52,6 +54,49 @@ before the harnesses' own. For Claude Code, the handle's `pid` is the number in 
 - The answer waits up to `wire.SendWait` for the delivery result. A message still waiting by then
   comes back with state `queued`, and `/v1/inbox` shows its state from then on.
 
+## Broker API (daemon to broker)
+
+The broker's `Server.Handler` serves these routes from `/v1/`; the host mounts it under a prefix
+(Spammy's relay: `/bus/`) behind its own authentication, since the broker does none. Requests carry
+`Agentbus-Protocol` as above. A daemon reports its host's name in the path, as Spammy's listener
+does on `/deliveries`, and the broker takes it as given.
+
+| Route | Body | Answer |
+|---|---|---|
+| `PUT /v1/hosts/{host}/sessions` | `[]wire.Report` | 204. The list is all of the host's sessions: any other live session on it is marked gone |
+| `GET /v1/hosts/{host}/pending[?since=V]` | | `[]wire.Message`: the host's queued messages, oldest first, with `Agentbus-Version: V` |
+| `GET /v1/sessions` | | `[]wire.Session` |
+| `POST /v1/send` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result |
+| `POST /v1/inbox` | `wire.Lookup` | `[]wire.Message`, newest first |
+| `POST /v1/children` | `wire.Lookup` | `[]wire.Child` |
+| `PUT /v1/messages/{id}/state` | `wire.StateUpdate` | 204 |
+
+`pending` without `since` answers at once. With `since`, the version the last answer carried, it
+waits up to `wire.PollWait` for a send or state change, then answers. The version is an in-memory
+counter, so after a broker restart a daemon's `since` doesn't match and the next poll answers at
+once.
+
+## Daemon
+
+`daemon.Run` takes the host's name, its identity variables and a broker client; the host (Spammy's
+listener) runs it. It keeps its registrations in `registry.json` in its directory, so a restarted
+daemon still reaches sessions registered before it, and every 30 seconds, and on each change, it
+reports them to the broker, leaving out any whose process has ended.
+
+Delivery: the daemon long-polls `pending` and keeps one queue per recipient, delivering in order and
+one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
+until the broker takes it; a message is remembered for an hour so a poll answered before its result
+landed doesn't deliver it twice. Phase 2 delivers to Claude Code only; a message to any other
+harness fails with the reason.
+
+Claude Code: the daemon reads the session's status from `sessions/<pid>.json` in Claude Code's
+configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`), and writes to its messaging
+socket as Spammy's [Delivery](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md#delivery)
+describes, claiming no permission mode. It listens for receipts on `cc-socks/<its pid>.sock` in
+`$XDG_RUNTIME_DIR` (or `claude-<pid>.sock` in its own directory without one), since Claude Code
+writes a receipt only to the process that sent the message. A held receipt within 3 seconds makes
+the answer `held`, and a later receipt updates it; no receipt means delivered.
+
 ## CLI
 
 `agentbus <command>`; every command takes `--json` to print the answer as JSON.
@@ -74,5 +119,6 @@ parent, which arrive with completion routing in phase 3. Until then a completion
 
 ## Broker store
 
-`broker.Store` keeps sessions, threads and messages in SQLite, migrated forward on open. It never
+`broker.Store` keeps sessions, threads and messages in its own SQLite file, migrated forward on
+open with `PRAGMA user_version`, so it can't share a file with a host's own migrated tables. It never
 stores a session's handle. An unknown session or message ID is `not_found`. A thread has exactly two participants, fixed by its first message.
