@@ -283,3 +283,63 @@ func TestChildren(t *testing.T) {
 		t.Fatalf("kid2: %+v", k2)
 	}
 }
+
+func TestReportsGoToTheParent(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "p", "parent", "")
+	register(t, s, "host2", "k", "kid", "p")
+
+	done := send(t, s, "k", wire.SendRequest{ID: "c1", Kind: wire.KindCompletion, Urgent: true, Text: "Done (ok): built it"})
+	if done.To != "p" || done.State != wire.StateQueued {
+		t.Fatalf("completion = %+v, want queued to the parent", done)
+	}
+	quiet := send(t, s, "k", wire.SendRequest{ID: "g1", Kind: wire.KindProgress, Text: "still going"})
+	if quiet.Thread != done.Thread || quiet.State != wire.StateRecorded {
+		t.Fatalf("progress = %+v, want recorded on the same thread", quiet)
+	}
+	ask := send(t, s, "k", wire.SendRequest{ID: "g2", Kind: wire.KindProgress, Urgent: true, Text: "NEED: which repo?"})
+	if ask.Thread != done.Thread || ask.State != wire.StateQueued {
+		t.Fatalf("urgent progress = %+v, want queued on the same thread", ask)
+	}
+	pending, err := s.Pending(ctx, "host1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, m := range pending {
+		ids = append(ids, m.ID)
+	}
+	if strings.Join(ids, ",") != "c1,g2" {
+		t.Fatalf("pending = %v, want the completion and the urgent progress only", ids)
+	}
+	// The parent answers on the same thread.
+	if reply := send(t, s, "p", wire.SendRequest{ID: "r1", Thread: done.Thread, Text: "use homelab"}); reply.To != "k" {
+		t.Fatalf("reply went to %s", reply.To)
+	}
+}
+
+func TestReportRefusals(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "orphan", "orphan", "")
+	register(t, s, "host1", "p", "parent", "")
+	register(t, s, "host1", "k", "kid", "p")
+	register(t, s, "host1", "loop", "loop", "loop")
+
+	if _, err := s.Send(ctx, "orphan", wire.SendRequest{ID: "a", Kind: wire.KindCompletion, Text: "x"}); code(t, err) != wire.ErrBadRequest {
+		t.Errorf("no parent: %v", err)
+	}
+	if _, err := s.Send(ctx, "loop", wire.SendRequest{ID: "b", Kind: wire.KindCompletion, Text: "x"}); code(t, err) != wire.ErrSelf {
+		t.Errorf("own parent: %v", err)
+	}
+	if _, err := s.Send(ctx, "k", wire.SendRequest{ID: "c", Kind: wire.KindMessage, Text: "x"}); code(t, err) != wire.ErrBadRequest {
+		t.Errorf("a plain message with no recipient: %v", err)
+	}
+	if err := s.EndSession(ctx, "p"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Send(ctx, "k", wire.SendRequest{ID: "d", Kind: wire.KindCompletion, Text: "x"}); code(t, err) != wire.ErrUnknownTo {
+		t.Errorf("parent ended: %v", err)
+	}
+}

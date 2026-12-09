@@ -55,7 +55,15 @@ variables of whichever session started the daemon, and only `CODEX_THREAD_ID` is
 - `id` is the caller's, and a repeated `id` is the same message: the answer is its current state,
   and it isn't delivered twice.
 - The answer waits up to `wire.SendWait` for the delivery result. A message still waiting by then
-  comes back with state `queued`, and `/v1/inbox` shows its state from then on.
+  comes back with state `queued`, and `/v1/inbox` shows its state from then on. `?wait=0` answers
+  as soon as the message is stored, for a caller that can't wait, such as a hook; a daemon or
+  broker from before it ignores the parameter and waits.
+- A `completion` or `progress` report with neither `to` nor `thread` goes to the sender's parent
+  (`parentId` at registration), on the oldest thread the two share or a new one. A sender with no
+  parent is 400 `bad_request`, one that is its own parent 400 `self`, and a parent that isn't
+  running 404 `unknown_recipient`. Progress that isn't `urgent` is stored with state `recorded`:
+  the parent reads it with `/v1/children` or `/v1/inbox`, and it is never delivered. A plain
+  message still needs one of `to` and `thread`.
 
 ## Broker API (daemon to broker)
 
@@ -69,7 +77,7 @@ does on `/deliveries`, and the broker takes it as given.
 | `PUT /v1/hosts/{host}/sessions` | `[]wire.Report` | 204. The list is all of the host's sessions: any other live session on it is marked gone |
 | `GET /v1/hosts/{host}/pending[?since=V]` | | `[]wire.Message`: the host's queued messages, oldest first, with `Agentbus-Version: V` |
 | `GET /v1/sessions` | | `[]wire.Session` |
-| `POST /v1/send` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result |
+| `POST /v1/send[?wait=0]` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result, or at once with `wait=0` |
 | `POST /v1/inbox` | `wire.Lookup` | `[]wire.Message`, newest first |
 | `POST /v1/children` | `wire.Lookup` | `[]wire.Child` |
 | `PUT /v1/messages/{id}/state` | `wire.StateUpdate` | 204 |
@@ -117,6 +125,15 @@ has ended", so it can't surface when the thread is next resumed. The session's s
 the end of its rollout: busy after a `task_started` event, idle after `task_complete` or
 `turn_aborted`.
 
+Codex reports: Codex has no hook here, so the daemon reads each Codex session with a parent's
+rollout every 2 seconds for `task_complete` events, and reports each one's `last_agent_message` to
+the parent as `agentbus report` would, without waiting. It reads a session's rollout from the
+start when it first sees it, since discovery can find a child after its first turn, and keeps how
+far it has read in `reports.json`. A report's ID comes from its line's place in the rollout, so a
+turn read twice isn't reported twice. A report is tried again while the broker can't be reached or
+doesn't know the parent (its registration reaches the broker on its host's next sync), so a child
+whose parent has ended holds at that turn; any other refusal skips the turn.
+
 ## CLI
 
 `agentbus <command>`; every command takes `--json` to print the answer as JSON.
@@ -128,15 +145,14 @@ the end of its rollout: busy after a `task_started` event, idle after `task_comp
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [--parent P] [handle flags]` | Registers the calling session; hooks run it |
+| `report <text>` | Reports a turn's last message to the caller's parent, without waiting for its delivery: a done line (`===DONE===` or `===AGENTDECK_DONE===`, then `status=ok\|fail summary=…`) is an urgent completion, a `NEED:` line or a closing `?` urgent progress, anything else progress (package `report`) |
 | `children` | The caller's children, their last completion and latest progress |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without
 network access); 2 usage; 3 the daemon isn't running.
 
-Not in phase 1: `--urgent`, and the routing of completion and progress messages to a sender's
-parent, which arrive with completion routing in phase 3. Until then a completion needs an explicit
-`to` or `thread`.
+Not yet: `--urgent` on `send`; urgency comes only from a report's content.
 
 ## Broker store
 

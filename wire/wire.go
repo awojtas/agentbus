@@ -95,6 +95,9 @@ const (
 	StateHeld        State = "held"
 	StateFailed      State = "failed"
 	StateUnconfirmed State = "unconfirmed"
+	// StateRecorded is a report kept for its recipient to read, never delivered: a child's progress
+	// that isn't urgent.
+	StateRecorded State = "recorded"
 )
 
 // Message is one message in a thread, with its delivery state.
@@ -128,7 +131,9 @@ type Config struct {
 }
 
 // SendRequest asks the daemon to send a message. To is a title or host/title for a new thread;
-// Thread instead replies on an existing one, to its other participant.
+// Thread instead replies on an existing one, to its other participant. A completion or progress
+// report with neither goes to the sender's parent, on the thread the two already share or a new
+// one.
 type SendRequest struct {
 	ID     string   `json:"id"`
 	From   Identity `json:"from"`

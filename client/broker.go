@@ -56,6 +56,13 @@ func (b *Broker) Send(ctx context.Context, p wire.Post) (wire.Message, error) {
 	return out, err
 }
 
+// Queue is Send without waiting for the delivery result: the answer is the message as stored.
+func (b *Broker) Queue(ctx context.Context, p wire.Post) (wire.Message, error) {
+	var out wire.Message
+	err := b.c.do(ctx, http.MethodPost, "/v1/send?wait=0", p, &out)
+	return out, err
+}
+
 func (b *Broker) Inbox(ctx context.Context, l wire.Lookup) ([]wire.Message, error) {
 	var out []wire.Message
 	err := b.c.do(ctx, http.MethodPost, "/v1/inbox", l, &out)

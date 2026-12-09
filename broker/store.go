@@ -292,9 +292,6 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 	if len(req.Text) > wire.MaxText {
 		return wire.Message{}, refuse(wire.ErrTooLarge, "text is %d bytes; the most is %d", len(req.Text), wire.MaxText)
 	}
-	if (req.To == "") == (req.Thread == "") {
-		return wire.Message{}, refuse(wire.ErrBadRequest, "give exactly one of to and thread")
-	}
 	kind := req.Kind
 	switch kind {
 	case "":
@@ -302,6 +299,10 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 	case wire.KindMessage, wire.KindCompletion, wire.KindProgress:
 	default:
 		return wire.Message{}, refuse(wire.ErrBadRequest, "unknown kind %q", kind)
+	}
+	toParent := kind != wire.KindMessage && req.To == "" && req.Thread == ""
+	if !toParent && (req.To == "") == (req.Thread == "") {
+		return wire.Message{}, refuse(wire.ErrBadRequest, "give exactly one of to and thread")
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -328,7 +329,11 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 	t := now()
 	var recipient wire.Session
 	thread := req.Thread
-	if thread == "" {
+	if toParent {
+		if recipient, thread, err = s.parentThread(ctx, tx, sender, t); err != nil {
+			return wire.Message{}, err
+		}
+	} else if thread == "" {
 		if recipient, err = s.resolve(ctx, tx, req.To); err != nil {
 			return wire.Message{}, err
 		}
@@ -355,11 +360,15 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 		}
 	}
 
+	state := wire.StateQueued
+	if kind == wire.KindProgress && !req.Urgent {
+		state = wire.StateRecorded
+	}
 	m := wire.Message{
 		ID: req.ID, Thread: thread,
 		From: sender.ID, FromHost: sender.Host, FromTitle: sender.Title,
 		To: recipient.ID, ToHost: recipient.Host, ToTitle: recipient.Title,
-		Kind: kind, Urgent: req.Urgent, Text: req.Text, State: wire.StateQueued,
+		Kind: kind, Urgent: req.Urgent, Text: req.Text, State: state,
 		Sent: fromNanos(t), Updated: fromNanos(t),
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -369,6 +378,30 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 		return wire.Message{}, err
 	}
 	return m, tx.Commit()
+}
+
+// parentThread is where child reports to its parent: the parent, and the oldest thread the two
+// share, or a new one.
+func (s *Store) parentThread(ctx context.Context, tx *sql.Tx, child wire.Session, t int64) (wire.Session, string, error) {
+	if child.ParentID == "" {
+		return wire.Session{}, "", refuse(wire.ErrBadRequest, "this session has no parent to report to")
+	}
+	if child.ParentID == child.ID {
+		return wire.Session{}, "", refuse(wire.ErrSelf, "a session can't be its own parent")
+	}
+	parent, err := scanSession(tx.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE id = ?`, child.ParentID))
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && parent.Status == wire.StatusGone) {
+		return wire.Session{}, "", refuse(wire.ErrUnknownTo, "this session's parent (%s) isn't running", child.ParentID)
+	} else if err != nil {
+		return wire.Session{}, "", err
+	}
+	var thread string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM threads WHERE (a = ? AND b = ?) OR (a = ? AND b = ?) ORDER BY created, id LIMIT 1`,
+		child.ID, parent.ID, parent.ID, child.ID).Scan(&thread)
+	if errors.Is(err, sql.ErrNoRows) {
+		thread, err = newThread(ctx, tx, child.ID, parent.ID, t)
+	}
+	return parent, thread, err
 }
 
 func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, error) {
