@@ -3,6 +3,8 @@ package daemon
 import (
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/awojtas/agentbus/internal/httpx"
@@ -33,7 +35,11 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	if err := d.reg.put(reg); err != nil {
+	d.registering.Lock()
+	reg.Title = d.uniqueTitle(reg)
+	err := d.reg.put(reg)
+	d.registering.Unlock()
+	if err != nil {
 		httpx.Error(w, err)
 		return
 	}
@@ -152,5 +158,31 @@ func answer(w http.ResponseWriter, v any, err error) {
 		httpx.Error(w, we)
 	default:
 		httpx.JSON(w, http.StatusBadGateway, wire.Error{Code: wire.ErrInternal, Message: "the broker didn't answer: " + err.Error()})
+	}
+}
+
+// uniqueTitle is reg's title, or, when another live session on this host already has it, the title
+// with the first free -2, -3… after it: a title is how a session is messaged, so two on one host
+// can't share one. A session registering again keeps the suffix it was given while that stays free.
+func (d *daemon) uniqueTitle(reg wire.Registration) string {
+	registered, discovered := d.sessions()
+	taken := map[string]bool{}
+	for _, s := range append(registered, discovered...) {
+		if s.ID != reg.ID && d.status(s) != wire.StatusGone {
+			taken[s.Title] = true
+		}
+	}
+	if !taken[reg.Title] {
+		return reg.Title
+	}
+	if prev, ok := d.reg.get(reg.ID); ok && !taken[prev.Title] && strings.HasPrefix(prev.Title, reg.Title+"-") {
+		if _, err := strconv.Atoi(strings.TrimPrefix(prev.Title, reg.Title+"-")); err == nil {
+			return prev.Title
+		}
+	}
+	for n := 2; ; n++ {
+		if t := reg.Title + "-" + strconv.Itoa(n); !taken[t] {
+			return t
+		}
 	}
 }

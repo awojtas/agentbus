@@ -81,6 +81,8 @@ type daemon struct {
 	// syncMu runs one report at a time, each from a snapshot taken under it, so an older snapshot
 	// can't reach the broker after a newer one and mark a new session gone.
 	syncMu sync.Mutex
+	// registering keeps two registrations from taking the same title at once.
+	registering sync.Mutex
 
 	mu sync.Mutex
 	// discovered is Config.Discover's latest answer, by session ID.
@@ -120,6 +122,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		dir: claudeConfigDir, receiptPath: claudeReceiptPath(dir), log: log,
 		late: d.report, waiting: map[string]chan receipt{},
 	}
+	d.retitle()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -165,6 +168,20 @@ func (d *daemon) status(r wire.Registration) wire.SessionStatus {
 		return wire.StatusGone
 	}
 	return wire.StatusIdle
+}
+
+// retitle gives each registration whose title an earlier live one on this host has a free suffix,
+// as registering now does, for registrations kept from before it did.
+func (d *daemon) retitle() {
+	for _, r := range d.reg.all() {
+		if t := d.uniqueTitle(r); t != r.Title {
+			r.Title = t
+			if err := d.reg.put(r); err != nil {
+				d.log.Warn("agentbus: saving the registry", "err", err)
+				return
+			}
+		}
+	}
 }
 
 // lookup finds a session by ID among the registered, then the discovered.

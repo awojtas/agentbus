@@ -5,21 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/awojtas/agentbus/broker"
+	"github.com/awojtas/agentbus/client"
+	"github.com/awojtas/agentbus/local"
+	"github.com/awojtas/agentbus/wire"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/awojtas/agentbus/broker"
-	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/local"
-	"github.com/awojtas/agentbus/wire"
 )
 
 const idVar = "AGENTBUS_TEST_ID"
@@ -352,5 +354,59 @@ func TestMessageBeingDeliveredIsntQueuedAgain(t *testing.T) {
 	}
 	if _, ok := d.seen["busy"]; !ok {
 		t.Error("forgot a message still being delivered")
+	}
+}
+
+// Two live sessions on a host can't share a title, which is how they are messaged.
+func TestTitlesAreUniqueOnAHost(t *testing.T) {
+	h := start(t)
+	reg := func(id string, pid int) string {
+		t.Helper()
+		s, err := h.cl.Register(context.Background(), wire.Registration{ID: id, Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: pid}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Title
+	}
+	me := os.Getpid()
+	if a, b, c := reg("a", me), reg("b", me), reg("c", me); a != "home" || b != "home-2" || c != "home-3" {
+		t.Fatalf("titles = %q %q %q", a, b, c)
+	}
+	// Registering again, as a resumed session does, keeps the title it was given.
+	if b := reg("b", me); b != "home-2" {
+		t.Fatalf("b registered again as %q", b)
+	}
+	// A session that has ended doesn't hold its title.
+	dead := exec.Command(os.Args[0], "-test.run=^$")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if d := reg("d", dead.Process.Pid); d != "home-4" {
+		t.Fatalf("d = %q", d)
+	}
+	if e := reg("e", me); e != "home-4" {
+		t.Fatalf("e = %q, want the title a session that has ended held", e)
+	}
+}
+
+// Registrations kept from before titles were unique are made unique when the daemon starts.
+func TestKeptDuplicateTitlesAreMadeUnique(t *testing.T) {
+	reg, err := loadRegistry(filepath.Join(t.TempDir(), "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if err := reg.put(wire.Registration{ID: id, Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]wire.Registration{}}
+	d.retitle()
+	titles := map[string]bool{}
+	for _, r := range reg.all() {
+		titles[r.Title] = true
+	}
+	if len(titles) != 3 || !titles["home"] {
+		t.Fatalf("titles = %v, want three, one of them home", titles)
 	}
 }
