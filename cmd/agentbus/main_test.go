@@ -45,8 +45,11 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, wire.Config{Protocol: wire.ProtocolVersion, Host: "host1", IdentityVars: []string{"SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
 	case "/v1/sessions":
 		reply(200, []wire.Session{
-			{ID: "s1", Host: "host1", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+			{ID: "spammy-1", Host: "host1", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
 			{ID: "s2", Host: "host2", Title: "bob", Harness: wire.HarnessCodex, Status: wire.StatusBusy},
+			// Another host's session with the caller's ID isn't the caller.
+			{ID: "spammy-1", Host: "host2", Title: "carol", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+			{ID: "s4", Host: "host2", Title: "dave", Harness: wire.HarnessClaude, Status: wire.StatusGone},
 		})
 	case "/v1/send":
 		var req wire.SendRequest
@@ -115,7 +118,7 @@ func runCLI(stdin string, env []string, args ...string) result {
 func TestList(t *testing.T) {
 	d := start(t)
 	r := runCLI("", env, "list")
-	want := "host1/alice  claude  idle\nhost2/bob    codex   busy\n"
+	want := "host1/alice  claude  idle  (you)\nhost2/bob    codex   busy\nhost2/carol  claude  idle\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("list = %d %q %q, want %q", r.code, r.stdout, r.stderr, want)
 	}
@@ -127,8 +130,13 @@ func TestList(t *testing.T) {
 
 	r = runCLI("", env, "list", "--json")
 	var ss []wire.Session
-	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &ss) != nil || len(ss) != 2 {
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &ss) != nil || len(ss) != 3 {
 		t.Fatalf("list --json = %d %q", r.code, r.stdout)
+	}
+
+	// --all includes the sessions that have ended.
+	if r = runCLI("", env, "list", "--all"); r.code != 0 || !strings.HasSuffix(r.stdout, "host2/dave   claude  gone\n") {
+		t.Fatalf("list --all = %d %q", r.code, r.stdout)
 	}
 }
 
