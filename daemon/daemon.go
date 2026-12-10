@@ -81,6 +81,8 @@ type daemon struct {
 	// syncMu runs one report at a time, each from a snapshot taken under it, so an older snapshot
 	// can't reach the broker after a newer one and mark a new session gone.
 	syncMu sync.Mutex
+	// registering keeps two registrations from taking the same title at once.
+	registering sync.Mutex
 
 	mu sync.Mutex
 	// discovered is Config.Discover's latest answer, by session ID.
