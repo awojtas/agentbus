@@ -122,14 +122,9 @@ func (d *daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	post := wire.Post{
+	m, err := d.cfg.Broker.Send(r.Context(), wire.Post{
 		ID: req.ID, From: from, To: req.To, Thread: req.Thread, Kind: req.Kind, Urgent: req.Urgent, Text: req.Text,
-	}
-	send := d.cfg.Broker.Send
-	if r.URL.Query().Get("wait") == "0" {
-		send = d.cfg.Broker.Queue
-	}
-	m, err := send(r.Context(), post)
+	})
 	answer(w, m, err)
 }
 

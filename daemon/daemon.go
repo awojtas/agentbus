@@ -135,11 +135,6 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	go func() { served <- srv.Serve(ln) }()
 	go d.syncLoop(ctx)
 	go d.pollLoop(ctx)
-	d.wg.Add(1)
-	go func() {
-		defer d.wg.Done()
-		newCodexReports(d, dir).loop(ctx)
-	}()
 	log.Info("agentbus: daemon running", "dir", dir, "host", cfg.Host)
 
 	select {

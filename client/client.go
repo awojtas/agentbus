@@ -66,14 +66,6 @@ func (c *Client) Send(ctx context.Context, r wire.SendRequest) (wire.Message, er
 	return out, err
 }
 
-// Queue is Send without waiting for the delivery result, for a caller that can't wait, such as a
-// hook: the answer is the message as stored.
-func (c *Client) Queue(ctx context.Context, r wire.SendRequest) (wire.Message, error) {
-	var out wire.Message
-	err := c.do(ctx, http.MethodPost, "/v1/send?wait=0", r, &out)
-	return out, err
-}
-
 func (c *Client) Inbox(ctx context.Context, r wire.InboxRequest) ([]wire.Message, error) {
 	var out []wire.Message
 	err := c.do(ctx, http.MethodPost, "/v1/inbox", r, &out)

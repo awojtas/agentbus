@@ -25,8 +25,6 @@ type fakeDaemon struct {
 	mu      sync.Mutex
 	headers []string
 	sends   []wire.SendRequest
-	// waits says, for each send, whether it asked to wait for the delivery result.
-	waits   []bool
 	regs    []wire.Registration
 	inboxes []wire.InboxRequest
 }
@@ -54,7 +52,6 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req wire.SendRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		d.sends = append(d.sends, req)
-		d.waits = append(d.waits, r.URL.Query().Get("wait") != "0")
 		switch {
 		case req.From["SPAMMY_SESSION_ID"] == "":
 			reply(403, wire.Error{Code: wire.ErrUnknownSender, Message: "this session isn't registered"})
@@ -68,7 +65,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if th == "" {
 				th = "t1"
 			}
-			reply(200, wire.Message{ID: req.ID, Thread: th, To: req.To, ToHost: "host1", ToTitle: "boss", Kind: req.Kind, Text: req.Text, State: wire.StateDelivered})
+			reply(200, wire.Message{ID: req.ID, Thread: th, To: req.To, Text: req.Text, State: wire.StateDelivered})
 		}
 	case "/v1/inbox":
 		var req wire.InboxRequest
@@ -351,26 +348,5 @@ func TestStdinBounded(t *testing.T) {
 	runCLI(strings.Repeat("x", wire.MaxText*2), env, "send", "host2/bob", "-")
 	if n := len(d.sends[0].Text); n != wire.MaxText+1 {
 		t.Fatalf("sent %d bytes, want %d", n, wire.MaxText+1)
-	}
-}
-
-func TestReport(t *testing.T) {
-	d := start(t)
-	r := runCLI("Merged.\n===AGENTDECK_DONE=== status=ok summary=PR merged\n", env, "report", "-")
-	if r.code != 0 || !strings.HasPrefix(r.stdout, "reported completion to host1/boss · thread t1") {
-		t.Fatalf("report = %d %q %q", r.code, r.stdout, r.stderr)
-	}
-	got := d.sends[0]
-	if got.To != "" || got.Thread != "" || got.Kind != wire.KindCompletion || !got.Urgent || got.Text != "Done (ok): PR merged" {
-		t.Fatalf("daemon got %+v", got)
-	}
-	if d.waits[0] {
-		t.Error("a report waited for its delivery")
-	}
-	if r := runCLI("", env, "report", "Still going."); r.code != 0 || d.sends[1].Kind != wire.KindProgress || d.sends[1].Urgent {
-		t.Fatalf("progress = %d %q, sent %+v", r.code, r.stderr, d.sends[1])
-	}
-	if r := runCLI(" ", env, "report", "-"); r.code != 2 {
-		t.Fatalf("an empty report exited %d", r.code)
 	}
 }
