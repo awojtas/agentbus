@@ -5,6 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/awojtas/agentbus/broker"
+	"github.com/awojtas/agentbus/client"
+	"github.com/awojtas/agentbus/local"
+	"github.com/awojtas/agentbus/wire"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,11 +22,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/awojtas/agentbus/broker"
-	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/local"
-	"github.com/awojtas/agentbus/wire"
 )
 
 const idVar = "AGENTBUS_TEST_ID"
@@ -385,5 +386,27 @@ func TestTitlesAreUniqueOnAHost(t *testing.T) {
 	}
 	if e := reg("e", me); e != "home-4" {
 		t.Fatalf("e = %q, want the title a session that has ended held", e)
+	}
+}
+
+// Registrations kept from before titles were unique are made unique when the daemon starts.
+func TestKeptDuplicateTitlesAreMadeUnique(t *testing.T) {
+	reg, err := loadRegistry(filepath.Join(t.TempDir(), "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c"} {
+		if err := reg.put(wire.Registration{ID: id, Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]wire.Registration{}}
+	d.retitle()
+	titles := map[string]bool{}
+	for _, r := range reg.all() {
+		titles[r.Title] = true
+	}
+	if len(titles) != 3 || !titles["home"] {
+		t.Fatalf("titles = %v, want three, one of them home", titles)
 	}
 }

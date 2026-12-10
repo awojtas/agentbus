@@ -47,7 +47,8 @@ variables of whichever session started the daemon, and only `CODEX_THREAD_ID` is
 A title is how a session is messaged, so two live sessions on a host can't share one. A
 registration whose title another live session on the host already has gets the first free `-2`,
 `-3`… after it, and the answer's `title` is the one it got. Registering again keeps that suffix
-while it stays free. Sessions the host lists (`Config.Discover`) are taken as titled.
+while it stays free, and the daemon does the same at start for registrations it kept from before.
+Sessions the host lists (`Config.Discover`) are taken as titled.
 
 `/v1/send`:
 
