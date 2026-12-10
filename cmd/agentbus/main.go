@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -40,7 +41,7 @@ var getppid = os.Getppid
 const usage = `usage: agentbus <command> [flags]
 
 Commands:
-  list                     every session: host/title, harness, status
+  list [--all]             the sessions you can message: host/title, harness, status
   send <to> <text|->       start a thread; - reads standard input
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
@@ -131,14 +132,22 @@ func (c *cli) parse(fs *flag.FlagSet, args []string, positional int) ([]string, 
 }
 
 func (c *cli) list(args []string) int {
-	fs := c.flags("list", "")
+	fs := c.flags("list", "[--all]")
+	all := fs.Bool("all", false, "include sessions that have ended")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
 	return c.call(func(ctx context.Context, cl *client.Client) error {
+		cfg, err := cl.Config(ctx)
+		if err != nil {
+			return err
+		}
 		sessions, err := cl.Sessions(ctx)
 		if err != nil {
 			return err
+		}
+		if !*all {
+			sessions = slices.DeleteFunc(sessions, func(s wire.Session) bool { return s.Status == wire.StatusGone })
 		}
 		if c.json {
 			return c.printJSON(nonNil(sessions))
@@ -147,12 +156,28 @@ func (c *cli) list(args []string) int {
 			fmt.Fprintln(c.stdout, "(No sessions)")
 			return nil
 		}
+		me := caller(cfg, c.env)
 		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 		for _, s := range sessions {
-			fmt.Fprintf(tw, "%s/%s\t%s\t%s\n", s.Host, s.Title, s.Harness, s.Status)
+			you := ""
+			if s.Host == cfg.Host && s.ID == me {
+				you = "\t(you)"
+			}
+			fmt.Fprintf(tw, "%s/%s\t%s\t%s%s\n", s.Host, s.Title, s.Harness, s.Status, you)
 		}
 		return tw.Flush()
 	})
+}
+
+// caller is the session ID the daemon reads from env: the first identity variable that is set.
+func caller(cfg wire.Config, env []string) string {
+	id := client.Identity(cfg.IdentityVars, env)
+	for _, v := range cfg.IdentityVars {
+		if id[v] != "" {
+			return id[v]
+		}
+	}
+	return ""
 }
 
 func (c *cli) send(args []string, reply bool) int {

@@ -121,7 +121,7 @@ the end of its rollout: busy after a `task_started` event, idle after `task_comp
 
 | Command | Does |
 |---|---|
-| `list` | Every session: host/title, harness, status |
+| `list [--all]` | The sessions that can be messaged: host/title, harness, status, with the caller marked `(you)`. `--all` adds the sessions that have ended |
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input |
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
