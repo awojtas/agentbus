@@ -109,14 +109,14 @@ func now() int64 { return time.Now().UnixNano() }
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 
-const sessionCols = `id, host, title, grp, harness, parent_id, status, last_seen`
+const sessionCols = `id, host, title, grp, harness, status, last_seen`
 
 type scanner interface{ Scan(...any) error }
 
 func scanSession(r scanner) (wire.Session, error) {
 	var s wire.Session
 	var seen int64
-	err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &s.Harness, &s.ParentID, &s.Status, &seen)
+	err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &s.Harness, &s.Status, &seen)
 	s.LastSeen = fromNanos(seen)
 	return s, err
 }
@@ -157,18 +157,18 @@ func (s *Store) UpsertSession(ctx context.Context, host string, r wire.Registrat
 	}
 	t := now()
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, host, title, grp, harness, parent_id, status, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO sessions (id, host, title, grp, harness, status, last_seen)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
-			harness = excluded.harness, parent_id = excluded.parent_id, status = excluded.status,
+			harness = excluded.harness, status = excluded.status,
 			last_seen = excluded.last_seen`,
-		r.ID, host, r.Title, r.Group, string(r.Harness), r.ParentID, string(wire.StatusIdle), t)
+		r.ID, host, r.Title, r.Group, string(r.Harness), string(wire.StatusIdle), t)
 	if err != nil {
 		return wire.Session{}, err
 	}
 	return wire.Session{
 		ID: r.ID, Host: host, Title: r.Title, Group: r.Group, Harness: r.Harness,
-		ParentID: r.ParentID, Status: wire.StatusIdle, LastSeen: fromNanos(t),
+		Status: wire.StatusIdle, LastSeen: fromNanos(t),
 	}, nil
 }
 
@@ -252,13 +252,13 @@ func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session
 	return wire.Session{}, e
 }
 
-const messageCols = `id, thread, from_id, from_host, from_title, to_id, to_host, to_title, kind, urgent, text, state, reason, sent, updated`
+const messageCols = `id, thread, from_id, from_host, from_title, to_id, to_host, to_title, kind, text, state, reason, sent, updated`
 
 func scanMessage(r scanner) (wire.Message, error) {
 	var m wire.Message
 	var sent, updated int64
 	err := r.Scan(&m.ID, &m.Thread, &m.From, &m.FromHost, &m.FromTitle, &m.To, &m.ToHost, &m.ToTitle,
-		&m.Kind, &m.Urgent, &m.Text, &m.State, &m.Reason, &sent, &updated)
+		&m.Kind, &m.Text, &m.State, &m.Reason, &sent, &updated)
 	m.Sent, m.Updated = fromNanos(sent), fromNanos(updated)
 	return m, err
 }
@@ -292,17 +292,16 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 	if len(req.Text) > wire.MaxText {
 		return wire.Message{}, refuse(wire.ErrTooLarge, "text is %d bytes; the most is %d", len(req.Text), wire.MaxText)
 	}
+	if (req.To == "") == (req.Thread == "") {
+		return wire.Message{}, refuse(wire.ErrBadRequest, "give exactly one of to and thread")
+	}
 	kind := req.Kind
 	switch kind {
 	case "":
 		kind = wire.KindMessage
-	case wire.KindMessage, wire.KindCompletion, wire.KindProgress:
+	case wire.KindMessage:
 	default:
 		return wire.Message{}, refuse(wire.ErrBadRequest, "unknown kind %q", kind)
-	}
-	toParent := kind != wire.KindMessage && req.To == "" && req.Thread == ""
-	if !toParent && (req.To == "") == (req.Thread == "") {
-		return wire.Message{}, refuse(wire.ErrBadRequest, "give exactly one of to and thread")
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -329,11 +328,7 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 	t := now()
 	var recipient wire.Session
 	thread := req.Thread
-	if toParent {
-		if recipient, thread, err = s.parentThread(ctx, tx, sender, t); err != nil {
-			return wire.Message{}, err
-		}
-	} else if thread == "" {
+	if thread == "" {
 		if recipient, err = s.resolve(ctx, tx, req.To); err != nil {
 			return wire.Message{}, err
 		}
@@ -360,48 +355,20 @@ func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wi
 		}
 	}
 
-	state := wire.StateQueued
-	if kind == wire.KindProgress && !req.Urgent {
-		state = wire.StateRecorded
-	}
 	m := wire.Message{
 		ID: req.ID, Thread: thread,
 		From: sender.ID, FromHost: sender.Host, FromTitle: sender.Title,
 		To: recipient.ID, ToHost: recipient.Host, ToTitle: recipient.Title,
-		Kind: kind, Urgent: req.Urgent, Text: req.Text, State: state,
+		Kind: kind, Text: req.Text, State: wire.StateQueued,
 		Sent: fromNanos(t), Updated: fromNanos(t),
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	_, err = tx.ExecContext(ctx, `INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.Thread, m.From, m.FromHost, m.FromTitle, m.To, m.ToHost, m.ToTitle,
-		string(m.Kind), m.Urgent, m.Text, string(m.State), m.Reason, t, t)
+		string(m.Kind), m.Text, string(m.State), m.Reason, t, t)
 	if err != nil {
 		return wire.Message{}, err
 	}
 	return m, tx.Commit()
-}
-
-// parentThread is where child reports to its parent: the parent, and the oldest thread the two
-// share, or a new one.
-func (s *Store) parentThread(ctx context.Context, tx *sql.Tx, child wire.Session, t int64) (wire.Session, string, error) {
-	if child.ParentID == "" {
-		return wire.Session{}, "", refuse(wire.ErrBadRequest, "this session has no parent to report to")
-	}
-	if child.ParentID == child.ID {
-		return wire.Session{}, "", refuse(wire.ErrSelf, "a session can't be its own parent")
-	}
-	parent, err := scanSession(tx.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE id = ?`, child.ParentID))
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && parent.Status == wire.StatusGone) {
-		return wire.Session{}, "", refuse(wire.ErrUnknownTo, "this session's parent (%s) isn't running", child.ParentID)
-	} else if err != nil {
-		return wire.Session{}, "", err
-	}
-	var thread string
-	err = tx.QueryRowContext(ctx, `SELECT id FROM threads WHERE (a = ? AND b = ?) OR (a = ? AND b = ?) ORDER BY created, id LIMIT 1`,
-		child.ID, parent.ID, parent.ID, child.ID).Scan(&thread)
-	if errors.Is(err, sql.ErrNoRows) {
-		thread, err = newThread(ctx, tx, child.ID, parent.ID, t)
-	}
-	return parent, thread, err
 }
 
 func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, error) {
@@ -470,37 +437,6 @@ func (s *Store) Thread(ctx context.Context, id string) ([]wire.Message, error) {
 	return s.queryMessages(ctx, `WHERE thread = ? ORDER BY seq`, id)
 }
 
-// Children lists the sessions whose parent is parentID, each with its latest completion and progress.
-func (s *Store) Children(ctx context.Context, parentID string) ([]wire.Child, error) {
-	kids, err := s.querySessions(ctx, `WHERE parent_id = ? ORDER BY host, title, id`, parentID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]wire.Child, 0, len(kids))
-	for _, k := range kids {
-		c := wire.Child{Session: k}
-		if c.LastCompletion, err = s.latest(ctx, k.ID, wire.KindCompletion); err != nil {
-			return nil, err
-		}
-		if c.LatestProgress, err = s.latest(ctx, k.ID, wire.KindProgress); err != nil {
-			return nil, err
-		}
-		out = append(out, c)
-	}
-	return out, nil
-}
-
-func (s *Store) latest(ctx context.Context, from string, kind wire.Kind) (*wire.Message, error) {
-	m, err := scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages
-		WHERE from_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1`, from, string(kind)))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-
 // SyncHost records reports as the whole of host's sessions: each is registered or updated, and any
 // other live session on host is marked gone. A session that moved here from another host moves.
 func (s *Store) SyncHost(ctx context.Context, host string, reports []wire.Report) error {
@@ -533,12 +469,12 @@ func (s *Store) SyncHost(ctx context.Context, host string, reports []wire.Report
 	}
 	for _, r := range reports {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO sessions (id, host, title, grp, harness, parent_id, status, last_seen)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO sessions (id, host, title, grp, harness, status, last_seen)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
-				harness = excluded.harness, parent_id = excluded.parent_id, status = excluded.status,
+				harness = excluded.harness, status = excluded.status,
 				last_seen = excluded.last_seen`,
-			r.ID, host, r.Title, r.Group, string(r.Harness), r.ParentID, string(r.Status), t)
+			r.ID, host, r.Title, r.Group, string(r.Harness), string(r.Status), t)
 		if err != nil {
 			return err
 		}

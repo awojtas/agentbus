@@ -135,11 +135,6 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	go func() { served <- srv.Serve(ln) }()
 	go d.syncLoop(ctx)
 	go d.pollLoop(ctx)
-	d.wg.Add(1)
-	go func() {
-		defer d.wg.Done()
-		newCodexReports(d, dir).loop(ctx)
-	}()
 	log.Info("agentbus: daemon running", "dir", dir, "host", cfg.Host)
 
 	select {
@@ -240,7 +235,7 @@ func (d *daemon) sync(ctx context.Context) error {
 			continue
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Harness: r.Harness, ParentID: r.ParentID, Status: st,
+			ID: r.ID, Title: r.Title, Group: r.Group, Harness: r.Harness, Status: st,
 		})
 	}
 	if _, err := d.reg.remove(gone...); err != nil {
@@ -253,7 +248,7 @@ func (d *daemon) sync(ctx context.Context) error {
 			st = wire.StatusIdle
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Harness: r.Harness, ParentID: r.ParentID, Status: st,
+			ID: r.ID, Title: r.Title, Group: r.Group, Harness: r.Harness, Status: st,
 		})
 	}
 	return d.cfg.Broker.Sync(ctx, d.cfg.Host, reports)

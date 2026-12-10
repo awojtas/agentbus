@@ -40,7 +40,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions", s.handleSessions)
 	mux.HandleFunc("POST /v1/send", s.handleSend)
 	mux.HandleFunc("POST /v1/inbox", s.handleInbox)
-	mux.HandleFunc("POST /v1/children", s.handleChildren)
 	mux.HandleFunc("PUT /v1/messages/{id}/state", s.handleState)
 	return httpx.Protocol(mux)
 }
@@ -129,17 +128,13 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := s.store.Send(r.Context(), p.From, wire.SendRequest{
-		ID: p.ID, To: p.To, Thread: p.Thread, Kind: p.Kind, Urgent: p.Urgent, Text: p.Text,
+		ID: p.ID, To: p.To, Thread: p.Thread, Kind: p.Kind, Text: p.Text,
 	})
 	if err != nil {
 		httpx.Error(w, err)
 		return
 	}
 	s.changes.bump()
-	if r.URL.Query().Get("wait") == "0" {
-		httpx.JSON(w, http.StatusOK, m)
-		return
-	}
 	t := time.NewTimer(s.sendWait)
 	defer t.Stop()
 	for m.State == wire.StateQueued {
@@ -170,19 +165,6 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := s.store.Inbox(r.Context(), l.Session, l.Limit)
-	if err != nil {
-		httpx.Error(w, err)
-		return
-	}
-	httpx.JSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handleChildren(w http.ResponseWriter, r *http.Request) {
-	var l wire.Lookup
-	if !httpx.Decode(w, r, &l) {
-		return
-	}
-	out, err := s.store.Children(r.Context(), l.Session)
 	if err != nil {
 		httpx.Error(w, err)
 		return

@@ -21,7 +21,6 @@ import (
 
 	"github.com/awojtas/agentbus/client"
 	"github.com/awojtas/agentbus/local"
-	"github.com/awojtas/agentbus/report"
 	"github.com/awojtas/agentbus/wire"
 )
 
@@ -46,8 +45,6 @@ Commands:
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
-  report <text|->          report a turn to this session's parent (hooks run it)
-  children                 this session's children and their latest reports
 
 Every command takes --json. Run agentbus <command> -h for its flags.
 `
@@ -85,10 +82,6 @@ func run(args, env []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.inbox(rest)
 	case "register":
 		return c.register(rest)
-	case "report":
-		return c.report(rest)
-	case "children":
-		return c.children(rest)
 	}
 	fmt.Fprintf(stderr, "agentbus: unknown command %q\n\n%s", cmd, usage)
 	return exitUsage
@@ -172,10 +165,15 @@ func (c *cli) send(args []string, reply bool) int {
 	if code >= 0 {
 		return code
 	}
-	// One byte past the limit, so an over-long message is refused as too large rather than cut.
-	text, code := c.text(name, pos[1], wire.MaxText+1)
-	if code >= 0 {
-		return code
+	text := pos[1]
+	if text == "-" {
+		b, err := io.ReadAll(io.LimitReader(c.stdin, wire.MaxText+1))
+		if err != nil {
+			fmt.Fprintf(c.stderr, "agentbus %s: read standard input: %v\n", name, err)
+			return exitRefused
+		}
+		// A trailing newline is how a shell or heredoc ends the text, not part of it.
+		text = strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r")
 	}
 	if strings.TrimSpace(text) == "" {
 		fmt.Fprintf(c.stderr, "agentbus %s: text is empty\n", name)
@@ -208,20 +206,6 @@ func (c *cli) send(args []string, reply bool) int {
 	})
 }
 
-// text is arg, or up to limit bytes of standard input when arg is "-".
-func (c *cli) text(name, arg string, limit int64) (string, int) {
-	if arg != "-" {
-		return arg, -1
-	}
-	b, err := io.ReadAll(io.LimitReader(c.stdin, limit))
-	if err != nil {
-		fmt.Fprintf(c.stderr, "agentbus %s: read standard input: %v\n", name, err)
-		return "", exitRefused
-	}
-	// A trailing newline is how a shell or heredoc ends the text, not part of it.
-	return strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"), -1
-}
-
 func (c *cli) inbox(args []string) int {
 	fs := c.flags("inbox", "[--limit N]")
 	limit := fs.Int("limit", 0, "most messages to show (0: the daemon's default)")
@@ -251,9 +235,6 @@ func (c *cli) inbox(args []string) int {
 		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 		for _, m := range msgs {
 			state := string(m.State)
-			if m.Kind != wire.KindMessage && m.Kind != "" {
-				state = string(m.Kind) + " " + state
-			}
 			fmt.Fprintf(tw, "%s\t%s\t%s/%s → %s/%s\t%s\t%s\n", m.Thread, m.Sent.Local().Format("2006-01-02 15:04"),
 				m.FromHost, m.FromTitle, m.ToHost, m.ToTitle, state, preview(m.Text))
 		}
@@ -262,12 +243,11 @@ func (c *cli) inbox(args []string) int {
 }
 
 func (c *cli) register(args []string) int {
-	fs := c.flags("register", "--harness H [--title T] [--group G] [--parent P] [handle flags]")
+	fs := c.flags("register", "--harness H [--title T] [--group G] [handle flags]")
 	var r wire.Registration
 	harness := fs.String("harness", "", "claude, codex, opencode or other (required)")
 	fs.StringVar(&r.Title, "title", "", "the session's title (default: the folder's name)")
 	fs.StringVar(&r.Group, "group", "", "the session's group")
-	fs.StringVar(&r.ParentID, "parent", "", "the parent session's ID")
 	fs.StringVar(&r.Handle.ClaudeSocket, "claude-socket", "", "Claude Code's messaging socket (default for claude: $CLAUDE_CODE_MESSAGING_SOCKET)")
 	fs.StringVar(&r.Handle.ClaudeToken, "claude-token", "", "Claude Code's messaging token (default for claude: $CLAUDE_CODE_MESSAGING_TOKEN)")
 	fs.IntVar(&r.Handle.PID, "pid", 0, "the session's process ID (default for claude: this command's parent)")
@@ -335,75 +315,6 @@ func (c *cli) register(args []string) int {
 			return c.printJSON(s)
 		}
 		fmt.Fprintf(c.stdout, "registered %s/%s\n", s.Host, s.Title)
-		return nil
-	})
-}
-
-// report reads text as a turn's last message, as report.Of does, and sends it to the caller's
-// parent without waiting for its delivery: a hook that runs it can't wait on the parent.
-func (c *cli) report(args []string) int {
-	fs := c.flags("report", "<text|->")
-	pos, code := c.parse(fs, args, 1)
-	if code >= 0 {
-		return code
-	}
-	// A report keeps a long turn's end, so it reads past what a message may hold.
-	text, code := c.text("report", pos[0], 4*wire.MaxText)
-	if code >= 0 {
-		return code
-	}
-	rep, ok := report.Of(text)
-	if !ok {
-		fmt.Fprintln(c.stderr, "agentbus report: text is empty")
-		return exitUsage
-	}
-	return c.call(func(ctx context.Context, cl *client.Client) error {
-		from, err := c.identity(ctx, cl)
-		if err != nil {
-			return err
-		}
-		m, err := cl.Queue(ctx, wire.SendRequest{ID: newID(), From: from, Kind: rep.Kind, Urgent: rep.Urgent, Text: rep.Text})
-		if err != nil {
-			return err
-		}
-		if c.json {
-			return c.printJSON(m)
-		}
-		fmt.Fprintf(c.stdout, "reported %s to %s/%s · thread %s · %s\n", m.Kind, m.ToHost, m.ToTitle, m.Thread, m.State)
-		return nil
-	})
-}
-
-func (c *cli) children(args []string) int {
-	fs := c.flags("children", "")
-	if _, code := c.parse(fs, args, 0); code >= 0 {
-		return code
-	}
-	return c.call(func(ctx context.Context, cl *client.Client) error {
-		from, err := c.identity(ctx, cl)
-		if err != nil {
-			return err
-		}
-		kids, err := cl.Children(ctx, wire.ChildrenRequest{From: from})
-		if err != nil {
-			return err
-		}
-		if c.json {
-			return c.printJSON(nonNil(kids))
-		}
-		if len(kids) == 0 {
-			fmt.Fprintln(c.stdout, "(No children)")
-			return nil
-		}
-		for _, k := range kids {
-			fmt.Fprintf(c.stdout, "%s/%s  %s  %s\n", k.Session.Host, k.Session.Title, k.Session.Harness, k.Session.Status)
-			if m := k.LastCompletion; m != nil {
-				fmt.Fprintf(c.stdout, "  done %s: %s\n", m.Sent.Local().Format("2006-01-02 15:04"), preview(m.Text))
-			}
-			if m := k.LatestProgress; m != nil {
-				fmt.Fprintf(c.stdout, "  progress %s: %s\n", m.Sent.Local().Format("2006-01-02 15:04"), preview(m.Text))
-			}
-		}
 		return nil
 	})
 }

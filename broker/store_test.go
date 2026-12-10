@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -20,10 +21,10 @@ func open(t *testing.T) *Store {
 	return s
 }
 
-func register(t *testing.T, s *Store, host, id, title, parent string) wire.Session {
+func register(t *testing.T, s *Store, host, id, title string) wire.Session {
 	t.Helper()
 	sess, err := s.UpsertSession(context.Background(), host, wire.Registration{
-		ID: id, Title: title, Harness: wire.HarnessClaude, ParentID: parent,
+		ID: id, Title: title, Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeToken: "secret"},
 	})
 	if err != nil {
@@ -56,9 +57,9 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	register(t, s, "host1", "a", "alpha", "")
+	register(t, s, "host1", "a", "alpha")
 	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 1 {
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 2 {
 		t.Fatalf("user_version = %d, %v", v, err)
 	}
 	var mode string
@@ -87,11 +88,11 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 func TestUpsertReplaces(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "host1", "a", "alpha", "")
+	register(t, s, "host1", "a", "alpha")
 	if err := s.SetStatus(ctx, "a", wire.StatusBusy); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.UpsertSession(ctx, "host1", wire.Registration{ID: "a", Title: "beta", Group: "g", Harness: wire.HarnessCodex, ParentID: "p"})
+	_, err := s.UpsertSession(ctx, "host1", wire.Registration{ID: "a", Title: "beta", Group: "g", Harness: wire.HarnessCodex})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestUpsertReplaces(t *testing.T) {
 		t.Fatalf("sessions = %v", got)
 	}
 	g := got[0]
-	if g.Title != "beta" || g.Group != "g" || g.Harness != wire.HarnessCodex || g.ParentID != "p" || g.Status != wire.StatusIdle {
+	if g.Title != "beta" || g.Group != "g" || g.Harness != wire.HarnessCodex || g.Status != wire.StatusIdle {
 		t.Fatalf("not replaced: %+v", g)
 	}
 	if _, err := s.UpsertSession(ctx, "host1", wire.Registration{ID: "b", Title: "x", Harness: "vim"}); code(t, err) != wire.ErrBadRequest {
@@ -114,10 +115,10 @@ func TestUpsertReplaces(t *testing.T) {
 func TestResolve(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "host1", "a1", "alpha", "")
-	register(t, s, "host1", "b1", "beta", "")
-	register(t, s, "host2", "b4", "beta", "")
-	register(t, s, "host2", "g4", "gamma", "")
+	register(t, s, "host1", "a1", "alpha")
+	register(t, s, "host1", "b1", "beta")
+	register(t, s, "host2", "b4", "beta")
+	register(t, s, "host2", "g4", "gamma")
 	if err := s.EndSession(ctx, "g4"); err != nil {
 		t.Fatal(err)
 	}
@@ -144,8 +145,8 @@ func TestResolve(t *testing.T) {
 func TestSendAndReply(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "host1", "a", "alpha", "")
-	register(t, s, "host2", "b", "beta", "")
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host2", "b", "beta")
 
 	m := send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "hi"})
 	if len(m.Thread) != 8 || m.To != "b" || m.ToHost != "host2" || m.FromTitle != "alpha" || m.State != wire.StateQueued || m.Kind != wire.KindMessage {
@@ -156,7 +157,7 @@ func TestSendAndReply(t *testing.T) {
 		t.Fatalf("reply: %+v", r)
 	}
 
-	register(t, s, "host1", "c", "gamma", "")
+	register(t, s, "host1", "c", "gamma")
 	if code(t, func() error {
 		_, err := s.Send(ctx, "c", wire.SendRequest{ID: "m3", Thread: m.Thread, Text: "x"})
 		return err
@@ -179,8 +180,8 @@ func TestSendAndReply(t *testing.T) {
 func TestSendIdempotent(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "host1", "a", "alpha", "")
-	register(t, s, "host1", "b", "beta", "")
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host1", "b", "beta")
 	m := send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "hi"})
 	if err := s.SetState(ctx, "m1", wire.StateDelivered, ""); err != nil {
 		t.Fatal(err)
@@ -203,8 +204,8 @@ func TestSendIdempotent(t *testing.T) {
 func TestSendRefusals(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "host1", "a", "alpha", "")
-	register(t, s, "host1", "b", "beta", "")
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host1", "b", "beta")
 	cases := []struct {
 		from string
 		req  wire.SendRequest
@@ -231,9 +232,9 @@ func TestSendRefusals(t *testing.T) {
 func TestPendingAndInbox(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "host1", "a", "alpha", "")
-	register(t, s, "host2", "b", "beta", "")
-	register(t, s, "host2", "c", "gamma", "")
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host2", "b", "beta")
+	register(t, s, "host2", "c", "gamma")
 	send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "1"})
 	send(t, s, "a", wire.SendRequest{ID: "m2", To: "gamma", Text: "2"})
 	send(t, s, "a", wire.SendRequest{ID: "m3", To: "beta", Text: "3"})
@@ -259,87 +260,41 @@ func TestPendingAndInbox(t *testing.T) {
 	}
 }
 
-func TestChildren(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	register(t, s, "host1", "p", "parent", "")
-	register(t, s, "host1", "k1", "kid1", "p")
-	register(t, s, "host1", "k2", "kid2", "p")
-	register(t, s, "host1", "x", "other", "")
-	send(t, s, "k1", wire.SendRequest{ID: "c1", To: "parent", Kind: wire.KindCompletion, Text: "done 1"})
-	send(t, s, "k1", wire.SendRequest{ID: "g1", To: "parent", Kind: wire.KindProgress, Text: "step 1"})
-	send(t, s, "k1", wire.SendRequest{ID: "c2", To: "parent", Kind: wire.KindCompletion, Text: "done 2"})
-	send(t, s, "k1", wire.SendRequest{ID: "g2", To: "parent", Kind: wire.KindProgress, Text: "step 2"})
-
-	kids, err := s.Children(ctx, "p")
-	if err != nil || len(kids) != 2 {
-		t.Fatalf("children: %v, %v", kids, err)
-	}
-	k1, k2 := kids[0], kids[1]
-	if k1.Session.ID != "k1" || k1.LastCompletion == nil || k1.LastCompletion.ID != "c2" || k1.LatestProgress == nil || k1.LatestProgress.ID != "g2" {
-		t.Fatalf("kid1: %+v", k1)
-	}
-	if k2.Session.ID != "k2" || k2.LastCompletion != nil || k2.LatestProgress != nil {
-		t.Fatalf("kid2: %+v", k2)
-	}
-}
-
-func TestReportsGoToTheParent(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	register(t, s, "host1", "p", "parent", "")
-	register(t, s, "host2", "k", "kid", "p")
-
-	done := send(t, s, "k", wire.SendRequest{ID: "c1", Kind: wire.KindCompletion, Urgent: true, Text: "Done (ok): built it"})
-	if done.To != "p" || done.State != wire.StateQueued {
-		t.Fatalf("completion = %+v, want queued to the parent", done)
-	}
-	quiet := send(t, s, "k", wire.SendRequest{ID: "g1", Kind: wire.KindProgress, Text: "still going"})
-	if quiet.Thread != done.Thread || quiet.State != wire.StateRecorded {
-		t.Fatalf("progress = %+v, want recorded on the same thread", quiet)
-	}
-	ask := send(t, s, "k", wire.SendRequest{ID: "g2", Kind: wire.KindProgress, Urgent: true, Text: "NEED: which repo?"})
-	if ask.Thread != done.Thread || ask.State != wire.StateQueued {
-		t.Fatalf("urgent progress = %+v, want queued on the same thread", ask)
-	}
-	pending, err := s.Pending(ctx, "host1")
+// A database from before sessions were peers keeps its sessions and messages.
+func TestMigrateDropsParentAndUrgent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broker.db")
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ids []string
-	for _, m := range pending {
-		ids = append(ids, m.ID)
-	}
-	if strings.Join(ids, ",") != "c1,g2" {
-		t.Fatalf("pending = %v, want the completion and the urgent progress only", ids)
-	}
-	// The parent answers on the same thread.
-	if reply := send(t, s, "p", wire.SendRequest{ID: "r1", Thread: done.Thread, Text: "use homelab"}); reply.To != "k" {
-		t.Fatalf("reply went to %s", reply.To)
-	}
-}
-
-func TestReportRefusals(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	register(t, s, "host1", "orphan", "orphan", "")
-	register(t, s, "host1", "p", "parent", "")
-	register(t, s, "host1", "k", "kid", "p")
-	register(t, s, "host1", "loop", "loop", "loop")
-
-	if _, err := s.Send(ctx, "orphan", wire.SendRequest{ID: "a", Kind: wire.KindCompletion, Text: "x"}); code(t, err) != wire.ErrBadRequest {
-		t.Errorf("no parent: %v", err)
-	}
-	if _, err := s.Send(ctx, "loop", wire.SendRequest{ID: "b", Kind: wire.KindCompletion, Text: "x"}); code(t, err) != wire.ErrSelf {
-		t.Errorf("own parent: %v", err)
-	}
-	if _, err := s.Send(ctx, "k", wire.SendRequest{ID: "c", Kind: wire.KindMessage, Text: "x"}); code(t, err) != wire.ErrBadRequest {
-		t.Errorf("a plain message with no recipient: %v", err)
-	}
-	if err := s.EndSession(ctx, "p"); err != nil {
+	v1, err := migrations.ReadFile("migrations/001_init.sql")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Send(ctx, "k", wire.SendRequest{ID: "d", Kind: wire.KindCompletion, Text: "x"}); code(t, err) != wire.ErrUnknownTo {
-		t.Errorf("parent ended: %v", err)
+	for _, q := range []string{string(v1), "PRAGMA user_version = 1",
+		`INSERT INTO sessions (id, host, title, harness, parent_id, status, last_seen) VALUES ('a', 'host1', 'alpha', 'claude', 'p', 'idle', 1)`,
+		`INSERT INTO sessions (id, host, title, harness, status, last_seen) VALUES ('b', 'host1', 'beta', 'claude', 'idle', 1)`,
+		`INSERT INTO threads (id, a, b, created) VALUES ('t1', 'a', 'b', 1)`,
+		`INSERT INTO messages (id, thread, from_id, from_host, from_title, to_id, to_host, to_title, kind, urgent, text, state, sent, updated)
+			VALUES ('m1', 't1', 'a', 'host1', 'alpha', 'b', 'host1', 'beta', 'message', 1, 'hello', 'delivered', 1, 1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
 	}
+	db.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	if got, err := s.Resolve(ctx, "alpha"); err != nil || got.ID != "a" {
+		t.Fatalf("after migrating, alpha = %+v, %v", got, err)
+	}
+	if m, err := s.Message(ctx, "m1"); err != nil || m.Text != "hello" || m.State != wire.StateDelivered {
+		t.Fatalf("after migrating, m1 = %+v, %v", m, err)
+	}
+	send(t, s, "b", wire.SendRequest{ID: "m2", Thread: "t1", Text: "hi back"})
 }
