@@ -46,7 +46,6 @@ type Session struct {
 	Title    string        `json:"title"`
 	Group    string        `json:"group,omitempty"`
 	Harness  Harness       `json:"harness"`
-	ParentID string        `json:"parentId,omitempty"`
 	Status   SessionStatus `json:"status"`
 	LastSeen time.Time     `json:"lastSeen"`
 }
@@ -54,12 +53,11 @@ type Session struct {
 // Registration is what a session's hook or plugin sends its host's daemon. Registering again with
 // the same ID replaces the earlier registration, handle included.
 type Registration struct {
-	ID       string  `json:"id"`
-	Title    string  `json:"title"`
-	Group    string  `json:"group,omitempty"`
-	Harness  Harness `json:"harness"`
-	ParentID string  `json:"parentId,omitempty"`
-	Handle   Handle  `json:"handle"`
+	ID      string  `json:"id"`
+	Title   string  `json:"title"`
+	Group   string  `json:"group,omitempty"`
+	Harness Harness `json:"harness"`
+	Handle  Handle  `json:"handle"`
 }
 
 // Handle is how the daemon reaches a session. It stays on the session's host: the broker never
@@ -75,16 +73,11 @@ type Handle struct {
 	Pane            string `json:"pane,omitempty"`
 }
 
+// Kind is a message's kind. There is one; the field stays on the wire because senders from before
+// it was the only one always send it.
 type Kind string
 
-const (
-	KindMessage Kind = "message"
-	// KindCompletion is a child's done line, routed to its parent.
-	KindCompletion Kind = "completion"
-	// KindProgress is a child's turn that ended with neither a done line nor a question; the parent
-	// reads it without being woken.
-	KindProgress Kind = "progress"
-)
+const KindMessage Kind = "message"
 
 type State string
 
@@ -108,7 +101,6 @@ type Message struct {
 	ToHost    string    `json:"toHost"`
 	ToTitle   string    `json:"toTitle"`
 	Kind      Kind      `json:"kind"`
-	Urgent    bool      `json:"urgent,omitempty"`
 	Text      string    `json:"text"`
 	State     State     `json:"state"`
 	Reason    string    `json:"reason,omitempty"`
@@ -135,7 +127,6 @@ type SendRequest struct {
 	To     string   `json:"to,omitempty"`
 	Thread string   `json:"thread,omitempty"`
 	Kind   Kind     `json:"kind"`
-	Urgent bool     `json:"urgent,omitempty"`
 	Text   string   `json:"text"`
 }
 
@@ -143,18 +134,6 @@ type SendRequest struct {
 type InboxRequest struct {
 	From  Identity `json:"from"`
 	Limit int      `json:"limit,omitempty"`
-}
-
-// ChildrenRequest asks for the sessions whose ParentID is the caller.
-type ChildrenRequest struct {
-	From Identity `json:"from"`
-}
-
-// Child is one child session with its latest completion and progress, if any.
-type Child struct {
-	Session        Session  `json:"session"`
-	LastCompletion *Message `json:"lastCompletion,omitempty"`
-	LatestProgress *Message `json:"latestProgress,omitempty"`
 }
 
 // ErrorCode names a refusal a client can act on.
@@ -201,12 +180,11 @@ const VersionHeader = "Agentbus-Version"
 // Report is a session as its host's daemon reports it: a registration without its handle, and its
 // current status.
 type Report struct {
-	ID       string        `json:"id"`
-	Title    string        `json:"title"`
-	Group    string        `json:"group,omitempty"`
-	Harness  Harness       `json:"harness"`
-	ParentID string        `json:"parentId,omitempty"`
-	Status   SessionStatus `json:"status"`
+	ID      string        `json:"id"`
+	Title   string        `json:"title"`
+	Group   string        `json:"group,omitempty"`
+	Harness Harness       `json:"harness"`
+	Status  SessionStatus `json:"status"`
 }
 
 // Post is a send the daemon has resolved to its sender's session ID.
@@ -216,11 +194,10 @@ type Post struct {
 	To     string `json:"to,omitempty"`
 	Thread string `json:"thread,omitempty"`
 	Kind   Kind   `json:"kind"`
-	Urgent bool   `json:"urgent,omitempty"`
 	Text   string `json:"text"`
 }
 
-// Lookup names the session an inbox or children request is for.
+// Lookup names the session an inbox request is for.
 type Lookup struct {
 	Session string `json:"session"`
 	Limit   int    `json:"limit,omitempty"`

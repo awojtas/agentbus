@@ -17,7 +17,6 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions", d.handleSessions)
 	mux.HandleFunc("POST /v1/send", d.handleSend)
 	mux.HandleFunc("POST /v1/inbox", d.handleInbox)
-	mux.HandleFunc("POST /v1/children", d.handleChildren)
 	return httpx.Protocol(mux)
 }
 
@@ -43,7 +42,7 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 	d.requestSync()
 	httpx.JSON(w, http.StatusOK, wire.Session{
 		ID: reg.ID, Host: d.cfg.Host, Title: reg.Title, Group: reg.Group, Harness: reg.Harness,
-		ParentID: reg.ParentID, Status: d.status(reg), LastSeen: time.Now().UTC(),
+		Status: d.status(reg), LastSeen: time.Now().UTC(),
 	})
 }
 
@@ -54,8 +53,8 @@ func validRegistration(r wire.Registration) error {
 		return bad("a session needs an id of at most 200 bytes")
 	case r.Title == "" || len(r.Title) > maxTitle:
 		return bad("a session needs a title of at most 200 bytes")
-	case len(r.Group) > maxTitle || len(r.ParentID) > maxTitle:
-		return bad("group and parent are at most 200 bytes")
+	case len(r.Group) > maxTitle:
+		return bad("a group is at most 200 bytes")
 	}
 	switch r.Harness {
 	case wire.HarnessClaude:
@@ -123,7 +122,7 @@ func (d *daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := d.cfg.Broker.Send(r.Context(), wire.Post{
-		ID: req.ID, From: from, To: req.To, Thread: req.Thread, Kind: req.Kind, Urgent: req.Urgent, Text: req.Text,
+		ID: req.ID, From: from, To: req.To, Thread: req.Thread, Kind: req.Kind, Text: req.Text,
 	})
 	answer(w, m, err)
 }
@@ -139,20 +138,6 @@ func (d *daemon) handleInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := d.cfg.Broker.Inbox(r.Context(), wire.Lookup{Session: from, Limit: req.Limit})
-	answer(w, out, err)
-}
-
-func (d *daemon) handleChildren(w http.ResponseWriter, r *http.Request) {
-	var req wire.ChildrenRequest
-	if !httpx.Decode(w, r, &req) {
-		return
-	}
-	from, err := d.sender(req.From)
-	if err != nil {
-		httpx.Error(w, err)
-		return
-	}
-	out, err := d.cfg.Broker.Children(r.Context(), wire.Lookup{Session: from})
 	answer(w, out, err)
 }
 

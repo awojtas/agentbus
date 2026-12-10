@@ -72,12 +72,6 @@ func (c *Client) Inbox(ctx context.Context, r wire.InboxRequest) ([]wire.Message
 	return out, err
 }
 
-func (c *Client) Children(ctx context.Context, r wire.ChildrenRequest) ([]wire.Child, error) {
-	var out []wire.Child
-	err := c.do(ctx, http.MethodPost, "/v1/children", r, &out)
-	return out, err
-}
-
 // Identity picks the variables the daemon names (wire.Config.IdentityVars) out of environ, which is
 // in os.Environ's KEY=value form. Unset and empty variables are left out.
 func Identity(vars []string, environ []string) wire.Identity {

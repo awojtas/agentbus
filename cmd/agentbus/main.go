@@ -45,7 +45,6 @@ Commands:
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
-  children                 this session's children and their latest reports
 
 Every command takes --json. Run agentbus <command> -h for its flags.
 `
@@ -83,8 +82,6 @@ func run(args, env []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return c.inbox(rest)
 	case "register":
 		return c.register(rest)
-	case "children":
-		return c.children(rest)
 	}
 	fmt.Fprintf(stderr, "agentbus: unknown command %q\n\n%s", cmd, usage)
 	return exitUsage
@@ -238,9 +235,6 @@ func (c *cli) inbox(args []string) int {
 		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 		for _, m := range msgs {
 			state := string(m.State)
-			if m.Kind != wire.KindMessage && m.Kind != "" {
-				state = string(m.Kind) + " " + state
-			}
 			fmt.Fprintf(tw, "%s\t%s\t%s/%s → %s/%s\t%s\t%s\n", m.Thread, m.Sent.Local().Format("2006-01-02 15:04"),
 				m.FromHost, m.FromTitle, m.ToHost, m.ToTitle, state, preview(m.Text))
 		}
@@ -249,12 +243,11 @@ func (c *cli) inbox(args []string) int {
 }
 
 func (c *cli) register(args []string) int {
-	fs := c.flags("register", "--harness H [--title T] [--group G] [--parent P] [handle flags]")
+	fs := c.flags("register", "--harness H [--title T] [--group G] [handle flags]")
 	var r wire.Registration
 	harness := fs.String("harness", "", "claude, codex, opencode or other (required)")
 	fs.StringVar(&r.Title, "title", "", "the session's title (default: the folder's name)")
 	fs.StringVar(&r.Group, "group", "", "the session's group")
-	fs.StringVar(&r.ParentID, "parent", "", "the parent session's ID")
 	fs.StringVar(&r.Handle.ClaudeSocket, "claude-socket", "", "Claude Code's messaging socket (default for claude: $CLAUDE_CODE_MESSAGING_SOCKET)")
 	fs.StringVar(&r.Handle.ClaudeToken, "claude-token", "", "Claude Code's messaging token (default for claude: $CLAUDE_CODE_MESSAGING_TOKEN)")
 	fs.IntVar(&r.Handle.PID, "pid", 0, "the session's process ID (default for claude: this command's parent)")
@@ -322,40 +315,6 @@ func (c *cli) register(args []string) int {
 			return c.printJSON(s)
 		}
 		fmt.Fprintf(c.stdout, "registered %s/%s\n", s.Host, s.Title)
-		return nil
-	})
-}
-
-func (c *cli) children(args []string) int {
-	fs := c.flags("children", "")
-	if _, code := c.parse(fs, args, 0); code >= 0 {
-		return code
-	}
-	return c.call(func(ctx context.Context, cl *client.Client) error {
-		from, err := c.identity(ctx, cl)
-		if err != nil {
-			return err
-		}
-		kids, err := cl.Children(ctx, wire.ChildrenRequest{From: from})
-		if err != nil {
-			return err
-		}
-		if c.json {
-			return c.printJSON(nonNil(kids))
-		}
-		if len(kids) == 0 {
-			fmt.Fprintln(c.stdout, "(No children)")
-			return nil
-		}
-		for _, k := range kids {
-			fmt.Fprintf(c.stdout, "%s/%s  %s  %s\n", k.Session.Host, k.Session.Title, k.Session.Harness, k.Session.Status)
-			if m := k.LastCompletion; m != nil {
-				fmt.Fprintf(c.stdout, "  done %s: %s\n", m.Sent.Local().Format("2006-01-02 15:04"), preview(m.Text))
-			}
-			if m := k.LatestProgress; m != nil {
-				fmt.Fprintf(c.stdout, "  progress %s: %s\n", m.Sent.Local().Format("2006-01-02 15:04"), preview(m.Text))
-			}
-		}
 		return nil
 	})
 }

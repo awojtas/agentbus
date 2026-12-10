@@ -62,12 +62,6 @@ func (b *Broker) Inbox(ctx context.Context, l wire.Lookup) ([]wire.Message, erro
 	return out, err
 }
 
-func (b *Broker) Children(ctx context.Context, l wire.Lookup) ([]wire.Child, error) {
-	var out []wire.Child
-	err := b.c.do(ctx, http.MethodPost, "/v1/children", l, &out)
-	return out, err
-}
-
 // SetState reports message id's delivery result.
 func (b *Broker) SetState(ctx context.Context, id string, u wire.StateUpdate) error {
 	return b.c.do(ctx, http.MethodPut, "/v1/messages/"+url.PathEscape(id)+"/state", u, nil)

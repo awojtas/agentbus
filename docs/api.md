@@ -35,7 +35,6 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 | `GET /v1/sessions` | | `[]wire.Session`, every host |
 | `POST /v1/send` | `wire.SendRequest` | `wire.Message` |
 | `POST /v1/inbox` | `wire.InboxRequest` | `[]wire.Message`, newest first |
-| `POST /v1/children` | `wire.ChildrenRequest` | `[]wire.Child` |
 
 `/v1/register`'s `id` is the session's identity: the first variable in `identityVars` that is set
 in the session's environment, so the host lists its own variable (Spammy's `SPAMMY_SESSION_ID`)
@@ -71,7 +70,6 @@ does on `/deliveries`, and the broker takes it as given.
 | `GET /v1/sessions` | | `[]wire.Session` |
 | `POST /v1/send` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result |
 | `POST /v1/inbox` | `wire.Lookup` | `[]wire.Message`, newest first |
-| `POST /v1/children` | `wire.Lookup` | `[]wire.Child` |
 | `PUT /v1/messages/{id}/state` | `wire.StateUpdate` | 204 |
 
 `pending` without `since` answers at once. With `since`, the version the last answer carried, it
@@ -127,16 +125,14 @@ the end of its rollout: busy after a `task_started` event, idle after `task_comp
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input |
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
-| `register --harness H [--title T] [--group G] [--parent P] [handle flags]` | Registers the calling session; hooks run it |
-| `children` | The caller's children, their last completion and latest progress |
+| `register --harness H [--title T] [--group G] [handle flags]` | Registers the calling session; hooks run it |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without
 network access); 2 usage; 3 the daemon isn't running.
 
-Not in phase 1: `--urgent`, and the routing of completion and progress messages to a sender's
-parent, which arrive with completion routing in phase 3. Until then a completion needs an explicit
-`to` or `thread`.
+Sessions are peers: any session can message any other, and every message is the same kind. `kind`
+is always `message`; it stays on the wire because earlier senders always send it.
 
 ## Broker store
 

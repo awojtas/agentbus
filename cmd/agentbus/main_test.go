@@ -78,11 +78,6 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		d.regs = append(d.regs, req)
 		reply(200, wire.Session{ID: req.ID, Host: "host1", Title: req.Title, Harness: req.Harness, Status: wire.StatusIdle})
-	case "/v1/children":
-		reply(200, []wire.Child{{
-			Session:        wire.Session{Host: "host1", Title: "kid", Harness: wire.HarnessClaude, Status: wire.StatusBusy},
-			LastCompletion: &wire.Message{Text: "done: shipped", Sent: sent},
-		}})
 	default:
 		reply(404, wire.Error{Code: wire.ErrBadRequest, Message: "no route"})
 	}
@@ -227,11 +222,11 @@ func TestRegister(t *testing.T) {
 	getppid = func() int { return 4242 }
 	t.Cleanup(func() { getppid = old })
 
-	r := runCLI("", env, "register", "--harness", "claude", "--title", "alice", "--group", "g", "--parent", "spammy-0")
+	r := runCLI("", env, "register", "--harness", "claude", "--title", "alice", "--group", "g")
 	if r.code != 0 || r.stdout != "registered host1/alice\n" {
 		t.Fatalf("register = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	want := wire.Registration{ID: "spammy-1", Title: "alice", Group: "g", Harness: wire.HarnessClaude, ParentID: "spammy-0",
+	want := wire.Registration{ID: "spammy-1", Title: "alice", Group: "g", Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: "/tmp/cc.sock", ClaudeToken: "tok", PID: 4242}}
 	if d.regs[0] != want {
 		t.Fatalf("daemon got %+v, want %+v", d.regs[0], want)
@@ -262,20 +257,6 @@ func TestRegister(t *testing.T) {
 	r = runCLI("", nil, "register", "--harness", "codex")
 	if r.code != 1 || !strings.Contains(r.stderr, "SPAMMY_SESSION_ID, CLAUDE_CODE_MESSAGING_SOCKET") {
 		t.Fatalf("register without identity = %d %q", r.code, r.stderr)
-	}
-}
-
-func TestChildren(t *testing.T) {
-	start(t)
-	r := runCLI("", env, "children")
-	want := "host1/kid  claude  busy\n  done " + sent.Local().Format("2006-01-02 15:04") + ": done: shipped\n"
-	if r.code != 0 || r.stdout != want {
-		t.Fatalf("children = %d %q, want %q", r.code, r.stdout, want)
-	}
-	r = runCLI("", env, "children", "--json")
-	var kids []wire.Child
-	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &kids) != nil || kids[0].LastCompletion == nil {
-		t.Fatalf("children --json = %d %q", r.code, r.stdout)
 	}
 }
 
