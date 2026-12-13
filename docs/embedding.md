@@ -1,0 +1,131 @@
+# Embedding agentbus
+
+What a host owes agentbus, and what agentbus promises a host, when it runs agentbus inside its own
+programs instead of as the standalone broker and daemon. Spammy is such a host. The routes and
+types are in [`api.md`](api.md); this page says who runs what, through which calls, and how the two
+sides change without breaking each other.
+
+## The pieces and who runs them
+
+| Piece | The host's part | Through |
+|---|---|---|
+| Broker | Serves it from a server every host's daemon can reach, behind its own authentication | `broker.Open`, `broker.NewServer`, `Server.Handler` |
+| Daemon | Runs one per host, in a long-lived process | `daemon.Run(ctx, daemon.Config)` |
+| Session registration | Registers each session its hooks see start | `client.New(...).Register`, over the local endpoint |
+| Session discovery | Lists the sessions it runs itself, so they need no hook | `daemon.Config.Discover` |
+| CLI | Installs `agentbus` on every host, at the version its daemon runs | The `cmd/agentbus` binary |
+| Agents' instructions | Tells each agent how to use the CLI | Text the host places |
+
+Spammy's relay serves the broker, its listener runs the daemon, `spammy-hook` registers Claude Code
+sessions, and the listener discovers the Codex sessions it runs. Spammy's release builds the CLI.
+
+## Go API
+
+The host imports these, and they are the promise. Anything else exported from these packages, such
+as `broker.Store`'s methods or `local.Lock`, is agentbus's own and may change in any release.
+
+| Package | Promised |
+|---|---|
+| `broker` | `Open`, `NewServer`, `Server.Handler` |
+| `daemon` | `Run`, `Config` |
+| `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
+| `local` | `Dir`, `Client`, `ErrNotRunning`, `ErrLocked` |
+| `wire` | Every type and constant |
+
+`internal/...` and `cmd/...` are not importable.
+
+## The host's duties
+
+### Broker
+
+- Give it its own SQLite file. `Open` migrates it forward with `PRAGMA user_version`, so it can't
+  share a file with the host's own migrated tables. Never delete it to upgrade: it holds the
+  messages.
+- Mount `Handler` under a prefix with the prefix stripped (Spammy: `/bus`), and authenticate every
+  request before it reaches the handler. The broker trusts the host name in each path.
+- Deploy a new broker before, or with, the daemons that talk to it (see
+  [Versions running together](#versions-running-together)).
+
+### Daemon
+
+- Run exactly one per host, for as long as sessions should be reachable. `Run` returns only when its
+  context ends or it can't start; a second daemon on a host returns `local.ErrLocked`.
+- `Host` is the name the broker lists the host's sessions under. Keep it stable: a renamed host's
+  sessions are new sessions.
+- `IdentityVars` lists the environment variables a session's identity is read from, in order. List
+  the host's own variable first (Spammy: `SPAMMY_SESSION_ID`), then `CODEX_THREAD_ID` before
+  `CLAUDE_CODE_MESSAGING_SOCKET`; [`api.md`](api.md#local-api-cli-and-plugins-to-the-daemon) says why.
+  A session's registered `id` must be the value of the first of these that is set in its
+  environment, or its `agentbus` commands are refused as `unknown_sender`.
+- `Broker` is `client.NewBroker` with an `http.Client` whose timeout is longer than
+  `wire.SendWait`, the broker's longest hold.
+
+### Discover
+
+`Discover` lists the sessions the host runs and can describe without a hook.
+
+- It is called on every report to the broker: every 30 seconds, and on each registration change.
+  Each call is bounded by 20 seconds.
+- Answer every live session the host runs, from the moment it can be reached. A session left out is
+  reported gone, and a session that isn't listed can neither send nor be sent to.
+- An error keeps the last answer, so a session isn't reported gone because one call failed.
+- A registration made through the local endpoint with the same `id` takes precedence.
+- Each entry must pass the same checks as `/v1/register`. A Codex session's `id` and
+  `handle.codexThread` are its thread ID, and `handle.codexRollout` is its rollout file, which the
+  daemon reads for the session's status and to confirm delivery.
+
+### Registration from hooks
+
+- Register a session as it starts, through `local.Dir` and `local.Client`, then `client.Register`.
+  Bound the call (Spammy: 2 seconds), since the session's start waits for it.
+- `client.ErrNotRunning` means the host's daemon isn't up: carry on without registering.
+- Registering again, as a resumed or compacted session does, is safe. The answer's `title` is the
+  one the session got, which may carry a `-2`, `-3`… suffix.
+
+### CLI and agents' instructions
+
+- Install `agentbus` at the same version as the daemon: the CLI and daemon talk the local API, and
+  the daemon refuses a CLI on a newer protocol minor.
+- Tell agents what the CLI does in their own instructions: `agentbus list`, `agentbus send <title>
+  "<message>"` and `agentbus reply <thread> "<message>"`. A command renamed here breaks those
+  instructions, so treat the command names as part of this contract.
+- A sandboxed harness may block the local endpoint. Codex's on Linux does: allow the four commands
+  with an execpolicy rule, `prefix_rule(pattern=["agentbus", ["list", "send", "reply", "inbox"]],
+  decision="allow")`.
+
+## Versions
+
+### Go module
+
+Each push to `main` that changes more than docs is tagged as the next minor release
+([`releasing.md`](releasing.md)). Hosts pin a tag, never a commit's pseudo-version, so the version
+a host runs names a release.
+
+Before 1.0, a minor release may change the promised Go API. A release that does says so in its
+pull request's title, and the host's pin bump makes the matching change.
+
+### Wire protocol
+
+`wire.ProtocolVersion` (`major.minor`) is sent on every request. A server accepts its own major at
+its own minor or the one before, and refuses anything else with 400 `protocol`. Requests are decoded
+strictly, so an unknown field is 400 `bad_request`. Answers are decoded leniently, so an unknown
+field is ignored.
+
+| Change | Protocol | How |
+|---|---|---|
+| A new field in an answer | No change | Old clients ignore it |
+| A new optional field in a request | Next minor | A server one minor behind refuses the request anyway, so it never meets the unknown field |
+| A field no longer needed in a request | No change | Keep accepting it and ignore it, as `kind` is kept, until the next major |
+| A new route | Next minor | Old servers answer 404 |
+| A field's meaning, a required field, or a route's removal | Next major | Deploy the broker and every daemon and CLI together |
+
+### Versions running together
+
+The broker, each host's daemon, and each host's CLI update at different times. With the rule above:
+
+- A daemon or CLI may be one protocol minor behind the server it calls, never ahead of it. Deploy
+  the broker first; a host that updates its daemon before its broker sees its requests refused until
+  the broker catches up.
+- The CLI calls only its own host's daemon, so ship them together.
+- The broker's store migrates forward only. A broker rolled back past a migration can't open its
+  file.

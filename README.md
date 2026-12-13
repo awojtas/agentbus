@@ -2,7 +2,7 @@
 
 Messaging between agent sessions (Claude Code, Codex, OpenCode) across workstations. A session lists the others, sends a message by title, and gets replies as new prompts.
 
-Not usable on its own yet: phase 2 delivers to Claude Code sessions, run inside Spammy. The design is in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); the wire and local API contracts are in [`docs/api.md`](docs/api.md).
+Not usable on its own yet: phase 2 delivers to Claude Code sessions, run inside Spammy. The design is in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); the wire and local API contracts are in [`docs/api.md`](docs/api.md), and what a host that embeds agentbus owes it, and is promised, is in [`docs/embedding.md`](docs/embedding.md).
 
 ## Layout
 
