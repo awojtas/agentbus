@@ -63,7 +63,8 @@ func isPromised(pkg, name string) bool {
 	return false
 }
 
-// breakingTitle is a conventional-commit title marked breaking: "type!:" or "type(scope)!:".
+// breakingTitle is a conventional-commit title marked breaking: "type!:" or "type(scope)!:". The
+// same rule as scripts/nextversion, which makes such a pull request's release the next major.
 var breakingTitle = regexp.MustCompile(`^[a-z]+(\([^)]*\))?!:`)
 
 func saysBreaking(title string) bool { return breakingTitle.MatchString(title) }
@@ -87,10 +88,10 @@ func main() {
 		fmt.Println("  " + b)
 	}
 	if saysBreaking(*title) {
-		fmt.Println("The pull request's title marks it breaking, so the release says so.")
+		fmt.Println("The pull request's title marks it breaking, so its release is the next major.")
 		return
 	}
-	fmt.Println("Mark the pull request's title breaking, as in \"feat(broker)!: ...\", so the release names it " +
+	fmt.Println("Mark the pull request's title breaking, as in \"feat(broker)!: ...\", so its release is the next major " +
 		"(docs/embedding.md, Go module), or keep the export compatible.")
 	os.Exit(1)
 }

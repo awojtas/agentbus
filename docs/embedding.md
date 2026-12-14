@@ -99,15 +99,17 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 ### Go module
 
-Each push to `main` that changes more than docs is tagged as the next minor release
-([`releasing.md`](releasing.md)). Hosts pin a tag, never a commit's pseudo-version, so the version
-a host runs names a release.
+Each push to `main` that changes more than docs is tagged as the next release, a major when it is
+breaking and a minor otherwise ([`releasing.md`](releasing.md#version-numbers)). Hosts pin a tag,
+never a commit's pseudo-version, so the version a host runs names a release.
 
-Before 1.0, a minor release may change the promised Go API. A release that does says so in its
-pull request's title, marked breaking as in `feat(broker)!: ...`, and the host's pin bump makes the
-matching change. CI holds pull requests to this: `scripts/apicheck` runs `apidiff` on the promised
-packages against the latest release tag, and fails on a promised export changed incompatibly unless
-the title is marked. Its list of what is promised is checked against the table above.
+Only a major release changes the promised Go API or the wire protocol's major. A pull request that
+does is marked breaking in its title, as in `feat(broker)!: ...`; that mark is what makes its
+release a major, and the host's pin bump makes the matching change. CI holds pull requests to this:
+`scripts/apicheck` runs `apidiff` on the promised packages against the latest release tag, and fails
+on a promised export changed incompatibly unless the title is marked. Its list of what is promised
+is checked against the table above. From v2, a major also moves the module path to `/vN`
+([`releasing.md`](releasing.md#from-v2-the-module-path)).
 
 ### Wire protocol
 
