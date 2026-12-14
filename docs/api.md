@@ -58,7 +58,7 @@ Sessions the host lists (`Config.Discover`) are taken as titled.
 - `to` is a title, or `host/title` to pin one. A title more than one live session has is 409
   `ambiguous_title`, with the candidates. An unknown one is 404 `unknown_recipient`.
 - `thread` instead of `to` replies on that thread to its other participant; an unknown thread is
-  404 `unknown_thread`.
+  404 `unknown_thread`, and a thread whose other participant has no session is 404 `unknown_recipient`.
 - Text over `wire.MaxText` bytes is 413 `too_large`. A session messaging itself is 400 `self`.
 - A recipient that already has `wire.MaxQueued` messages in state `queued` is 429 `queue_full`,
   whether the send starts a thread or replies; it takes messages again once the daemon reports a
