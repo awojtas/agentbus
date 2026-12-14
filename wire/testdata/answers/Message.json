@@ -1,0 +1,16 @@
+{
+  "id": "string",
+  "thread": "string",
+  "from": "string",
+  "fromHost": "string",
+  "fromTitle": "string",
+  "to": "string",
+  "toHost": "string",
+  "toTitle": "string",
+  "kind": "kind",
+  "text": "string",
+  "state": "state",
+  "reason": "string",
+  "sent": "2026-01-02T03:04:05Z",
+  "updated": "2026-01-02T03:04:05Z"
+}

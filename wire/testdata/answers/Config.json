@@ -1,0 +1,7 @@
+{
+  "protocol": "string",
+  "host": "string",
+  "identityVars": [
+    "string"
+  ]
+}
