@@ -26,7 +26,16 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc("GET /v1/threads/{id}", d.handleThread)
 	mux.HandleFunc("POST /v1/threads/{id}/post", d.handlePost)
 	mux.HandleFunc("POST /v1/mute", d.handleMute)
-	return httpx.Protocol(mux)
+	checked := httpx.Protocol(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Config answers any protocol, so a CLI this daemon refuses can still learn what it speaks
+		// and say which side is older. Its answer's shape is promised across majors.
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/config" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		checked.ServeHTTP(w, r)
+	})
 }
 
 func (d *daemon) handleConfig(w http.ResponseWriter, r *http.Request) {

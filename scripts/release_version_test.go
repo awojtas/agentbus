@@ -32,7 +32,7 @@ func TestReleaseVersion(t *testing.T) {
 		t.Fatalf("building with %q: %v\n%s", ldflags, err, b)
 	}
 	out, err := exec.Command(exe, "version").Output()
-	if err != nil || strings.TrimRight(string(out), "\r\n") != tag {
+	if f := strings.Fields(string(out)); err != nil || len(f) == 0 || f[0] != tag {
 		t.Fatalf("agentbus version = %q, %v; want %s", out, err, tag)
 	}
 }

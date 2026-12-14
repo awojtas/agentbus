@@ -60,7 +60,7 @@ Commands:
   daemon join <token>      join this workstation to a broker
   daemon                   run this workstation's daemon
   daemon install|uninstall keep the daemon running for this user, or stop it
-  version                  this build's version
+  version                  this build's version and protocol
 
 A person's commands, refused from inside an agent session except threads and thread:
   threads [--session S]    the threads between sessions, newest activity first
@@ -202,13 +202,13 @@ func (c *cli) version(args []string) int {
 		return code
 	}
 	if c.json {
-		if err := c.printJSON(map[string]string{"version": version}); err != nil {
+		if err := c.printJSON(map[string]string{"version": version, "protocol": wire.ProtocolVersion}); err != nil {
 			fmt.Fprintf(c.stderr, "agentbus version: %v\n", err)
 			return exitRefused
 		}
 		return exitOK
 	}
-	fmt.Fprintln(c.stdout, version)
+	fmt.Fprintf(c.stdout, "%s (protocol %s)\n", version, wire.ProtocolVersion)
 	return exitOK
 }
 
@@ -474,11 +474,13 @@ func (c *cli) register(args []string) int {
 
 // call dials the daemon, runs f, and maps its error to an exit code.
 func (c *cli) call(f func(context.Context, *client.Client) error) int {
+	ctx, cancel := context.WithTimeout(context.Background(), endpoint.RequestTimeout)
+	defer cancel()
+	var cl *client.Client
 	hc, base, err := connect()
 	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), endpoint.RequestTimeout)
-		defer cancel()
-		err = f(ctx, client.New(hc, base))
+		cl = client.New(hc, base)
+		err = f(ctx, cl)
 	}
 	if err == nil {
 		return exitOK
@@ -493,6 +495,11 @@ func (c *cli) call(f func(context.Context, *client.Client) error) int {
 	}
 	var we *wire.Error
 	if errors.As(err, &we) {
+		if we.Code == wire.ErrProtocol {
+			if m := protocolMismatch(daemonProtocol(ctx, cl)); m != "" {
+				we = &wire.Error{Code: we.Code, Message: m}
+			}
+		}
 		if c.json {
 			enc := json.NewEncoder(c.stderr)
 			enc.SetIndent("", "  ")
