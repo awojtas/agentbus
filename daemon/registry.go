@@ -27,7 +27,8 @@ func loadRegistry(path string) (*registry, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return r, nil
 	} else if err != nil {
-		return nil, err
+		// The daemon logs this and carries on, so the registry must still be usable.
+		return r, fmt.Errorf("%s: %w; starting empty", path, err)
 	}
 	var list []wire.Registration
 	if err := json.Unmarshal(data, &list); err != nil {
