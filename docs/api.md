@@ -183,6 +183,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
+| `mcp` | Serves `list`, `send`, `reply` and `inbox` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host and protocol next to the CLI's, the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. `--json` prints one object, `{ok, host, daemonProtocol, cliProtocol, broker, session, problem}`, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
 | `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
 
@@ -192,6 +193,35 @@ network access); 2 usage; 3 the daemon isn't running.
 
 Sessions are peers: any session can message any other, and every message is the same kind. `kind`
 is always `message`; it stays on the wire because earlier senders always send it.
+
+## MCP server
+
+`agentbus mcp` is an MCP server over stdio, for an agent that can't run the CLI or needs an approval
+for each command it runs. Its tools run the CLI's own commands, without `--json`, and answer with
+what the command prints; a command that fails answers with `isError` and what it printed on standard
+error.
+
+| Tool | Arguments | Runs |
+|---|---|---|
+| `list` | `all`, `role`, `group`, all optional | `list` |
+| `send` | `text`, and `to`, or `role` with optional `group` | `send` |
+| `reply` | `thread`, `text` | `reply` |
+| `inbox` | `limit`, optional | `inbox` |
+
+A call identifies its session as the CLI does, from the environment the harness started the server
+with, except:
+
+- Codex starts it with almost none of its environment and names the calling thread in each call's
+  `_meta` (`x-codex-turn-metadata.thread_id`), which the server uses as `CODEX_THREAD_ID`.
+- OpenCode names no session, and one OpenCode process runs many, so a call from OpenCode (`OPENCODE`
+  set without `OPENCODE_SESSION_ID`) is refused. Its agents use the CLI, which the plugin identifies.
+
+Installing it for a harness:
+
+| Harness | Config |
+|---|---|
+| Claude Code | `claude mcp add --scope user agentbus -- agentbus mcp` |
+| Codex | In `~/.codex/config.toml`: `[mcp_servers.agentbus]` with `command = "agentbus"`, `args = ["mcp"]` and `env_vars = ["XDG_RUNTIME_DIR", "LOCALAPPDATA"]`, so the server finds the daemon's local endpoint |
 
 ## Broker store
 

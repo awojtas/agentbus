@@ -15,6 +15,7 @@ sides change without breaking each other.
 | Session discovery | Lists the sessions it runs itself, so they need no hook | `daemon.Config.Discover` |
 | OpenCode | Installs agentbus's plugin on each host that runs OpenCode; the plugin registers OpenCode's sessions | `agentbus opencode install` |
 | CLI | Installs `agentbus` on every host, at the version its daemon runs | The `cmd/agentbus` binary |
+| MCP server | Optionally installs it for each harness whose agents can't run the CLI | `agentbus mcp` ([api.md](api.md#mcp-server)) |
 | Agents' instructions | Places agentbus's text in each agent's instructions | `instructions.Agent`, `instructions.CodexRule` |
 
 Spammy's relay serves the broker, its listener runs the daemon, `spammy-hook` registers Claude Code

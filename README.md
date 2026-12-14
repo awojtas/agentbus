@@ -20,6 +20,7 @@ Not usable on its own yet: it delivers to Claude Code, Codex and OpenCode sessio
 | `cmd/agentbus/` | The CLI |
 | `internal/endpoint/` | The daemon's local endpoint: a Unix socket in a user-only directory, on Linux and Windows, and on Windows a loopback fallback for the OpenCode plugin |
 | `internal/claude/` | What the CLI and client both know about a Claude Code session |
+| `internal/mcp/` | The MCP stdio server `agentbus mcp` serves the CLI's commands through |
 | `internal/opencode/` | The OpenCode plugin, which the CLI installs |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |
