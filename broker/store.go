@@ -21,8 +21,8 @@ import (
 
 // Inbox limits.
 const (
-	DefaultInboxLimit = 50
-	MaxInboxLimit     = 500
+	defaultInboxLimit = 50
+	maxInboxLimit     = 500
 )
 
 //go:embed migrations/*.sql
@@ -146,9 +146,9 @@ func validHarness(h wire.Harness) bool {
 	return false
 }
 
-// UpsertSession registers the session r on host, replacing any earlier registration with its ID and
+// upsertSession registers the session r on host, replacing any earlier registration with its ID and
 // marking it idle. r.Handle is never stored.
-func (s *Store) UpsertSession(ctx context.Context, host string, r wire.Registration) (wire.Session, error) {
+func (s *Store) upsertSession(ctx context.Context, host string, r wire.Registration) (wire.Session, error) {
 	if r.ID == "" || r.Title == "" || host == "" {
 		return wire.Session{}, refuse(wire.ErrBadRequest, "a session needs an id, a title and a host")
 	}
@@ -172,8 +172,8 @@ func (s *Store) UpsertSession(ctx context.Context, host string, r wire.Registrat
 	}, nil
 }
 
-// SetStatus records a session's status and that it was seen now.
-func (s *Store) SetStatus(ctx context.Context, id string, st wire.SessionStatus) error {
+// setStatus records a session's status and that it was seen now.
+func (s *Store) setStatus(ctx context.Context, id string, st wire.SessionStatus) error {
 	switch st {
 	case wire.StatusIdle, wire.StatusBusy, wire.StatusGone:
 	default:
@@ -191,9 +191,9 @@ func (s *Store) SetStatus(ctx context.Context, id string, st wire.SessionStatus)
 	return nil
 }
 
-// EndSession marks a session gone. It stays listed so its threads still resolve.
-func (s *Store) EndSession(ctx context.Context, id string) error {
-	return s.SetStatus(ctx, id, wire.StatusGone)
+// endSession marks a session gone. It stays listed so its threads still resolve.
+func (s *Store) endSession(ctx context.Context, id string) error {
+	return s.setStatus(ctx, id, wire.StatusGone)
 }
 
 // Sessions lists every session on every host, gone ones included.
@@ -214,11 +214,7 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// Resolve finds the one live session whose title, or host/title, is to.
-func (s *Store) Resolve(ctx context.Context, to string) (wire.Session, error) {
-	return s.resolve(ctx, s.db, to)
-}
-
+// resolve finds the one live session whose title, or host/title, is to.
 func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session, error) {
 	if to == "" {
 		return wire.Session{}, refuse(wire.ErrBadRequest, "no recipient")
@@ -280,9 +276,9 @@ func (s *Store) queryMessages(ctx context.Context, where string, args ...any) ([
 	return out, rows.Err()
 }
 
-// Send stores a message from the session from, queued. req.To starts a new thread; req.Thread
+// send stores a message from the session from, queued. req.To starts a new thread; req.Thread
 // replies on one, to its other participant. A repeated req.ID returns the stored message unchanged.
-func (s *Store) Send(ctx context.Context, from string, req wire.SendRequest) (wire.Message, error) {
+func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wire.Message, error) {
 	if req.ID == "" {
 		return wire.Message{}, refuse(wire.ErrBadRequest, "a message needs an id")
 	}
@@ -391,8 +387,8 @@ func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, e
 	return "", errors.New("broker: no free thread id")
 }
 
-// SetState records a message's delivery state and the reason for it.
-func (s *Store) SetState(ctx context.Context, id string, st wire.State, reason string) error {
+// setState records a message's delivery state and the reason for it.
+func (s *Store) setState(ctx context.Context, id string, st wire.State, reason string) error {
 	switch st {
 	case wire.StateQueued, wire.StateDelivered, wire.StateHeld, wire.StateFailed, wire.StateUnconfirmed:
 	default:
@@ -410,23 +406,23 @@ func (s *Store) SetState(ctx context.Context, id string, st wire.State, reason s
 	return nil
 }
 
-// Pending lists the queued messages for sessions on host, oldest first.
-func (s *Store) Pending(ctx context.Context, host string) ([]wire.Message, error) {
+// pending lists the queued messages for sessions on host, oldest first.
+func (s *Store) pending(ctx context.Context, host string) ([]wire.Message, error) {
 	return s.queryMessages(ctx, `WHERE state = ? AND to_host = ? ORDER BY seq`, string(wire.StateQueued), host)
 }
 
-// Inbox lists the messages a session sent or received, newest first. A limit outside 1 to
+// maxInboxLimit means defaultInboxLimit or maxInboxLimit.
 // MaxInboxLimit means DefaultInboxLimit or MaxInboxLimit.
-func (s *Store) Inbox(ctx context.Context, sessionID string, limit int) ([]wire.Message, error) {
+func (s *Store) inbox(ctx context.Context, sessionID string, limit int) ([]wire.Message, error) {
 	if limit <= 0 {
-		limit = DefaultInboxLimit
+		limit = defaultInboxLimit
 	}
-	limit = min(limit, MaxInboxLimit)
+	limit = min(limit, maxInboxLimit)
 	return s.queryMessages(ctx, `WHERE from_id = ? OR to_id = ? ORDER BY seq DESC LIMIT ?`, sessionID, sessionID, limit)
 }
 
-// Thread lists a thread's messages, oldest first.
-func (s *Store) Thread(ctx context.Context, id string) ([]wire.Message, error) {
+// thread lists a thread's messages, oldest first.
+func (s *Store) thread(ctx context.Context, id string) ([]wire.Message, error) {
 	var one int
 	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id = ?`, id).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -437,9 +433,9 @@ func (s *Store) Thread(ctx context.Context, id string) ([]wire.Message, error) {
 	return s.queryMessages(ctx, `WHERE thread = ? ORDER BY seq`, id)
 }
 
-// SyncHost records reports as the whole of host's sessions: each is registered or updated, and any
+// syncHost records reports as the whole of host's sessions: each is registered or updated, and any
 // other live session on host is marked gone. A session that moved here from another host moves.
-func (s *Store) SyncHost(ctx context.Context, host string, reports []wire.Report) error {
+func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report) error {
 	if host == "" {
 		return refuse(wire.ErrBadRequest, "a report needs a host")
 	}
@@ -482,8 +478,8 @@ func (s *Store) SyncHost(ctx context.Context, host string, reports []wire.Report
 	return tx.Commit()
 }
 
-// Message is one message by ID.
-func (s *Store) Message(ctx context.Context, id string) (wire.Message, error) {
+// message is one message by ID.
+func (s *Store) message(ctx context.Context, id string) (wire.Message, error) {
 	m, err := scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return wire.Message{}, refuse(wire.ErrNotFound, "no message %q", id)

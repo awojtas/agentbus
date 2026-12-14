@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,6 +129,7 @@ type harness struct {
 	cl     *client.Client
 	claude *fakeClaude
 	store  *broker.Store
+	bus    *client.Broker
 }
 
 func start(t *testing.T) *harness {
@@ -148,11 +150,13 @@ func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration
 	bs := httptest.NewServer(broker.NewServer(store).Handler())
 	t.Cleanup(bs.Close)
 
+	bus := client.NewBroker(bs.Client(), bs.URL, "")
+
 	dir, claudeDir := filepath.Join(shortDir(t), "d"), t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, Config{Host: "h1", IdentityVars: []string{idVar}, Broker: client.NewBroker(bs.Client(), bs.URL, ""), Discover: discover}, dir, claudeDir)
+		done <- run(ctx, Config{Host: "h1", IdentityVars: []string{idVar}, Broker: bus, Discover: discover}, dir, claudeDir)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -172,7 +176,7 @@ func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	h := &harness{cl: client.New(hc, base), claude: newFakeClaude(t, claudeDir), store: store}
+	h := &harness{cl: client.New(hc, base), claude: newFakeClaude(t, claudeDir), store: store, bus: bus}
 	h.register(t, wire.Registration{ID: "s1", Title: "sender", Harness: wire.HarnessOther})
 	h.register(t, wire.Registration{ID: "r1", Title: "recv", Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
@@ -180,7 +184,7 @@ func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration
 	deadline = time.Now().Add(5 * time.Second)
 	for _, title := range []string{"sender", "recv"} {
 		for {
-			if _, err := store.Resolve(context.Background(), title); err == nil {
+			if h.listed(t, title) {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -248,7 +252,7 @@ func TestHeldMessageReportsItsOutcome(t *testing.T) {
 	if m.State != wire.StateHeld || m.Reason != "because held" {
 		t.Fatalf("state = %s (%q), want held", m.State, m.Reason)
 	}
-	waitState(t, h.store, "m1", wire.StateDelivered)
+	h.waitState(t, "m1", wire.StateDelivered)
 }
 
 func TestDeniedMessageFails(t *testing.T) {
@@ -257,7 +261,7 @@ func TestDeniedMessageFails(t *testing.T) {
 	if _, err := h.send("m1", "recv", "hi"); err != nil {
 		t.Fatal(err)
 	}
-	got := waitState(t, h.store, "m1", wire.StateFailed)
+	got := h.waitState(t, "m1", wire.StateFailed)
 	if got.Reason != "because denied" {
 		t.Errorf("reason = %q", got.Reason)
 	}
@@ -435,14 +439,30 @@ func TestReportStopsWithTheDaemon(t *testing.T) {
 	}
 }
 
-func waitState(t *testing.T, store *broker.Store, id string, want wire.State) wire.Message {
+// listed reports whether the broker lists a live session titled title.
+func (h *harness) listed(t *testing.T, title string) bool {
+	t.Helper()
+	sessions, err := h.store.Sessions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(sessions, func(s wire.Session) bool { return s.Title == title && s.Status != wire.StatusGone })
+}
+
+// waitState waits for the broker to record message id, sent by s1, in state want.
+func (h *harness) waitState(t *testing.T, id string, want wire.State) wire.Message {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		m, err := store.Message(context.Background(), id)
+		msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: "s1"})
 		if err != nil {
 			t.Fatal(err)
 		}
+		i := slices.IndexFunc(msgs, func(m wire.Message) bool { return m.ID == id })
+		if i < 0 {
+			t.Fatalf("message %s isn't in s1's inbox", id)
+		}
+		m := msgs[i]
 		if m.State == want {
 			return m
 		}

@@ -62,7 +62,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &reports) {
 		return
 	}
-	if err := s.store.SyncHost(r.Context(), h, reports); err != nil {
+	if err := s.store.syncHost(r.Context(), h, reports); err != nil {
 		httpx.Error(w, err)
 		return
 	}
@@ -89,7 +89,7 @@ func (s *Server) handlePending(w http.ResponseWriter, r *http.Request) {
 		}
 		ver, _ = s.changes.current()
 	}
-	msgs, err := s.store.Pending(r.Context(), h)
+	msgs, err := s.store.pending(r.Context(), h)
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -127,7 +127,7 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &p) {
 		return
 	}
-	m, err := s.store.Send(r.Context(), p.From, wire.SendRequest{
+	m, err := s.store.send(r.Context(), p.From, wire.SendRequest{
 		ID: p.ID, To: p.To, Thread: p.Thread, Kind: p.Kind, Text: p.Text,
 	})
 	if err != nil {
@@ -140,7 +140,7 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	for m.State == wire.StateQueued {
 		// Take the channel before reading, so a change between the two isn't missed.
 		_, changed := s.changes.current()
-		if m, err = s.store.Message(r.Context(), m.ID); err != nil {
+		if m, err = s.store.message(r.Context(), m.ID); err != nil {
 			httpx.Error(w, err)
 			return
 		}
@@ -164,7 +164,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &l) {
 		return
 	}
-	out, err := s.store.Inbox(r.Context(), l.Session, l.Limit)
+	out, err := s.store.inbox(r.Context(), l.Session, l.Limit)
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -177,7 +177,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &u) {
 		return
 	}
-	if err := s.store.SetState(r.Context(), r.PathValue("id"), u.State, u.Reason); err != nil {
+	if err := s.store.setState(r.Context(), r.PathValue("id"), u.State, u.Reason); err != nil {
 		httpx.Error(w, err)
 		return
 	}

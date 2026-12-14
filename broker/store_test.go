@@ -23,7 +23,7 @@ func open(t *testing.T) *Store {
 
 func register(t *testing.T, s *Store, host, id, title string) wire.Session {
 	t.Helper()
-	sess, err := s.UpsertSession(context.Background(), host, wire.Registration{
+	sess, err := s.upsertSession(context.Background(), host, wire.Registration{
 		ID: id, Title: title, Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeToken: "secret"},
 	})
@@ -44,7 +44,7 @@ func code(t *testing.T, err error) wire.ErrorCode {
 
 func send(t *testing.T, s *Store, from string, req wire.SendRequest) wire.Message {
 	t.Helper()
-	m, err := s.Send(context.Background(), from, req)
+	m, err := s.send(context.Background(), from, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,10 +89,10 @@ func TestUpsertReplaces(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	register(t, s, "host1", "a", "alpha")
-	if err := s.SetStatus(ctx, "a", wire.StatusBusy); err != nil {
+	if err := s.setStatus(ctx, "a", wire.StatusBusy); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.UpsertSession(ctx, "host1", wire.Registration{ID: "a", Title: "beta", Group: "g", Harness: wire.HarnessCodex})
+	_, err := s.upsertSession(ctx, "host1", wire.Registration{ID: "a", Title: "beta", Group: "g", Harness: wire.HarnessCodex})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,10 +104,10 @@ func TestUpsertReplaces(t *testing.T) {
 	if g.Title != "beta" || g.Group != "g" || g.Harness != wire.HarnessCodex || g.Status != wire.StatusIdle {
 		t.Fatalf("not replaced: %+v", g)
 	}
-	if _, err := s.UpsertSession(ctx, "host1", wire.Registration{ID: "b", Title: "x", Harness: "vim"}); code(t, err) != wire.ErrBadRequest {
+	if _, err := s.upsertSession(ctx, "host1", wire.Registration{ID: "b", Title: "x", Harness: "vim"}); code(t, err) != wire.ErrBadRequest {
 		t.Fatal("unknown harness accepted")
 	}
-	if code(t, s.SetStatus(ctx, "nope", wire.StatusIdle)) != wire.ErrNotFound {
+	if code(t, s.setStatus(ctx, "nope", wire.StatusIdle)) != wire.ErrNotFound {
 		t.Fatal("unknown session accepted")
 	}
 }
@@ -119,25 +119,25 @@ func TestResolve(t *testing.T) {
 	register(t, s, "host1", "b1", "beta")
 	register(t, s, "host2", "b4", "beta")
 	register(t, s, "host2", "g4", "gamma")
-	if err := s.EndSession(ctx, "g4"); err != nil {
+	if err := s.endSession(ctx, "g4"); err != nil {
 		t.Fatal(err)
 	}
 
-	if got, err := s.Resolve(ctx, "alpha"); err != nil || got.ID != "a1" {
+	if got, err := s.resolve(ctx, s.db, "alpha"); err != nil || got.ID != "a1" {
 		t.Fatalf("title: %v, %v", got, err)
 	}
-	if got, err := s.Resolve(ctx, "host2/beta"); err != nil || got.ID != "b4" {
+	if got, err := s.resolve(ctx, s.db, "host2/beta"); err != nil || got.ID != "b4" {
 		t.Fatalf("host/title: %v, %v", got, err)
 	}
-	_, err := s.Resolve(ctx, "beta")
+	_, err := s.resolve(ctx, s.db, "beta")
 	var we *wire.Error
 	if !errors.As(err, &we) || we.Code != wire.ErrAmbiguous || len(we.Candidates) != 2 {
 		t.Fatalf("ambiguous: %v", err)
 	}
-	if code(t, func() error { _, err := s.Resolve(ctx, "gamma"); return err }()) != wire.ErrUnknownTo {
+	if code(t, func() error { _, err := s.resolve(ctx, s.db, "gamma"); return err }()) != wire.ErrUnknownTo {
 		t.Fatal("gone session resolved")
 	}
-	if code(t, func() error { _, err := s.Resolve(ctx, "delta"); return err }()) != wire.ErrUnknownTo {
+	if code(t, func() error { _, err := s.resolve(ctx, s.db, "delta"); return err }()) != wire.ErrUnknownTo {
 		t.Fatal("unknown title resolved")
 	}
 }
@@ -159,19 +159,19 @@ func TestSendAndReply(t *testing.T) {
 
 	register(t, s, "host1", "c", "gamma")
 	if code(t, func() error {
-		_, err := s.Send(ctx, "c", wire.SendRequest{ID: "m3", Thread: m.Thread, Text: "x"})
+		_, err := s.send(ctx, "c", wire.SendRequest{ID: "m3", Thread: m.Thread, Text: "x"})
 		return err
 	}()) != wire.ErrUnknownThread {
 		t.Fatal("outsider replied on thread")
 	}
 	if code(t, func() error {
-		_, err := s.Send(ctx, "a", wire.SendRequest{ID: "m4", Thread: "ffffffff", Text: "x"})
+		_, err := s.send(ctx, "a", wire.SendRequest{ID: "m4", Thread: "ffffffff", Text: "x"})
 		return err
 	}()) != wire.ErrUnknownThread {
 		t.Fatal("unknown thread accepted")
 	}
 
-	got, err := s.Thread(ctx, m.Thread)
+	got, err := s.thread(ctx, m.Thread)
 	if err != nil || len(got) != 2 || got[0].ID != "m1" || got[1].ID != "m2" {
 		t.Fatalf("thread: %v, %v", got, err)
 	}
@@ -183,18 +183,18 @@ func TestSendIdempotent(t *testing.T) {
 	register(t, s, "host1", "a", "alpha")
 	register(t, s, "host1", "b", "beta")
 	m := send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "hi"})
-	if err := s.SetState(ctx, "m1", wire.StateDelivered, ""); err != nil {
+	if err := s.setState(ctx, "m1", wire.StateDelivered, ""); err != nil {
 		t.Fatal(err)
 	}
 	again := send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "hi"})
 	if again.Thread != m.Thread || again.State != wire.StateDelivered {
 		t.Fatalf("repeat: %+v", again)
 	}
-	if inbox, _ := s.Inbox(ctx, "b", 0); len(inbox) != 1 {
+	if inbox, _ := s.inbox(ctx, "b", 0); len(inbox) != 1 {
 		t.Fatalf("stored twice: %v", inbox)
 	}
 	if code(t, func() error {
-		_, err := s.Send(ctx, "b", wire.SendRequest{ID: "m1", To: "alpha", Text: "x"})
+		_, err := s.send(ctx, "b", wire.SendRequest{ID: "m1", To: "alpha", Text: "x"})
 		return err
 	}()) != wire.ErrBadRequest {
 		t.Fatal("another sender reused an id")
@@ -219,12 +219,12 @@ func TestSendRefusals(t *testing.T) {
 		{"z", wire.SendRequest{ID: "6", To: "beta", Text: "x"}, wire.ErrUnknownSender},
 	}
 	for _, c := range cases {
-		_, err := s.Send(ctx, c.from, c.req)
+		_, err := s.send(ctx, c.from, c.req)
 		if got := code(t, err); got != c.want {
 			t.Errorf("%s: got %s, want %s", c.req.ID, got, c.want)
 		}
 	}
-	if _, err := s.Send(ctx, "a", wire.SendRequest{ID: "7", To: "beta", Text: strings.Repeat("x", wire.MaxText)}); err != nil {
+	if _, err := s.send(ctx, "a", wire.SendRequest{ID: "7", To: "beta", Text: strings.Repeat("x", wire.MaxText)}); err != nil {
 		t.Fatalf("text at the limit: %v", err)
 	}
 }
@@ -239,23 +239,23 @@ func TestPendingAndInbox(t *testing.T) {
 	send(t, s, "a", wire.SendRequest{ID: "m2", To: "gamma", Text: "2"})
 	send(t, s, "a", wire.SendRequest{ID: "m3", To: "beta", Text: "3"})
 	send(t, s, "b", wire.SendRequest{ID: "m4", To: "alpha", Text: "4"})
-	if err := s.SetState(ctx, "m3", wire.StateDelivered, ""); err != nil {
+	if err := s.setState(ctx, "m3", wire.StateDelivered, ""); err != nil {
 		t.Fatal(err)
 	}
 
-	p, err := s.Pending(ctx, "host2")
+	p, err := s.pending(ctx, "host2")
 	if err != nil || len(p) != 2 || p[0].ID != "m1" || p[1].ID != "m2" {
 		t.Fatalf("pending: %v, %v", p, err)
 	}
 
-	in, err := s.Inbox(ctx, "a", 0)
+	in, err := s.inbox(ctx, "a", 0)
 	if err != nil || len(in) != 4 || in[0].ID != "m4" || in[3].ID != "m1" {
 		t.Fatalf("inbox: %v, %v", in, err)
 	}
-	if in, _ := s.Inbox(ctx, "a", 2); len(in) != 2 || in[0].ID != "m4" {
+	if in, _ := s.inbox(ctx, "a", 2); len(in) != 2 || in[0].ID != "m4" {
 		t.Fatalf("limited inbox: %v", in)
 	}
-	if in, _ := s.Inbox(ctx, "c", 0); len(in) != 1 || in[0].ID != "m2" {
+	if in, _ := s.inbox(ctx, "c", 0); len(in) != 1 || in[0].ID != "m2" {
 		t.Fatalf("gamma's inbox: %v", in)
 	}
 }
@@ -290,10 +290,10 @@ func TestMigrateDropsParentAndUrgent(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
-	if got, err := s.Resolve(ctx, "alpha"); err != nil || got.ID != "a" {
+	if got, err := s.resolve(ctx, s.db, "alpha"); err != nil || got.ID != "a" {
 		t.Fatalf("after migrating, alpha = %+v, %v", got, err)
 	}
-	if m, err := s.Message(ctx, "m1"); err != nil || m.Text != "hello" || m.State != wire.StateDelivered {
+	if m, err := s.message(ctx, "m1"); err != nil || m.Text != "hello" || m.State != wire.StateDelivered {
 		t.Fatalf("after migrating, m1 = %+v, %v", m, err)
 	}
 	send(t, s, "b", wire.SendRequest{ID: "m2", Thread: "t1", Text: "hi back"})
