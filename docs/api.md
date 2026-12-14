@@ -183,6 +183,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
+| `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host and protocol next to the CLI's, the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. `--json` prints one object, `{ok, host, daemonProtocol, cliProtocol, broker, session, problem}`, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
 | `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
