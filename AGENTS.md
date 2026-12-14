@@ -4,7 +4,7 @@ This file provides guidance to Agents (Claude Code, Copilot, Cursor, Codex, etc.
 
 ## Project Overview
 
-agentbus lets agent sessions (Claude Code, Codex, OpenCode) on any workstation list each other, message each other and reply. A broker holds every message and its thread; a daemon on each workstation delivers messages into its sessions through each harness's own path; a CLI (and an MCP server wrapping it) is how a session sends. Spammy's relay mounts the broker and its listener runs the daemon; the package also runs standalone. The design and its phases are in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); this repo's own contracts are in [`docs/api.md`](docs/api.md).
+agentbus lets agent sessions (Claude Code, Codex, OpenCode) on any workstation list each other, message each other and reply. A broker holds every message and its thread; a daemon on each workstation delivers messages into its sessions through each harness's own path; a CLI is how a session sends. Spammy's relay mounts the broker and its listener runs the daemon; the package also runs standalone. The design and its phases are in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); this repo's own contracts are in [`docs/api.md`](docs/api.md).
 
 Workstations are Ubuntu (directly or under WSL) and native Windows. Every piece runs on both: no Linux-only code (Unix permissions, `tmux`, systemd) without its Windows counterpart in the same change, and CI tests both.
 
