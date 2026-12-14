@@ -216,7 +216,7 @@ func (f *fakeCodex) startCodex(t *testing.T) *harness {
 	h := startWith(t, f.discover)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, err := h.store.Resolve(context.Background(), "cx"); err == nil {
+		if h.listed(t, "cx") {
 			return h
 		}
 		if time.Now().After(deadline) {
@@ -280,7 +280,7 @@ func TestCodexMessageAlreadyQueuedIsntQueuedAgain(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	f.startTurn(prior)
-	waitState(t, h.store, "m1", wire.StateDelivered)
+	h.waitState(t, "m1", wire.StateDelivered)
 	for _, c := range f.calls() {
 		if c == "thread/queue/add" {
 			t.Fatal("queued the message a second time")
@@ -313,7 +313,7 @@ func TestEndedCodexSessionTakesItsMessageBack(t *testing.T) {
 	go h.send("m1", "cx", "hello")
 	f.waitQueued()
 	f.setListed(false)
-	got := waitState(t, h.store, "m1", wire.StateFailed)
+	got := h.waitState(t, "m1", wire.StateFailed)
 	if got.Reason != "the session has ended" {
 		t.Errorf("reason = %q", got.Reason)
 	}

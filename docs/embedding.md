@@ -22,14 +22,14 @@ sessions, and the listener discovers the Codex sessions it runs. Spammy's releas
 ## Go API
 
 The host imports these, and they are the promise. Anything else exported from these packages, such
-as `broker.Store`'s methods or `local.Lock`, is agentbus's own and may change in any release.
+as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 | Package | Promised |
 |---|---|
-| `broker` | `Open`, `NewServer`, `Server.Handler` |
+| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions` |
 | `daemon` | `Run`, `Config` |
 | `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
-| `local` | `Dir`, `Client`, `ErrNotRunning`, `ErrLocked` |
+| `local` | `Dir`, `Client`, `Listen`, `ErrNotRunning`, `ErrBlocked`, `ErrLocked` |
 | `instructions` | `Agent`, `CodexRule` |
 | `wire` | Every type and constant |
 
@@ -103,7 +103,10 @@ Each push to `main` that changes more than docs is tagged as the next minor rele
 a host runs names a release.
 
 Before 1.0, a minor release may change the promised Go API. A release that does says so in its
-pull request's title, and the host's pin bump makes the matching change.
+pull request's title, marked breaking as in `feat(broker)!: ...`, and the host's pin bump makes the
+matching change. CI holds pull requests to this: `scripts/apicheck` runs `apidiff` on the promised
+packages against the latest release tag, and fails on a promised export changed incompatibly unless
+the title is marked. Its list of what is promised is checked against the table above.
 
 ### Wire protocol
 

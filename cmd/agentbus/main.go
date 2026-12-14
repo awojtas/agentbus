@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/awojtas/agentbus/client"
+	"github.com/awojtas/agentbus/internal/claude"
 	"github.com/awojtas/agentbus/local"
 	"github.com/awojtas/agentbus/wire"
 )
@@ -302,7 +303,7 @@ func (c *cli) register(args []string) int {
 			r.Handle.ClaudeToken = h.ClaudeToken
 		}
 		if r.Handle.PID == 0 {
-			r.Handle.PID = client.ClaudePID(r.Handle.ClaudeSocket, getppid)
+			r.Handle.PID = claude.PID(r.Handle.ClaudeSocket, getppid)
 		}
 	}
 	if r.Harness == wire.HarnessCodex && r.Handle.CodexThread == "" {

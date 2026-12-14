@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/awojtas/agentbus/local"
+	"github.com/awojtas/agentbus/internal/endpoint"
 	"github.com/awojtas/agentbus/wire"
 )
 
@@ -92,5 +92,5 @@ func (r *registry) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return local.WriteAtomic(r.path, data)
+	return endpoint.WriteAtomic(r.path, data)
 }

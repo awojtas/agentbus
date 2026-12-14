@@ -16,11 +16,13 @@ Not usable on its own yet: it delivers to Claude Code and Codex sessions, run in
 | `broker/` | The broker: its store of sessions, threads, messages and delivery state (SQLite), and its HTTP API |
 | `daemon/` | The per-host daemon: registrations, the Local API, and delivery through each harness's adapter |
 | `client/` | Clients for the Local API and the broker, used by the CLI and by hosts that embed agentbus |
-| `local/` | The daemon's local endpoint: a Unix socket in a user-only directory, on Linux and Windows, with a loopback fallback |
+| `local/` | What a host uses to reach its daemon's local endpoint |
 | `cmd/agentbus/` | The CLI |
+| `internal/endpoint/` | The daemon's local endpoint: a Unix socket in a user-only directory, on Linux and Windows, with a loopback fallback |
+| `internal/claude/` | What the CLI and client both know about a Claude Code session |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |
-| `scripts/` | The release build and its npm shim test |
+| `scripts/` | The release build, its npm shim test, and `apicheck`, CI's check of the promised Go API |
 | `docs/` | The wire and local API contracts, the embedding contract, and releasing |
 
 ## Getting started
@@ -34,5 +36,7 @@ gofmt -l .
 go test -race ./...
 GOOS=windows go vet ./...
 ```
+
+CI also checks the promised Go API against the latest release ([`docs/embedding.md`](docs/embedding.md#go-module)). To run it yourself, install `apidiff` at the version the `Publish` workflow pins, then run `go run ./scripts/apicheck -title "<your PR title>"`.
 
 `scripts/build-release.sh vX.Y.Z` builds the npm package locally; see [`docs/releasing.md`](docs/releasing.md).

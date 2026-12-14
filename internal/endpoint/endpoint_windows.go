@@ -1,4 +1,4 @@
-package local
+package endpoint
 
 import (
 	"fmt"

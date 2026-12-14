@@ -8,8 +8,10 @@ on:
     branches: [main]
     paths: ['**', '!docs/**', '!*.md']
   # No path filter: the test jobs are required checks (docs/releasing.md), and a filtered one never
-  # reports on a docs-only PR, which then waits on it for ever.
+  # reports on a docs-only PR, which then waits on it for ever. Edited, so retitling a pull request
+  # re-runs the promised Go API check against its new title.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 concurrency:
@@ -45,6 +47,16 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       - run: go test -race ./...
+      # In this required job, not its own, so a promised Go export broken without the title saying so
+      # blocks the merge (docs/embedding.md, Go module).
+      - name: Promised Go API
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          git fetch --quiet --tags origin
+          go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261211212107-2c960c75c82f
+          go run ./scripts/apicheck -apidiff "$(go env GOPATH)/bin/apidiff" -title "$TITLE"
 
   # No homelab Windows runner, so GitHub's. No -race: on Windows it needs cgo and a C toolchain.
   test-windows:

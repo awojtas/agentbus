@@ -4,7 +4,7 @@ The types are in [`wire/wire.go`](../wire/wire.go). JSON field names are camelCa
 
 ## Local endpoint
 
-The daemon serves HTTP on its host's local endpoint (package `local`):
+The daemon serves HTTP on its host's local endpoint (package `internal/endpoint`; hosts reach it through `local`):
 
 | | Linux and WSL | Windows |
 |---|---|---|

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/local"
+	"github.com/awojtas/agentbus/internal/endpoint"
 	"github.com/awojtas/agentbus/wire"
 )
 
@@ -56,7 +56,7 @@ type Config struct {
 // Run runs the daemon until ctx ends. It refuses to start while another daemon holds this host's
 // lock.
 func Run(ctx context.Context, cfg Config) error {
-	dir, err := local.Dir()
+	dir, err := endpoint.Dir()
 	if err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	if log == nil {
 		log = slog.Default()
 	}
-	lock, err := local.Lock(dir)
+	lock, err := endpoint.Lock(dir)
 	if err != nil {
 		return err
 	}
@@ -135,7 +135,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	if err := d.claude.listen(ctx); err != nil {
 		return err
 	}
-	ln, err := local.Listen(dir)
+	ln, err := endpoint.Listen(dir)
 	if err != nil {
 		return err
 	}
