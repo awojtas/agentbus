@@ -63,6 +63,18 @@ Sessions the host lists (`Config.Discover`) are taken as titled.
 - A recipient that already has `wire.MaxQueued` messages in state `queued` is 429 `queue_full`,
   whether the send starts a thread or replies; it takes messages again once the daemon reports a
   result for some. This also bounds what `pending` hands a daemon, and so its queue for that recipient.
+- The broker stops runaway traffic. Each limit counts every message stored, whatever its state, and
+  a host changes them with `Store.SetLimits` ([`embedding.md`](embedding.md#broker)):
+
+  | Limit | Default | Refusal |
+  |---|---|---|
+  | Messages one session sends in any minute | 30 | 429 `sender_rate_limited` |
+  | Messages two sessions exchange, both ways, in any minute | 10 | 429 `pair_rate_limited` |
+  | Messages one thread holds | 50 | 409 `thread_turn_limit` |
+
+  A rate refusal's message says how many seconds until the oldest counted message leaves the
+  minute. A thread at its cap takes no more replies; a new thread starts its own count, but still
+  counts toward both rates.
 - `id` is the caller's, and a repeated `id` is the same message: the answer is its current state,
   and it isn't delivered twice.
 - The answer waits up to `wire.SendWait` for the delivery result. A message still waiting by then

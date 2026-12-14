@@ -12,3 +12,15 @@ func TestQueueFullIsTooManyRequests(t *testing.T) {
 		t.Fatalf("Status(queue_full) = %d", got)
 	}
 }
+
+func TestRunawayTrafficStatuses(t *testing.T) {
+	for c, want := range map[wire.ErrorCode]int{
+		wire.ErrSenderRate:  http.StatusTooManyRequests,
+		wire.ErrPairRate:    http.StatusTooManyRequests,
+		wire.ErrThreadTurns: http.StatusConflict,
+	} {
+		if got := Status(c); got != want {
+			t.Errorf("Status(%s) = %d, want %d", c, got, want)
+		}
+	}
+}

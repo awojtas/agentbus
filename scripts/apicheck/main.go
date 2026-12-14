@@ -23,7 +23,7 @@ const module = "github.com/awojtas/agentbus"
 // promise is docs/embedding.md's Go API table, as apidiff names things: a type's fields and methods
 // are promised only where "Type.*" is listed, and "*" promises the whole package.
 var promise = map[string][]string{
-	"broker":       {"Open", "NewServer", "Server.Handler", "Store.Close", "Store.Sessions"},
+	"broker":       {"Open", "NewServer", "Server.Handler", "Store.Close", "Store.Sessions", "Store.SetLimits", "Limits", "Limits.*"},
 	"daemon":       {"Run", "Config", "Config.*"},
 	"client":       {"New", "Client", "Client.*", "NewBroker", "Broker", "Identity", "ClaudeHandle", "ErrNotRunning"},
 	"local":        {"Dir", "Client", "Listen", "ErrNotRunning", "ErrBlocked", "ErrLocked"},

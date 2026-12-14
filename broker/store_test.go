@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awojtas/agentbus/wire"
 )
@@ -361,6 +362,7 @@ func TestMigrateDropsParentAndUrgent(t *testing.T) {
 
 func TestSendRefusesAFullQueue(t *testing.T) {
 	s := open(t)
+	s.SetLimits(Limits{SenderPerMinute: 1000, PairPerMinute: 1000, ThreadTurns: 1000})
 	ctx := context.Background()
 	register(t, s, "host1", "a", "alpha")
 	register(t, s, "host1", "b", "beta")
@@ -410,5 +412,93 @@ func TestReplyToAMissingSessionIsUnknownRecipient(t *testing.T) {
 	_, err := s.send(context.Background(), "a", wire.SendRequest{ID: "m2", Thread: m.Thread, Text: "again"})
 	if got := code(t, err); got != wire.ErrUnknownTo {
 		t.Fatalf("got %s, want %s", got, wire.ErrUnknownTo)
+	}
+}
+
+// at sets the store's clock to t for the rest of the test.
+func at(t *testing.T, when time.Time) {
+	t.Helper()
+	was := now
+	now = func() int64 { return when.UnixNano() }
+	t.Cleanup(func() { now = was })
+}
+
+func TestSendLimitsASendersRate(t *testing.T) {
+	s := open(t)
+	s.SetLimits(Limits{SenderPerMinute: 3})
+	ctx := context.Background()
+	for _, id := range []string{"a", "b", "c", "d"} {
+		register(t, s, "host1", id, id+"-title")
+	}
+	start := time.Now()
+	at(t, start)
+	for i, to := range []string{"b-title", "c-title", "d-title"} {
+		send(t, s, "a", wire.SendRequest{ID: fmt.Sprintf("r%d", i), To: to, Text: "x"})
+	}
+	_, err := s.send(ctx, "a", wire.SendRequest{ID: "over", To: "b-title", Text: "x"})
+	if c := code(t, err); c != wire.ErrSenderRate {
+		t.Fatalf("fourth send in a minute: %s", c)
+	}
+	if !strings.Contains(err.Error(), "try again in 60s") {
+		t.Errorf("refusal doesn't say when to try again: %q", err)
+	}
+	// Another sender isn't affected.
+	send(t, s, "b", wire.SendRequest{ID: "other", To: "c-title", Text: "x"})
+
+	at(t, start.Add(time.Minute+time.Second))
+	send(t, s, "a", wire.SendRequest{ID: "later", To: "b-title", Text: "x"})
+}
+
+func TestSendLimitsAPairsRateBothWays(t *testing.T) {
+	s := open(t)
+	s.SetLimits(Limits{PairPerMinute: 3})
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host1", "b", "beta")
+	register(t, s, "host1", "c", "gamma")
+	m := send(t, s, "a", wire.SendRequest{ID: "p1", To: "beta", Text: "x"})
+	send(t, s, "b", wire.SendRequest{ID: "p2", Thread: m.Thread, Text: "x"})
+	send(t, s, "b", wire.SendRequest{ID: "p3", To: "alpha", Text: "x"})
+	_, err := s.send(ctx, "a", wire.SendRequest{ID: "over", Thread: m.Thread, Text: "x"})
+	if c := code(t, err); c != wire.ErrPairRate {
+		t.Fatalf("fourth message between a pair in a minute: %s", c)
+	}
+	if !strings.Contains(err.Error(), "beta") {
+		t.Errorf("refusal doesn't name the other session: %q", err)
+	}
+	// Each of them can still message someone else.
+	send(t, s, "a", wire.SendRequest{ID: "ac", To: "gamma", Text: "x"})
+	send(t, s, "b", wire.SendRequest{ID: "bc", To: "gamma", Text: "x"})
+}
+
+func TestSendCapsAThreadsTurns(t *testing.T) {
+	s := open(t)
+	s.SetLimits(Limits{ThreadTurns: 4})
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host1", "b", "beta")
+	m := send(t, s, "a", wire.SendRequest{ID: "t1", To: "beta", Text: "x"})
+	send(t, s, "b", wire.SendRequest{ID: "t2", Thread: m.Thread, Text: "x"})
+	send(t, s, "a", wire.SendRequest{ID: "t3", Thread: m.Thread, Text: "x"})
+	send(t, s, "b", wire.SendRequest{ID: "t4", Thread: m.Thread, Text: "x"})
+	for _, from := range []string{"a", "b"} {
+		_, err := s.send(ctx, from, wire.SendRequest{ID: "over-" + from, Thread: m.Thread, Text: "x"})
+		if c := code(t, err); c != wire.ErrThreadTurns {
+			t.Fatalf("fifth message on a 4-turn thread from %s: %s", from, c)
+		}
+	}
+	// A repeated ID is still the stored message.
+	if again := send(t, s, "b", wire.SendRequest{ID: "t4", Thread: m.Thread, Text: "x"}); again.ID != "t4" {
+		t.Fatalf("repeat: %+v", again)
+	}
+	send(t, s, "a", wire.SendRequest{ID: "fresh", To: "beta", Text: "x"})
+}
+
+func TestZeroLimitsTakeTheDefaults(t *testing.T) {
+	if got := (Limits{}).resolve(); got != defaultLimits {
+		t.Fatalf("zero limits = %+v, want %+v", got, defaultLimits)
+	}
+	if got := (Limits{ThreadTurns: 7}).resolve(); got.ThreadTurns != 7 || got.SenderPerMinute != defaultLimits.SenderPerMinute {
+		t.Fatalf("one field set = %+v", got)
 	}
 }

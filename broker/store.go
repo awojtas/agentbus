@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,8 +31,41 @@ var migrations embed.FS
 
 // Store is the broker's SQLite store.
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	limits Limits
 }
+
+// Limits bound runaway traffic: a sender, or two sessions replying to each other, that send faster
+// than a person could follow, and a thread that never ends. A field left zero takes its default.
+type Limits struct {
+	// SenderPerMinute is how many messages one session may send in any minute.
+	SenderPerMinute int
+	// PairPerMinute is how many messages two sessions may exchange, counting both ways, in any minute.
+	PairPerMinute int
+	// ThreadTurns is how many messages one thread may hold.
+	ThreadTurns int
+}
+
+var defaultLimits = Limits{SenderPerMinute: 30, PairPerMinute: 10, ThreadTurns: 50}
+
+const rateWindow = time.Minute
+
+func (l Limits) resolve() Limits {
+	pick := func(v, def int) int {
+		if v > 0 {
+			return v
+		}
+		return def
+	}
+	return Limits{
+		SenderPerMinute: pick(l.SenderPerMinute, defaultLimits.SenderPerMinute),
+		PairPerMinute:   pick(l.PairPerMinute, defaultLimits.PairPerMinute),
+		ThreadTurns:     pick(l.ThreadTurns, defaultLimits.ThreadTurns),
+	}
+}
+
+// SetLimits replaces the store's limits. Call it before serving: it isn't safe alongside a send.
+func (s *Store) SetLimits(l Limits) { s.limits = l.resolve() }
 
 // Open opens the database at path, creating it if need be, and migrates it forward.
 func Open(path string) (*Store, error) {
@@ -45,7 +79,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, limits: defaultLimits}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -105,7 +139,8 @@ func refuse(code wire.ErrorCode, format string, args ...any) *wire.Error {
 	return &wire.Error{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-func now() int64 { return time.Now().UnixNano() }
+// now is a variable so tests can move the clock past a rate window.
+var now = func() int64 { return time.Now().UnixNano() }
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 
@@ -296,6 +331,9 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 
 	// Counted in the insert's transaction, which holds the write lock, so concurrent sends can't
 	// both see room for one.
+	if err := s.checkLimits(ctx, tx, sender, recipient, thread, req.Thread != "", t); err != nil {
+		return wire.Message{}, err
+	}
 	var queued int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE to_id = ? AND state = ?`,
 		recipient.ID, string(wire.StateQueued)).Scan(&queued); err != nil {
@@ -320,6 +358,47 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		return wire.Message{}, err
 	}
 	return m, tx.Commit()
+}
+
+// checkLimits refuses a send that would take sender past its rate, the pair past theirs, or a reply
+// past its thread's turn cap.
+func (s *Store) checkLimits(ctx context.Context, tx *sql.Tx, sender, recipient wire.Session, thread string, reply bool, t int64) error {
+	l := s.limits
+	if reply {
+		var turns int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE thread = ?`, thread).Scan(&turns); err != nil {
+			return err
+		}
+		if turns >= l.ThreadTurns {
+			return refuse(wire.ErrThreadTurns, "thread %s has reached its limit of %d messages; stop here, or start a new "+
+				"thread with send only if the work needs more", thread, l.ThreadTurns)
+		}
+	}
+	since := t - int64(rateWindow)
+	// retry is how long until the oldest message in the window leaves it.
+	retry := func(oldest int64) string {
+		return fmt.Sprintf("%ds", int64(math.Ceil(float64(oldest+int64(rateWindow)-t)/float64(time.Second))))
+	}
+	var n int
+	var oldest int64
+	if err := tx.QueryRowContext(ctx, `SELECT count(*), coalesce(min(sent), 0) FROM messages WHERE from_id = ? AND sent > ?`,
+		sender.ID, since).Scan(&n, &oldest); err != nil {
+		return err
+	}
+	if n >= l.SenderPerMinute {
+		return refuse(wire.ErrSenderRate, "you've sent %d messages in the last minute, the most allowed; try again in %s",
+			n, retry(oldest))
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT count(*), coalesce(min(sent), 0) FROM messages
+		WHERE ((from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)) AND sent > ?`,
+		sender.ID, recipient.ID, recipient.ID, sender.ID, since).Scan(&n, &oldest); err != nil {
+		return err
+	}
+	if n >= l.PairPerMinute {
+		return refuse(wire.ErrPairRate, "you and %s have exchanged %d messages in the last minute, the most allowed; "+
+			"try again in %s", recipient.Title, n, retry(oldest))
+	}
+	return nil
 }
 
 func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, error) {
