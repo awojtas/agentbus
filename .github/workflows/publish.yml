@@ -2,7 +2,8 @@ name: Publish
 
 # Tests every pull request and push on Linux and Windows. Each push to main is the next release,
 # a major when it is breaking: it is tagged, and its npm package, which carries the binaries for
-# every platform, is published. Pull requests build the package but publish nothing. Releasing: docs/releasing.md.
+# every platform, is published. Pull requests build the package but publish nothing. Releasing:
+# docs/releasing.md.
 on:
   push:
     branches: [main]
