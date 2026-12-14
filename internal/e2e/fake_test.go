@@ -137,6 +137,16 @@ func (f *fakeClaude) next(t *testing.T) prompt {
 // none checks the session is handed nothing for d, or has nothing waiting when d is 0.
 func (f *fakeClaude) none(t *testing.T, d time.Duration) {
 	t.Helper()
+	// Checked first without waiting: select picks at random between a prompt already waiting and a
+	// timer that has fired.
+	select {
+	case p := <-f.got:
+		t.Fatalf("the session was handed %s:\n%s", p.id, p.content)
+	default:
+	}
+	if d == 0 {
+		return
+	}
 	select {
 	case p := <-f.got:
 		t.Fatalf("the session was handed %s:\n%s", p.id, p.content)
