@@ -129,6 +129,15 @@ tests until `ProtocolVersion` is bumped, and every sample of the current major m
 After a bump, `go test ./wire -update` records the new version's samples; it never rewrites an
 existing version's.
 
+#### Protocol history
+
+- **2.0**: sessions are peers. Removed the `POST /v1/children` route from the daemon and the
+  broker, `parentId` from a registration and a session, `urgent` from a send and a message, and
+  the `completion` and `progress` values of `kind` (now only `message`; any other is 400
+  `bad_request`). A 1.x peer is refused with 400 `protocol`, so deploy the broker and every daemon
+  and CLI together.
+- **1.0**: the first protocol.
+
 ### Versions running together
 
 The broker, each host's daemon, and each host's CLI update at different times. With the rule above:

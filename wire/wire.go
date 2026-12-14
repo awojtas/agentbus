@@ -10,7 +10,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "1.0"
+const ProtocolVersion = "2.0"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"

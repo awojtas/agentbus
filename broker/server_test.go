@@ -134,7 +134,7 @@ func TestRefusesAnotherProtocolVersion(t *testing.T) {
 	s, _ := newServer(t)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("GET", "/v1/sessions", nil)
-	req.Header.Set(wire.ProtocolHeader, "2.0")
+	req.Header.Set(wire.ProtocolHeader, "1.0")
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400", rec.Code)
