@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,15 +16,15 @@ import (
 	"github.com/awojtas/agentbus/v2/wire"
 )
 
-// startMCP is start's fake daemon, but naming CODEX_THREAD_ID among its identity variables, as a
-// host with Codex sessions does.
+// startMCP is start's fake daemon, but naming CODEX_THREAD_ID and CLAUDE_CODE_SESSION_ID among its
+// identity variables, as a host with Codex sessions, or without Spammy, does.
 func startMCP(t *testing.T) *fakeDaemon {
 	t.Helper()
 	d := &fakeDaemon{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/config" {
 			_ = json.NewEncoder(w).Encode(wire.Config{Protocol: wire.ProtocolVersion, Host: "host1",
-				IdentityVars: []string{"CODEX_THREAD_ID", "SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
+				IdentityVars: []string{"CODEX_THREAD_ID", "SPAMMY_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
 			return
 		}
 		d.ServeHTTP(w, r)
@@ -196,6 +198,47 @@ func TestMCPCodexThread(t *testing.T) {
 		t.Errorf("send's identity = %+v", d.sends)
 	}
 	if len(d.inboxes) != 1 || d.inboxes[0].From["CODEX_THREAD_ID"] != "th-2" {
+		t.Errorf("inbox's identity = %+v", d.inboxes)
+	}
+}
+
+// Claude Code keeps one MCP server across /clear and /resume, with the environment of the session it
+// started in, while sessions/<pid>.json follows the session the process now holds.
+func TestMCPClaudeSessionFollowsClear(t *testing.T) {
+	d := startMCP(t)
+	dir := t.TempDir()
+	record := func(id, socket string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data := fmt.Sprintf(`{"pid":4242,"sessionId":%q,"messagingSocketPath":%q,"status":"idle"}`, id, socket)
+		if err := os.WriteFile(filepath.Join(dir, "sessions", "4242.json"), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const sock = "/tmp/cc-socks/4242.sock"
+	claudeEnv := []string{"CLAUDE_CONFIG_DIR=" + dir, "CLAUDE_CODE_SESSION_ID=before-clear",
+		"CLAUDE_CODE_MESSAGING_SOCKET=" + sock, "CLAUDE_CODE_MESSAGING_TOKEN=tok"}
+	send := `{"name":"send","arguments":{"to":"host2/bob","text":"hi"}}`
+	inbox := `{"name":"inbox","arguments":{}}`
+
+	record("after-clear", sock)
+	mcpCalls(t, claudeEnv, send, inbox)
+	// A record for another socket is another Claude Code process that reused the PID.
+	record("someone-else", "/tmp/cc-socks/other.sock")
+	mcpCalls(t, claudeEnv, send)
+	os.Remove(filepath.Join(dir, "sessions", "4242.json"))
+	mcpCalls(t, claudeEnv, send)
+
+	var got []string
+	for _, s := range d.sends {
+		got = append(got, s.From["CLAUDE_CODE_SESSION_ID"])
+	}
+	if want := []string{"after-clear", "before-clear", "before-clear"}; !slices.Equal(got, want) {
+		t.Errorf("sends' identities = %q, want %q", got, want)
+	}
+	if len(d.inboxes) != 1 || d.inboxes[0].From["CLAUDE_CODE_SESSION_ID"] != "after-clear" {
 		t.Errorf("inbox's identity = %+v", d.inboxes)
 	}
 }
