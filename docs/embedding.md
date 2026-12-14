@@ -79,7 +79,8 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 - Register a session as it starts, through `local.Dir` and `local.Client`, then `client.Register`.
   Bound the call (Spammy: 2 seconds), since the session's start waits for it.
-- `client.ErrNotRunning` means the host's daemon isn't up: carry on without registering.
+- `client.ErrNotRunning`, which is the same value as `local.ErrNotRunning`, means the host's daemon
+  isn't up, whether `local.Client` or the call reported it: carry on without registering.
 - Registering again, as a resumed or compacted session does, is safe. The answer's `title` is the
   one the session got, which may carry a `-2`, `-3`… suffix.
 

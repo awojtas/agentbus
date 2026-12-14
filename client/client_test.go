@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/awojtas/agentbus/local"
 	"github.com/awojtas/agentbus/wire"
 )
 
@@ -98,5 +99,17 @@ func TestIdentity(t *testing.T) {
 	want := wire.Identity{"A": "2", "C": "x=y"}
 	if len(got) != len(want) || got["A"] != "2" || got["C"] != "x=y" {
 		t.Fatalf("Identity = %v, want %v", got, want)
+	}
+}
+
+// A host registers through local.Client and checks client.ErrNotRunning (docs/embedding.md), so a
+// daemon that isn't there must match that one sentinel whichever package reported it.
+func TestNotRunningFromLocal(t *testing.T) {
+	_, _, err := local.Client(filepath.Join(t.TempDir(), "absent"))
+	if !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("local.Client: err = %v, want client.ErrNotRunning", err)
+	}
+	if ErrNotRunning != local.ErrNotRunning {
+		t.Fatal("client.ErrNotRunning and local.ErrNotRunning are different values")
 	}
 }

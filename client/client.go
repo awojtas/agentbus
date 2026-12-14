@@ -14,11 +14,13 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/awojtas/agentbus/internal/endpoint"
 	"github.com/awojtas/agentbus/wire"
 )
 
-// ErrNotRunning wraps a request that found no daemon listening.
-var ErrNotRunning = errors.New("agentbus daemon isn't running on this host")
+// ErrNotRunning wraps a request that found no daemon listening. It is local.ErrNotRunning, so it
+// also matches local.Client finding no daemon.
+var ErrNotRunning = endpoint.ErrNotRunning
 
 // maxResponse bounds a response body; an inbox or session list is far smaller.
 const maxResponse = 16 << 20
