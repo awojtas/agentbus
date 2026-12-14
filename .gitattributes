@@ -1,0 +1,3 @@
+# Embedded files (the OpenCode plugin, the SQL migrations) must be byte-identical on every OS, so
+# a Windows checkout keeps LF rather than converting to CRLF.
+* text=auto eol=lf
