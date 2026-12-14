@@ -1,6 +1,19 @@
 # Releasing
 
-Each push to `main` that changes more than docs is the next minor release: the `Publish` workflow tags it (`v0.1.0` first, then `v0.2.0` and on) and builds `@grainboxlimited/agentbus`, one npm package carrying `agentbus` for linux-x64, linux-arm64, win32-x64 and win32-arm64. Pull requests build the package but don't tag or publish it.
+Each push to `main` that changes more than docs is the next release: the `Publish` workflow tags it (see [Version numbers](#version-numbers)) and builds `@grainboxlimited/agentbus`, one npm package carrying `agentbus` for linux-x64, linux-arm64, win32-x64 and win32-arm64. Pull requests build the package but don't tag or publish it.
+
+## Version numbers
+
+`scripts/nextversion` picks the tag. A push is the next **major** (`v1.0.0`, then `v2.0.0`) when either:
+
+- its pull request is marked breaking, with a `!` in its conventional title (`feat(wire)!: ...`), which a squash merge makes the commit's subject; or
+- the wire protocol's major (`wire.ProtocolVersion`) moved since the last tag.
+
+Anything else is the next minor. Mark a pull request breaking when a host or a running workstation can't take it without changing too: a promised Go export changed (`scripts/apicheck` holds pull requests to this), a protocol major, or a change to what a release promises.
+
+### From v2: the module path
+
+Go requires a module tagged `v2.0.0` or later to end its path in `/vN`. The breaking pull request that makes the next major `vN.0.0` (N of 2 or more) also moves `go.mod`'s `module` line to `github.com/awojtas/agentbus/vN` and every import with it, and Spammy's pin bump changes its imports to match. `scripts/nextversion` refuses to tag a major whose path doesn't match, so the release fails rather than publishing a tag `go get` can't use.
 
 `scripts/build-release.sh vX.Y.Z` builds the same package locally, into `npm-dist/`.
 
