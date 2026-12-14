@@ -10,6 +10,8 @@ Workstations are Ubuntu (directly or under WSL) and native Windows. Every piece 
 
 **Repo posture:** Young — agent-written, no settled house standards; existing patterns aren't authoritative, so fix them up to standard. Not yet deployed. Once Spammy ships it, workstations and the relay update at different times, so the wire contract stays compatible across one minor protocol version. The Go packages are imported by Spammy, so an exported API change lands with the Spammy change that follows it.
 
+**Breaking changes are the implementer's call, not the owner's.** When the right change breaks the wire protocol or a promised Go export, make it without asking: bump `wire.ProtocolVersion`'s major or mark the pull request's title breaking (`feat(wire)!: ...`), and the release is the next major ([`docs/releasing.md`](docs/releasing.md)).
+
 ## Documentation Guidelines
 
 Keep documentation concise and focused.
