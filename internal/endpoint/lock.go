@@ -15,7 +15,7 @@ var ErrLocked = errors.New("another agentbus daemon holds the lock")
 // process dies. Listen alone can't stop two daemons that start together from both removing and
 // recreating the socket, so a daemon takes this first.
 func Lock(dir string) (io.Closer, error) {
-	if err := userOnlyDir(dir); err != nil {
+	if err := UserOnlyDir(dir); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(filepath.Join(dir, "daemon.lock"), os.O_RDWR|os.O_CREATE, 0o600)

@@ -21,10 +21,10 @@ func Dir() (string, error) {
 	return filepath.Join(os.TempDir(), "agentbus-"+strconv.Itoa(os.Getuid())), nil
 }
 
-// userOnlyDir creates dir with mode 0700, or brings an existing one to 0700. In a shared temp
+// UserOnlyDir creates dir with mode 0700, or brings an existing one to 0700. In a shared temp
 // directory another user could have made dir first, so it refuses a symlink or a directory owned
 // by another uid; the checks and the chmod go through one descriptor opened without following links.
-func userOnlyDir(dir string) error {
+func UserOnlyDir(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}

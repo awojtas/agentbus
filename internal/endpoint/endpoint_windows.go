@@ -17,9 +17,9 @@ func Dir() (string, error) {
 	return filepath.Join(base, "agentbus"), nil
 }
 
-// userOnlyDir creates dir and replaces its DACL with a protected one granting only the current
+// UserOnlyDir creates dir and replaces its DACL with a protected one granting only the current
 // user, inherited by everything in it. Applying it every time also repairs an existing directory.
-func userOnlyDir(dir string) error {
+func UserOnlyDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func userOnlyDir(dir string) error {
 //
 // Unlike Unix it doesn't check the owner. The Unix check exists because Dir can fall back to the
 // shared temp directory, where another user could make the directory first; Dir here is always in
-// the user's own profile, which no other non-admin user can write to, and userOnlyDir's protected
+// the user's own profile, which no other non-admin user can write to, and UserOnlyDir's protected
 // DACL keeps them out of it. An owner check would also refuse a directory a process running as
 // administrator made, which Windows gives to the Administrators group rather than the user.
 func checkDir(dir string) error {

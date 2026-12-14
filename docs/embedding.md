@@ -1,7 +1,8 @@
 # Embedding agentbus
 
 What a host owes agentbus, and what agentbus promises a host, when it runs agentbus inside its own
-programs instead of as the standalone broker and daemon. Spammy is such a host. The routes and
+programs instead of as the standalone broker and daemon (`agentbus broker` and `agentbus daemon`,
+[`api.md`](api.md#standalone-broker)). Spammy is such a host. The routes and
 types are in [`api.md`](api.md); this page says who runs what, through which calls, and how the two
 sides change without breaking each other.
 

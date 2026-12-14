@@ -96,7 +96,8 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
 ## Broker API (daemon to broker)
 
 The broker's `Server.Handler` serves these routes from `/v1/`; the host mounts it under a prefix
-(Spammy's relay: `/bus/`) behind its own authentication, since the broker does none. Requests carry
+(Spammy's relay: `/bus/`) behind its own authentication, since `Server.Handler` does none; `agentbus broker`
+serves it with its own ([Standalone broker](#standalone-broker)). Requests carry
 `Agentbus-Protocol` as above. A daemon reports its host's name in the path, as Spammy's listener
 does on `/deliveries`, and the broker takes it as given.
 
@@ -113,6 +114,23 @@ does on `/deliveries`, and the broker takes it as given.
 waits up to `wire.PollWait` for a send or state change, then answers. The version is an in-memory
 counter, so after a broker restart a daemon's `since` doesn't match and the next poll answers at
 once.
+
+### Standalone broker
+
+`agentbus broker` is the broker without a host. It keeps `broker.db` and `keys.pem` in the `broker`
+folder of agentbus's configuration folder (`os.UserConfigDir()/agentbus`: `~/.config/agentbus`, or
+`%APPDATA%\agentbus` on Windows), which is user-only as the local endpoint's directory is.
+`keys.pem` holds a 32-byte secret, a self-signed ECDSA P-256 certificate and its key, made on first
+use. It serves the routes above at `/v1/` over TLS 1.3, and refuses a request without
+`Authorization: Bearer <secret>` with 401 `unauthorized`.
+
+A daemon joins it with a join token: `agentbus1.` and the unpadded base64url of
+`{"url", "token", "cert"}`, the broker's `https` URL, the secret in hex, and the SHA-256 of the
+certificate's DER in hex. The daemon pins that certificate instead of checking it against a CA, so
+its name and expiry don't matter. `agentbus daemon join` saves the token with the host name in
+`daemon.json` in the configuration folder; `agentbus daemon` reads it and runs `daemon.Run` with
+`CODEX_THREAD_ID`, `OPENCODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` as its identity
+variables. No other command reads the token.
 
 ## Daemon
 
@@ -185,6 +203,12 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
 | `mcp` | Serves `list`, `send`, `reply` and `inbox` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host and protocol next to the CLI's, the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. `--json` prints one object, `{ok, host, daemonProtocol, cliProtocol, broker, session, problem}`, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
+| `broker [--listen ADDR] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
+| `broker token [--url URL]` | Prints the join token for this user's broker, making its keys if they don't exist yet. The URL defaults to `https://<this machine's name>:7300` |
+| `broker install [--listen ADDR]`, `broker uninstall` | Installs and starts, or stops and removes, a service running `agentbus broker` for this user: a systemd user unit (`agentbus-broker.service`), or on Windows a task at logon (`agentbus-broker`) logging to `agentbus-broker.log` in the configuration folder. Installing again replaces and restarts it |
+| `daemon join [--host NAME] <token>` | Checks the broker in the token takes it, then saves it with this workstation's host name (default: the machine's name) for `agentbus daemon` |
+| `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted |
+| `daemon install`, `daemon uninstall` | As `broker install`, for `agentbus daemon` (`agentbus-daemon`). Refused before `daemon join` |
 | `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on

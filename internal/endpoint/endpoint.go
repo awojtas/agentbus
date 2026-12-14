@@ -45,7 +45,7 @@ var ErrBlocked = errors.New("this process may not connect to the agentbus daemon
 // Listen makes dir user-only and listens on its socket. It refuses with an error if a daemon
 // already answers there, and removes a socket nothing answers on.
 func Listen(dir string) (net.Listener, error) {
-	if err := userOnlyDir(dir); err != nil {
+	if err := UserOnlyDir(dir); err != nil {
 		return nil, err
 	}
 	sock := filepath.Join(dir, socketName)
@@ -71,7 +71,7 @@ type endpoint struct {
 // The daemon serves it on Windows, for the OpenCode plugin, which runs in Bun and can't count on
 // AF_UNIX there.
 func ListenLoopback(dir string) (net.Listener, string, error) {
-	if err := userOnlyDir(dir); err != nil {
+	if err := UserOnlyDir(dir); err != nil {
 		return nil, "", err
 	}
 	b := make([]byte, 32)
