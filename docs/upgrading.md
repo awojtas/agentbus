@@ -1,0 +1,96 @@
+# Upgrading agentbus
+
+How to move a workstation, or a host that embeds agentbus, to a newer release without breaking
+sends. The rules behind it are in [`embedding.md`](embedding.md#versions); this page is the
+procedure.
+
+## Where each piece comes from
+
+| Piece | Inside a host (Spammy) | On its own |
+|---|---|---|
+| Broker | The host's server, built from the agentbus release in the host's `go.mod` (Spammy: the relay) | Not yet: only a host runs it |
+| Daemon | The host's per-workstation process, built from the same pin (Spammy: the listener) | Not yet: only a host runs it |
+| CLI | The host's release, built from the same pin (Spammy: `~/.local/bin/agentbus`, installed and updated by `spammy-update`) | npm: `npm i -g @grainboxlimited/agentbus` |
+| OpenCode plugin | Written by `agentbus opencode install`, from whichever CLI runs it | Same |
+
+So the version a host runs is its pin, and moving to a new release is a pin bump and a deploy, not
+an `npm` update. A CLI from npm on a host's workstation is a second copy: whichever is first on
+`PATH` is the one agents run (`which -a agentbus`; on Windows `where.exe agentbus`).
+
+## What talks to what
+
+Each side speaks a wire protocol, `major.minor`, and every request carries it. A server accepts a
+caller on its own major at its own minor or the one before (`wire.Compatible`), and refuses anything
+else with a `protocol` error. The CLI calls its workstation's daemon, and the daemon calls the
+broker, so:
+
+- the daemon may be one minor behind the broker, never ahead of it, and never on another major;
+- the CLI, and the OpenCode plugin it installed, may be one minor behind the daemon, never ahead of
+  it, and never on another major.
+
+A release's protocol is the `ProtocolVersion` constant in its `wire/wire.go`:
+`git show vX.Y.Z:wire/wire.go | grep 'const ProtocolVersion'` in a checkout of this repo. The
+release's version number doesn't say it: a release major can leave the protocol alone, and a
+protocol minor can come in any release.
+
+## Checking what each piece speaks
+
+- **CLI:** `agentbus version` reports the release the CLI on `PATH` was built from.
+- **Daemon:** `agentbus status`, from inside an agent session, reports the daemon's host and
+  protocol beside the CLI's. If the daemon refuses the CLI, status stops at the daemon and says so.
+- **Broker:** it has no version route. Its release is the one the host's server was built from
+  (Spammy: the relay's deployed `go.mod`). When it refuses a daemon, `agentbus status` stops at the
+  broker, and the error it quotes names both the protocol the daemon sent and the one the broker
+  speaks.
+
+`agentbus status --json` reports the same, for a script.
+
+## Upgrading, in order
+
+Deploy each step everywhere before starting the next. The callers stay at most one minor behind,
+which every server accepts.
+
+1. **The broker.** Bump the host's pin and deploy its server. Daemons still on its old release are
+   now at most one minor behind it, which it accepts.
+2. **The daemons.** Deploy the host's per-workstation process on each workstation.
+3. **The CLIs.** Install the CLI built from the same release as the workstation's daemon, then run
+   `agentbus opencode install` again where OpenCode runs; a running OpenCode loads the new plugin at
+   its next start. Spammy's `spammy-update` installs the listener and CLI together, and holds a
+   release whose protocol the relay doesn't speak yet; the OpenCode plugin is still yours to
+   reinstall.
+4. **Check.** Run `agentbus status` in a session on each workstation; it ends on the session's name
+   when it can send and receive.
+
+If the new release is more than one protocol minor past the one deployed, the window breaks: callers
+two minors behind are refused. Step through the minors one release at a time, or deploy the broker,
+then every daemon and CLI, close together.
+
+## A new major
+
+A protocol major has no window: a broker on the new major refuses every daemon on the old one, and
+a daemon on the new major refuses every CLI on the old one. Follow the same order, but plan for sends
+to fail on each workstation from the broker's deploy until its daemon and CLI catch up, so deploy
+them together.
+
+A release major, whether or not the protocol's major moved, also changes the Go module path and may
+change the promised Go API. A host that embeds agentbus:
+
+1. Moves its `go.mod` requirement to the new path, `github.com/awojtas/agentbus/vN`, and every import
+   with it ([`releasing.md`](releasing.md#from-v2-the-module-path)).
+2. Makes the changes the release's breaking pull requests name, against the promised API in
+   [`embedding.md`](embedding.md#go-api).
+3. Deploys the broker's server first (Spammy: the relay), then the daemons and CLIs as above.
+
+## When they don't match
+
+Sends fail with a `protocol` error, or `agentbus status` stops early. Bring the side that is behind up to
+the other where you can. Where you can't yet, as when the host's pin hasn't moved, bring the CLI to
+the daemon's release instead. Never roll the broker back: its store migrates forward only.
+
+| `agentbus status` stops at | Meaning | Do |
+|---|---|---|
+| The daemon, saying it doesn't speak the CLI's protocol | The CLI is ahead of the daemon, more than one minor behind it, or on another major | Install the CLI from the release the daemon runs (inside a host: its pin). If the host hasn't moved to a newer release yet, keep that CLI, and any newer copy off `PATH`, until it does |
+| The broker, quoting a `protocol` error | The daemon is ahead of the broker, more than one minor behind it, or on another major | Bring the behind side up: deploy the broker at the daemon's release (step 1), or this workstation's daemon at the broker's (step 2) |
+
+Installing a particular CLI release from npm: `npm i -g @grainboxlimited/agentbus@<version>`, with
+the daemon's release as the version.
