@@ -21,16 +21,31 @@ func open(t *testing.T) *Store {
 	return s
 }
 
-func register(t *testing.T, s *Store, host, id, title string) wire.Session {
+// register adds an idle session to host by syncing it alongside the host's live sessions.
+func register(t *testing.T, s *Store, host, id, title string) {
 	t.Helper()
-	sess, err := s.upsertSession(context.Background(), host, wire.Registration{
-		ID: id, Title: title, Harness: wire.HarnessClaude,
-		Handle: wire.Handle{ClaudeToken: "secret"},
-	})
+	reports := []wire.Report{{ID: id, Title: title, Harness: wire.HarnessClaude, Status: wire.StatusIdle}}
+	for _, sess := range listed(t, s) {
+		if sess.Host == host && sess.ID != id && sess.Status != wire.StatusGone {
+			reports = append(reports, wire.Report{ID: sess.ID, Title: sess.Title, Group: sess.Group, Harness: sess.Harness, Status: sess.Status})
+		}
+	}
+	if err := s.syncHost(context.Background(), host, reports); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func listed(t *testing.T, s *Store) map[string]wire.Session {
+	t.Helper()
+	all, err := s.Sessions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sess
+	out := map[string]wire.Session{}
+	for _, sess := range all {
+		out[sess.ID] = sess
+	}
+	return out
 }
 
 func code(t *testing.T, err error) wire.ErrorCode {
@@ -85,30 +100,58 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 	}
 }
 
-func TestUpsertReplaces(t *testing.T) {
+func TestSyncHost(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
-	register(t, s, "host1", "a", "alpha")
-	if err := s.setStatus(ctx, "a", wire.StatusBusy); err != nil {
+	report := func(id, title string, st wire.SessionStatus) wire.Report {
+		return wire.Report{ID: id, Title: title, Harness: wire.HarnessClaude, Status: st}
+	}
+	if err := s.syncHost(ctx, "host1", []wire.Report{report("a", "alpha", wire.StatusBusy), report("b", "beta", wire.StatusIdle)}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.upsertSession(ctx, "host1", wire.Registration{ID: "a", Title: "beta", Group: "g", Harness: wire.HarnessCodex})
-	if err != nil {
+	if got := listed(t, s); len(got) != 2 || got["a"].Status != wire.StatusBusy || got["b"].Status != wire.StatusIdle {
+		t.Fatalf("registered: %v", got)
+	}
+
+	// A later sync replaces a session's details, and a session it leaves out has ended.
+	if err := s.syncHost(ctx, "host1", []wire.Report{{ID: "a", Title: "gamma", Group: "g", Harness: wire.HarnessCodex, Status: wire.StatusIdle}}); err != nil {
 		t.Fatal(err)
 	}
-	got, _ := s.Sessions(ctx)
-	if len(got) != 1 {
-		t.Fatalf("sessions = %v", got)
+	got := listed(t, s)
+	if a := got["a"]; a.Title != "gamma" || a.Group != "g" || a.Harness != wire.HarnessCodex || a.Status != wire.StatusIdle {
+		t.Fatalf("not replaced: %+v", a)
 	}
-	g := got[0]
-	if g.Title != "beta" || g.Group != "g" || g.Harness != wire.HarnessCodex || g.Status != wire.StatusIdle {
-		t.Fatalf("not replaced: %+v", g)
+	if got["b"].Status != wire.StatusGone {
+		t.Fatalf("left out but not gone: %+v", got["b"])
 	}
-	if _, err := s.upsertSession(ctx, "host1", wire.Registration{ID: "b", Title: "x", Harness: "vim"}); code(t, err) != wire.ErrBadRequest {
-		t.Fatal("unknown harness accepted")
+
+	// A session reported by another host moves there, and the first host's sync no longer ends it.
+	if err := s.syncHost(ctx, "host2", []wire.Report{report("a", "gamma", wire.StatusBusy)}); err != nil {
+		t.Fatal(err)
 	}
-	if code(t, s.setStatus(ctx, "nope", wire.StatusIdle)) != wire.ErrNotFound {
-		t.Fatal("unknown session accepted")
+	if err := s.syncHost(ctx, "host1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if a := listed(t, s)["a"]; a.Host != "host2" || a.Status != wire.StatusBusy {
+		t.Fatalf("not moved: %+v", a)
+	}
+
+	for name, c := range map[string]struct {
+		host    string
+		reports []wire.Report
+	}{
+		"no host":         {"", nil},
+		"no id":           {"host1", []wire.Report{report("", "x", wire.StatusIdle)}},
+		"no title":        {"host1", []wire.Report{report("c", "", wire.StatusIdle)}},
+		"unknown harness": {"host1", []wire.Report{{ID: "c", Title: "x", Harness: "vim", Status: wire.StatusIdle}}},
+		"reported gone":   {"host1", []wire.Report{report("c", "x", wire.StatusGone)}},
+	} {
+		if code(t, s.syncHost(ctx, c.host, c.reports)) != wire.ErrBadRequest {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, ok := listed(t, s)["c"]; ok {
+		t.Fatal("a refused sync stored a session")
 	}
 }
 
@@ -119,7 +162,7 @@ func TestResolve(t *testing.T) {
 	register(t, s, "host1", "b1", "beta")
 	register(t, s, "host2", "b4", "beta")
 	register(t, s, "host2", "g4", "gamma")
-	if err := s.endSession(ctx, "g4"); err != nil {
+	if err := s.syncHost(ctx, "host2", []wire.Report{{ID: "b4", Title: "beta", Harness: wire.HarnessClaude, Status: wire.StatusIdle}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,8 +214,8 @@ func TestSendAndReply(t *testing.T) {
 		t.Fatal("unknown thread accepted")
 	}
 
-	got, err := s.thread(ctx, m.Thread)
-	if err != nil || len(got) != 2 || got[0].ID != "m1" || got[1].ID != "m2" {
+	got, err := s.inbox(ctx, "a", 0)
+	if err != nil || len(got) != 2 || got[0].ID != "m2" || got[1].ID != "m1" || got[0].Thread != m.Thread || got[1].Thread != m.Thread {
 		t.Fatalf("thread: %v, %v", got, err)
 	}
 }

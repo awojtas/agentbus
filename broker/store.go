@@ -146,56 +146,6 @@ func validHarness(h wire.Harness) bool {
 	return false
 }
 
-// upsertSession registers the session r on host, replacing any earlier registration with its ID and
-// marking it idle. r.Handle is never stored.
-func (s *Store) upsertSession(ctx context.Context, host string, r wire.Registration) (wire.Session, error) {
-	if r.ID == "" || r.Title == "" || host == "" {
-		return wire.Session{}, refuse(wire.ErrBadRequest, "a session needs an id, a title and a host")
-	}
-	if !validHarness(r.Harness) {
-		return wire.Session{}, refuse(wire.ErrBadRequest, "unknown harness %q", r.Harness)
-	}
-	t := now()
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO sessions (id, host, title, grp, harness, status, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
-			harness = excluded.harness, status = excluded.status,
-			last_seen = excluded.last_seen`,
-		r.ID, host, r.Title, r.Group, string(r.Harness), string(wire.StatusIdle), t)
-	if err != nil {
-		return wire.Session{}, err
-	}
-	return wire.Session{
-		ID: r.ID, Host: host, Title: r.Title, Group: r.Group, Harness: r.Harness,
-		Status: wire.StatusIdle, LastSeen: fromNanos(t),
-	}, nil
-}
-
-// setStatus records a session's status and that it was seen now.
-func (s *Store) setStatus(ctx context.Context, id string, st wire.SessionStatus) error {
-	switch st {
-	case wire.StatusIdle, wire.StatusBusy, wire.StatusGone:
-	default:
-		return refuse(wire.ErrBadRequest, "unknown session status %q", st)
-	}
-	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET status = ?, last_seen = ? WHERE id = ?`, string(st), now(), id)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return refuse(wire.ErrNotFound, "no session %q", id)
-	}
-	return nil
-}
-
-// endSession marks a session gone. It stays listed so its threads still resolve.
-func (s *Store) endSession(ctx context.Context, id string) error {
-	return s.setStatus(ctx, id, wire.StatusGone)
-}
-
 // Sessions lists every session on every host, gone ones included.
 func (s *Store) Sessions(ctx context.Context) ([]wire.Session, error) {
 	return s.querySessions(ctx, `ORDER BY host, title, id`)
@@ -419,18 +369,6 @@ func (s *Store) inbox(ctx context.Context, sessionID string, limit int) ([]wire.
 	}
 	limit = min(limit, maxInboxLimit)
 	return s.queryMessages(ctx, `WHERE from_id = ? OR to_id = ? ORDER BY seq DESC LIMIT ?`, sessionID, sessionID, limit)
-}
-
-// thread lists a thread's messages, oldest first.
-func (s *Store) thread(ctx context.Context, id string) ([]wire.Message, error) {
-	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id = ?`, id).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, refuse(wire.ErrUnknownThread, "no thread %q", id)
-	} else if err != nil {
-		return nil, err
-	}
-	return s.queryMessages(ctx, `WHERE thread = ? ORDER BY seq`, id)
 }
 
 // syncHost records reports as the whole of host's sessions: each is registered or updated, and any
