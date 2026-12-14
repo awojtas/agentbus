@@ -63,7 +63,8 @@ func isPromised(pkg, name string) bool {
 	return false
 }
 
-// breakingTitle is a conventional-commit title marked breaking: "type!:" or "type(scope)!:".
+// breakingTitle is a conventional-commit title marked breaking: "type!:" or "type(scope)!:". The
+// same rule as scripts/nextversion, which makes such a pull request's release the next major.
 var breakingTitle = regexp.MustCompile(`^[a-z]+(\([^)]*\))?!:`)
 
 func saysBreaking(title string) bool { return breakingTitle.MatchString(title) }
