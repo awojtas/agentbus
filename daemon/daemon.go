@@ -31,8 +31,8 @@ const (
 	// before the result reached the broker doesn't deliver it twice. One still being delivered is
 	// remembered however long its recipient stays busy.
 	seenFor = time.Hour
-	// maxTitle bounds a registered title.
-	maxTitle = 200
+	// maxName bounds a registration's ID, title and group.
+	maxName = 200
 	// discoverWait bounds one call to Config.Discover.
 	discoverWait = 20 * time.Second
 )
