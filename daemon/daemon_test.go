@@ -7,6 +7,7 @@ import (
 	"errors"
 	"github.com/awojtas/agentbus/broker"
 	"github.com/awojtas/agentbus/client"
+	"github.com/awojtas/agentbus/internal/endpoint"
 	"github.com/awojtas/agentbus/local"
 	"github.com/awojtas/agentbus/wire"
 	"io"
@@ -126,7 +127,11 @@ func (f *fakeClaude) serve(conn net.Conn) {
 }
 
 type harness struct {
-	cl     *client.Client
+	cl *client.Client
+	// hc and base reach the daemon's local API directly, for routes the client package doesn't call.
+	hc     *http.Client
+	base   string
+	dir    string
 	claude *fakeClaude
 	store  *broker.Store
 	bus    *client.Broker
@@ -141,7 +146,15 @@ func start(t *testing.T) *harness {
 func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration, error)) *harness {
 	t.Helper()
 	claudeReceiptWait = 300 * time.Millisecond
-	t.Setenv("XDG_RUNTIME_DIR", shortDir(t))
+	// The daemon's directory is where endpoint.Dir finds it, so a client that finds it the same way,
+	// as the OpenCode plugin does, reaches it.
+	rt := shortDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	t.Setenv("LOCALAPPDATA", rt)
+	dir, err := endpoint.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
 	store, err := broker.Open(filepath.Join(t.TempDir(), "bus.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +165,7 @@ func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration
 
 	bus := client.NewBroker(bs.Client(), bs.URL, "")
 
-	dir, claudeDir := filepath.Join(shortDir(t), "d"), t.TempDir()
+	claudeDir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -176,7 +189,7 @@ func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	h := &harness{cl: client.New(hc, base), claude: newFakeClaude(t, claudeDir), store: store, bus: bus}
+	h := &harness{cl: client.New(hc, base), hc: hc, base: base, dir: dir, claude: newFakeClaude(t, claudeDir), store: store, bus: bus}
 	h.register(t, wire.Registration{ID: "s1", Title: "sender", Harness: wire.HarnessOther})
 	h.register(t, wire.Registration{ID: "r1", Title: "recv", Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})

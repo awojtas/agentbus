@@ -24,21 +24,24 @@ var update = flag.Bool("update", false, "write the samples in testdata")
 
 // Every type a request body is decoded into, by the broker's or the daemon's API.
 var requests = map[string]any{
-	"Registration": wire.Registration{},
-	"SendRequest":  wire.SendRequest{},
-	"InboxRequest": wire.InboxRequest{},
-	"Report":       wire.Report{},
-	"Post":         wire.Post{},
-	"Lookup":       wire.Lookup{},
-	"StateUpdate":  wire.StateUpdate{},
+	"Registration":   wire.Registration{},
+	"SendRequest":    wire.SendRequest{},
+	"InboxRequest":   wire.InboxRequest{},
+	"Report":         wire.Report{},
+	"Post":           wire.Post{},
+	"Lookup":         wire.Lookup{},
+	"StateUpdate":    wire.StateUpdate{},
+	"DeliveryPoll":   wire.DeliveryPoll{},
+	"DeliveryResult": wire.DeliveryResult{},
 }
 
 // Every type an answer is encoded from.
 var answers = map[string]any{
-	"Config":  wire.Config{},
-	"Session": wire.Session{},
-	"Message": wire.Message{},
-	"Error":   wire.Error{},
+	"Config":   wire.Config{},
+	"Session":  wire.Session{},
+	"Message":  wire.Message{},
+	"Error":    wire.Error{},
+	"Delivery": wire.Delivery{},
 }
 
 // The rules in docs/embedding.md, under Wire protocol.

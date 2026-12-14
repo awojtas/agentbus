@@ -10,7 +10,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.2"
+const ProtocolVersion = "2.3"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -82,10 +82,10 @@ type Handle struct {
 	CodexThread  string `json:"codexThread,omitempty"`
 	// CodexRollout is the thread's rollout file, where its turns and delivered messages show.
 	CodexRollout string `json:"codexRollout,omitempty"`
-	// OpenCodeSession and Pane are for a future OpenCode adapter; nothing reads them yet. They stay
-	// because they're on the wire.
+	// OpenCodeSession is an OpenCode session's ID; PID is then the OpenCode process holding it.
 	OpenCodeSession string `json:"openCodeSession,omitempty"`
-	Pane            string `json:"pane,omitempty"`
+	// Pane is unread; it stays because it's on the wire.
+	Pane string `json:"pane,omitempty"`
 }
 
 // Kind is a message's kind. There is one; the field stays on the wire because senders from before
@@ -159,6 +159,29 @@ type SendRequest struct {
 type InboxRequest struct {
 	From  Identity `json:"from"`
 	Limit int      `json:"limit,omitempty"`
+}
+
+// DeliveryPoll is a harness plugin asking its daemon for a message to hand one of its sessions.
+// PID is the harness process the plugin runs in, and Idle lists the sessions it holds that are idle
+// now; a session it registered under PID and leaves out is busy.
+type DeliveryPoll struct {
+	PID  int      `json:"pid"`
+	Idle []string `json:"idle"`
+}
+
+// Delivery is a message for a plugin to hand its session Session, as Text, the prompt to give it.
+type Delivery struct {
+	ID      string `json:"id"`
+	Session string `json:"session"`
+	Text    string `json:"text"`
+}
+
+// DeliveryResult is what a plugin reports for a Delivery: StateDelivered, StateFailed with the
+// reason, or StateQueued to hand it back undelivered because the session is no longer idle.
+type DeliveryResult struct {
+	ID     string `json:"id"`
+	State  State  `json:"state"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // ErrorCode names a refusal a client can act on.
