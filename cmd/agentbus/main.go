@@ -62,6 +62,14 @@ Commands:
   daemon install|uninstall keep the daemon running for this user, or stop it
   version                  this build's version
 
+A person's commands, refused from inside an agent session except threads and thread:
+  threads [--session S]    the threads between sessions, newest activity first
+  thread <thread>          one thread's messages and their states
+  post <thread> [--to S] <text|->
+                           post into a thread, to one of its sessions or both
+  mute <thread>, mute --session S, unmute ...
+                           stop, or let again, agents sending on a thread or to and from a session
+
 Every command takes --json. Run agentbus <command> -h for its flags.
 `
 
@@ -109,6 +117,11 @@ var commands = map[string]func(*cli, []string) int{
 	"broker":   (*cli).broker,
 	"daemon":   (*cli).daemon,
 	"version":  (*cli).version,
+	"threads":  (*cli).threads,
+	"thread":   (*cli).thread,
+	"post":     (*cli).post,
+	"mute":     func(c *cli, args []string) int { return c.mute(args, true) },
+	"unmute":   func(c *cli, args []string) int { return c.mute(args, false) },
 }
 
 // flags makes a command's FlagSet with the shared --json flag. Help leaves out a flag with no

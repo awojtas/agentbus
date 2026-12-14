@@ -1,0 +1,334 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/awojtas/agentbus/v2/wire"
+)
+
+// threeSessions registers alice and bob on h1 and carol on h2.
+func threeSessions(t *testing.T) *Store {
+	t.Helper()
+	s := open(t)
+	register(t, s, "h1", "a", "alice")
+	register(t, s, "h1", "b", "bob")
+	register(t, s, "h2", "c", "carol")
+	return s
+}
+
+func TestThreadsListNewestActivityFirst(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	ab := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "one"}).Thread
+	ac := send(t, s, "a", wire.SendRequest{ID: "m2", To: "carol", Text: "two"}).Thread
+	send(t, s, "b", wire.SendRequest{ID: "m3", Thread: ab, Text: "three"})
+
+	page, err := s.threads(ctx, "", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Threads) != 2 || page.Threads[0].ID != ab || page.Threads[1].ID != ac || page.Next != "" {
+		t.Fatalf("threads = %+v, want %s then %s and no next page", page, ab, ac)
+	}
+	got := page.Threads[0]
+	if got.A.Title != "alice" || got.B.Title != "bob" || got.B.Host != "h1" || got.Messages != 2 ||
+		got.Last.ID != "m3" || got.Last.Text != "three" {
+		t.Errorf("thread = %+v", got)
+	}
+
+	// Filtered by a session, named by title, host/title or ID.
+	for _, name := range []string{"carol", "h2/carol", "c"} {
+		page, err := s.threads(ctx, name, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Threads) != 1 || page.Threads[0].ID != ac {
+			t.Errorf("threads of %s = %+v, want only %s", name, page.Threads, ac)
+		}
+	}
+	if _, err := s.threads(ctx, "nobody", "", 0); code(t, err) != wire.ErrUnknownTo {
+		t.Errorf("threads of an unknown session: %v, want unknown_recipient", err)
+	}
+}
+
+func TestThreadsPage(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	s.SetLimits(Limits{SenderPerMinute: 100, PairPerMinute: 100})
+	var ids []string
+	for i := range 5 {
+		ids = append(ids, send(t, s, "a", wire.SendRequest{ID: "m" + strconv.Itoa(i), To: "bob", Text: "hi"}).Thread)
+	}
+	var seen []string
+	before := ""
+	for range 3 {
+		page, err := s.threads(ctx, "", before, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, th := range page.Threads {
+			seen = append(seen, th.ID)
+		}
+		if before = page.Next; before == "" {
+			break
+		}
+	}
+	want := []string{ids[4], ids[3], ids[2], ids[1], ids[0]}
+	if len(seen) != len(want) || before != "" {
+		t.Fatalf("pages gave %v (next %q), want %v", seen, before, want)
+	}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("pages gave %v, want %v", seen, want)
+		}
+	}
+	if _, err := s.threads(ctx, "", "x", 0); code(t, err) != wire.ErrBadRequest {
+		t.Errorf("a malformed before: %v, want bad_request", err)
+	}
+	page, err := s.threads(ctx, "", "", wire.MaxThreadPage+1)
+	if err != nil || len(page.Threads) != 5 {
+		t.Errorf("a limit past the most: %v %v", page, err)
+	}
+}
+
+func TestThreadReadsItsMessagesOldestFirst(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	th := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "one"}).Thread
+	send(t, s, "b", wire.SendRequest{ID: "m2", Thread: th, Text: "two"})
+	send(t, s, "a", wire.SendRequest{ID: "m3", Thread: th, Text: "three"})
+	if err := s.setState(ctx, "m1", wire.StateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := s.thread(ctx, th, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Thread.ID != th || len(v.Messages) != 3 || v.Messages[0].ID != "m1" || v.Messages[2].ID != "m3" ||
+		v.Messages[0].State != wire.StateDelivered || v.Messages[1].State != wire.StateQueued {
+		t.Fatalf("thread = %+v", v)
+	}
+	// A limit keeps the newest, still oldest first.
+	if v, err = s.thread(ctx, th, 2); err != nil || len(v.Messages) != 2 || v.Messages[0].ID != "m2" || v.Messages[1].ID != "m3" {
+		t.Fatalf("thread limited to 2 = %+v, %v", v, err)
+	}
+	if _, err := s.thread(ctx, "nope", 0); code(t, err) != wire.ErrUnknownThread {
+		t.Errorf("an unknown thread: %v, want unknown_thread", err)
+	}
+}
+
+func TestPersonPostsToOneParticipantOrBoth(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	th := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "one"}).Thread
+
+	msgs, err := s.post(ctx, th, wire.PersonPost{ID: "p1", To: "bob", Text: "stop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 || msgs[0].ID != "p1" || !msgs[0].Person || msgs[0].From != "" || msgs[0].FromTitle != wire.Person ||
+		msgs[0].To != "b" || msgs[0].Thread != th || msgs[0].State != wire.StateQueued {
+		t.Fatalf("post to bob = %+v", msgs)
+	}
+
+	msgs, err = s.post(ctx, th, wire.PersonPost{ID: "p2", Text: "both of you"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 || msgs[0].ID != "p2-1" || msgs[0].To != "a" || msgs[1].ID != "p2-2" || msgs[1].To != "b" {
+		t.Fatalf("post to both = %+v", msgs)
+	}
+	// The same ID again is the same post, not a second one.
+	again, err := s.post(ctx, th, wire.PersonPost{ID: "p2", Text: "both of you"})
+	if err != nil || len(again) != 2 || again[0].ID != "p2-1" {
+		t.Fatalf("repeated post = %+v, %v", again, err)
+	}
+	v, err := s.thread(ctx, th, 0)
+	if err != nil || len(v.Messages) != 4 {
+		t.Fatalf("thread after posts = %+v, %v", v, err)
+	}
+	pending, err := s.pending(ctx, "h1")
+	if err != nil || len(pending) != 4 {
+		t.Errorf("pending = %+v, %v; want the posts queued with the first message", pending, err)
+	}
+	// A person's posts don't hold either agent to the thread's other participant: a reply still goes
+	// to the other agent.
+	if m := send(t, s, "b", wire.SendRequest{ID: "m2", Thread: th, Text: "ok"}); m.To != "a" {
+		t.Errorf("reply after a post went to %s, want a", m.To)
+	}
+
+	for _, tc := range []struct {
+		thread string
+		p      wire.PersonPost
+		want   wire.ErrorCode
+	}{
+		{th, wire.PersonPost{ID: "x1", To: "carol", Text: "hi"}, wire.ErrUnknownTo},
+		{"nope", wire.PersonPost{ID: "x2", Text: "hi"}, wire.ErrUnknownThread},
+		{th, wire.PersonPost{ID: "", Text: "hi"}, wire.ErrBadRequest},
+		{th, wire.PersonPost{ID: "x3", Text: ""}, wire.ErrBadRequest},
+		{th, wire.PersonPost{ID: "x4", Text: string(make([]byte, wire.MaxText+1))}, wire.ErrTooLarge},
+		{th, wire.PersonPost{ID: "m1", To: "bob", Text: "an agent's id"}, wire.ErrBadRequest},
+	} {
+		if _, err := s.post(ctx, tc.thread, tc.p); code(t, err) != tc.want {
+			t.Errorf("post %+v on %s: %v, want %s", tc.p, tc.thread, err, tc.want)
+		}
+	}
+}
+
+func TestPersonPostsSkipTheTurnCapAndRates(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	s.SetLimits(Limits{SenderPerMinute: 100, PairPerMinute: 100, ThreadTurns: 2})
+	th := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "one"}).Thread
+	send(t, s, "b", wire.SendRequest{ID: "m2", Thread: th, Text: "two"})
+	if _, err := s.send(ctx, "a", wire.SendRequest{ID: "m3", Thread: th, Text: "three"}); code(t, err) != wire.ErrThreadTurns {
+		t.Fatalf("third agent turn: %v, want thread_turn_limit", err)
+	}
+	for i := range 3 {
+		if _, err := s.post(ctx, th, wire.PersonPost{ID: "p" + strconv.Itoa(i), To: "alice", Text: "go on"}); err != nil {
+			t.Fatalf("a person's post on a capped thread: %v", err)
+		}
+	}
+}
+
+func TestMuteAThreadRefusesItsSends(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	th := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "one"}).Thread
+	if err := s.mute(ctx, wire.Mute{Thread: th, Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := s.message(ctx, "m1"); err != nil || m.State != wire.StateFailed || m.Reason == "" {
+		t.Errorf("a queued message on a muted thread = %+v, %v; want failed with a reason", m, err)
+	}
+	if _, err := s.send(ctx, "b", wire.SendRequest{ID: "m2", Thread: th, Text: "two"}); code(t, err) != wire.ErrMuted {
+		t.Errorf("a reply on a muted thread: %v, want muted", err)
+	}
+	if _, err := s.post(ctx, th, wire.PersonPost{ID: "p1", To: "bob", Text: "still me"}); err != nil {
+		t.Errorf("a person's post on a muted thread: %v", err)
+	}
+	// Other threads between the same sessions aren't muted.
+	send(t, s, "a", wire.SendRequest{ID: "m3", To: "bob", Text: "a new thread"})
+	page, err := s.threads(ctx, "", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range page.Threads {
+		if got.Muted != (got.ID == th) {
+			t.Errorf("thread %s muted = %t", got.ID, got.Muted)
+		}
+	}
+
+	if err := s.mute(ctx, wire.Mute{Thread: th, Muted: false}); err != nil {
+		t.Fatal(err)
+	}
+	send(t, s, "b", wire.SendRequest{ID: "m4", Thread: th, Text: "back"})
+}
+
+func TestMuteASessionRefusesItsSendsBothWays(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	send(t, s, "c", wire.SendRequest{ID: "m1", To: "bob", Text: "for bob"})
+	send(t, s, "a", wire.SendRequest{ID: "m2", To: "carol", Text: "for carol"})
+	if err := s.mute(ctx, wire.Mute{Session: "h1/bob", Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.message(ctx, "m1"); m.State != wire.StateFailed {
+		t.Errorf("a queued message to a muted session is %s, want failed", m.State)
+	}
+	if m, _ := s.message(ctx, "m2"); m.State != wire.StateQueued {
+		t.Errorf("a message between other sessions is %s, want queued", m.State)
+	}
+	if _, err := s.send(ctx, "b", wire.SendRequest{ID: "m3", To: "alice", Text: "x"}); code(t, err) != wire.ErrMuted {
+		t.Errorf("a send from a muted session: %v, want muted", err)
+	}
+	if _, err := s.send(ctx, "a", wire.SendRequest{ID: "m4", To: "bob", Text: "x"}); code(t, err) != wire.ErrMuted {
+		t.Errorf("a send to a muted session: %v, want muted", err)
+	}
+	if !listed(t, s)["b"].Muted || listed(t, s)["a"].Muted {
+		t.Errorf("sessions = %+v, want only bob muted", listed(t, s))
+	}
+	// A report from bob's host keeps the mute.
+	register(t, s, "h1", "b", "bob")
+	if !listed(t, s)["b"].Muted {
+		t.Error("a report unmuted bob")
+	}
+
+	for _, m := range []wire.Mute{{}, {Thread: "t", Session: "bob", Muted: true}} {
+		if err := s.mute(ctx, m); code(t, err) != wire.ErrBadRequest {
+			t.Errorf("mute %+v: %v, want bad_request", m, err)
+		}
+	}
+	if err := s.mute(ctx, wire.Mute{Session: "nobody", Muted: true}); code(t, err) != wire.ErrUnknownTo {
+		t.Errorf("mute an unknown session: %v, want unknown_recipient", err)
+	}
+	if err := s.mute(ctx, wire.Mute{Thread: "nope", Muted: true}); code(t, err) != wire.ErrUnknownThread {
+		t.Errorf("mute an unknown thread: %v, want unknown_thread", err)
+	}
+
+	if err := s.mute(ctx, wire.Mute{Session: "b", Muted: false}); err != nil {
+		t.Fatal(err)
+	}
+	send(t, s, "b", wire.SendRequest{ID: "m5", To: "alice", Text: "x"})
+}
+
+func TestThreadRoutes(t *testing.T) {
+	s, b := newServer(t)
+	s.pollWait = 5 * time.Second
+	ctx := context.Background()
+	m, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := b.Threads(ctx, "bob", "", 10)
+	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != m.Thread {
+		t.Fatalf("threads = %+v, %v", page, err)
+	}
+	v, ver, err := b.Thread(ctx, m.Thread, 0, "")
+	if err != nil || len(v.Messages) != 1 || ver == "" {
+		t.Fatalf("thread = %+v %q, %v", v, ver, err)
+	}
+
+	// A read with since waits for the next change: here, a person's post.
+	got := make(chan wire.ThreadView, 1)
+	go func() {
+		v, _, err := b.Thread(ctx, m.Thread, 0, ver)
+		if err != nil {
+			t.Error(err)
+		}
+		got <- v
+	}()
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case v := <-got:
+		t.Fatalf("a read with since answered before any change: %+v", v)
+	default:
+	}
+	if _, err := b.Post(ctx, m.Thread, wire.PersonPost{ID: "p1", To: "alice", Text: "hello both"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case v := <-got:
+		if len(v.Messages) != 2 || !v.Messages[1].Person {
+			t.Fatalf("thread after a post = %+v", v)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a post didn't wake a read waiting on the thread")
+	}
+
+	if err := b.Mute(ctx, wire.Mute{Thread: m.Thread, Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	var we *wire.Error
+	if _, err := b.Send(ctx, wire.Post{ID: "m2", From: "b", Thread: m.Thread, Text: "x"}); !errors.As(err, &we) || we.Code != wire.ErrMuted {
+		t.Fatalf("a reply on a muted thread: %v, want muted", err)
+	}
+	if _, err := b.Threads(ctx, "", "zzz", 0); !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
+		t.Errorf("a malformed before: %v, want bad_request", err)
+	}
+}

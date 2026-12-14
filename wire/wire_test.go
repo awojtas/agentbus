@@ -4,7 +4,7 @@ import "testing"
 
 func TestCompatible(t *testing.T) {
 	for v, want := range map[string]bool{
-		"2.4": true, "2.3": true, "2.5": false, "2.2": false, "2.0": false, "1.9": false, "1.0": false, "3.0": false, "": false, "2": false, "2.x": false, "2.-1": false,
+		"2.5": true, "2.4": true, "2.6": false, "2.3": false, "2.0": false, "1.9": false, "1.0": false, "3.0": false, "": false, "2": false, "2.x": false, "2.-1": false,
 	} {
 		if got := Compatible(v); got != want {
 			t.Errorf("Compatible(%q) = %v, want %v", v, got, want)

@@ -72,11 +72,11 @@ func Status(c wire.ErrorCode) int {
 		return http.StatusBadRequest
 	case wire.ErrUnauthorized:
 		return http.StatusUnauthorized
-	case wire.ErrUnknownSender:
+	case wire.ErrUnknownSender, wire.ErrNotPerson:
 		return http.StatusForbidden
 	case wire.ErrUnknownTo, wire.ErrUnknownThread, wire.ErrNotFound:
 		return http.StatusNotFound
-	case wire.ErrAmbiguous, wire.ErrThreadTurns:
+	case wire.ErrAmbiguous, wire.ErrThreadTurns, wire.ErrMuted:
 		return http.StatusConflict
 	case wire.ErrTooLarge:
 		return http.StatusRequestEntityTooLarge

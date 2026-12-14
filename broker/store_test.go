@@ -357,6 +357,10 @@ func TestMigrateDropsParentAndUrgent(t *testing.T) {
 	if m, err := s.message(ctx, "m1"); err != nil || m.Text != "hello" || m.State != wire.StateDelivered {
 		t.Fatalf("after migrating, m1 = %+v, %v", m, err)
 	}
+	// A thread from before threads were listed is listed by its newest message.
+	if page, err := s.threads(ctx, "", "", 0); err != nil || len(page.Threads) != 1 || page.Threads[0].Last.ID != "m1" {
+		t.Fatalf("after migrating, threads = %+v, %v", page, err)
+	}
 	send(t, s, "b", wire.SendRequest{ID: "m2", Thread: "t1", Text: "hi back"})
 }
 

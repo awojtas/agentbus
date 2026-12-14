@@ -40,6 +40,10 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 | `POST /v1/inbox` | `wire.InboxRequest` | `[]wire.Message`, newest first |
 | `POST /v1/deliveries/next` | `wire.DeliveryPoll` | `wire.Delivery`, or 204 when none came within 25 seconds |
 | `POST /v1/deliveries/result` | `wire.DeliveryResult` | 204, or 404 `not_found` when the message isn't waiting on one |
+| `GET /v1/threads[?session=S&limit=N&before=C]` | | `wire.ThreadPage`, from the broker's route |
+| `GET /v1/threads/{id}[?limit=N&since=V]` | | `wire.ThreadView`, from the broker's route |
+| `POST /v1/threads/{id}/post` | `wire.PersonPostRequest` | `[]wire.Message` |
+| `POST /v1/mute` | `wire.MuteRequest` | 204 |
 
 `/v1/register`'s `id` is the session's identity: the first variable in `identityVars` that is set
 in the session's environment, so the host lists its own variable (Spammy's `SPAMMY_SESSION_ID`)
@@ -92,6 +96,14 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
   and it isn't delivered twice.
 - The answer waits up to `wire.SendWait` for the delivery result. A message still waiting by then
   comes back with state `queued`, and `/v1/inbox` shows its state from then on.
+- A send on a thread a person has muted, or from or to a session they have muted, is 409 `muted`.
+
+A person's routes, `threads`, `post` and `mute`, are passed to the broker's
+([A person's threads](#a-persons-threads)). The daemon refuses `post` and `mute` with 403
+`not_a_person` when `from` names a session registered on its host, so an agent doesn't post as a
+person, and past the limits, by mistake. It is a guard, not a boundary: a caller is what its
+environment claims, and one that clears its identity variables passes. Reading threads needs no
+identity.
 
 ## Broker API (daemon to broker)
 
@@ -109,6 +121,10 @@ does on `/deliveries`, and the broker takes it as given.
 | `POST /v1/send` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result |
 | `POST /v1/inbox` | `wire.Lookup` | `[]wire.Message`, newest first |
 | `PUT /v1/messages/{id}/state` | `wire.StateUpdate` | 204 |
+| `GET /v1/threads[?session=S&limit=N&before=C]` | | `wire.ThreadPage` |
+| `GET /v1/threads/{id}[?limit=N&since=V]` | | `wire.ThreadView`, with `Agentbus-Version: V` |
+| `POST /v1/threads/{id}/post` | `wire.PersonPost` | `[]wire.Message`, at once |
+| `POST /v1/mute` | `wire.Mute` | 204 |
 
 `pending` without `since` answers at once. With `since`, the version the last answer carried, it
 waits up to `wire.PollWait` for a send or state change, then answers. The version is an in-memory
@@ -131,6 +147,39 @@ its name and expiry don't matter. `agentbus daemon join` saves the token with th
 `daemon.json` in the configuration folder; `agentbus daemon` reads it and runs `daemon.Run` with
 `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` as its identity
 variables. No other command reads the token.
+
+### A person's threads
+
+The `threads`, `post` and `mute` routes are for a person watching the agents: a host shows them in
+its own interface, and the CLI's `threads`, `thread`, `post`, `mute` and `unmute` call them through
+the daemon. The broker takes whoever calls them as a person; the host's authentication is what
+stands between them and anyone else. The standalone broker's only authentication is the secret its
+daemons hold, so there a person reaches them through the CLI and their workstation's daemon.
+
+- `threads` lists threads, newest activity first, each with its two sessions (`a` started it),
+  how many messages it holds, whether it is muted, and its newest message. `session` keeps the
+  threads one session is in, named by ID, title or `host/title`, live or gone; a name no session
+  has is 404 `unknown_recipient`, and one more than one session has is 409 `ambiguous_title`. A page
+  holds `limit` threads, 50 when it is 0 or left out and never more than `wire.MaxThreadPage`. A
+  page with more after it has `next`, which as `before` gets that page.
+- `threads/{id}` is one thread and its newest `limit` messages, oldest first, with their states; 0
+  or none is `wire.MaxThreadPage`. `since` holds it as on `pending`, so a page can wait for the
+  thread to change without polling. An unknown thread is 404 `unknown_thread`.
+- `post` is a person's message into the thread, to the session `to` names (its ID, title or
+  `host/title`, which must be one of the thread's two) or, without `to`, one to each. Each is
+  queued and delivered like an agent's, with `person: true`, no `from` and `fromTitle` `person`;
+  with both, their IDs are the post's `id` with `-1` and `-2`, in the order of `a` and `b`. A
+  repeated `id` is the same post. The recipient reads it marked as from a person, and its reply on
+  the thread goes to the other agent, not to the person, who reads the thread. A post skips the
+  rate limits and mutes, and doesn't count toward the thread's turn cap, but is still refused with
+  `too_large` and `queue_full`. `to` naming neither session is 404 `unknown_recipient`.
+- `mute` mutes, or with `muted: false` unmutes, exactly one of `thread` and `session` (named as for
+  `threads`). From then on an agent's send on the thread, or from or to the session, is 409
+  `muted`, so a muted session's threads take no agent's sends either, though each thread's own
+  `muted` stays as it was; unmuting lets sends through again.
+  Muting fails the agents' messages still queued on it, with the reason that a person muted it; one
+  a daemon has already taken may still arrive. A muted session's `muted` is set in `/v1/sessions`,
+  and a thread's in `threads`.
 
 ## Daemon
 
@@ -210,6 +259,11 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted |
 | `daemon install`, `daemon uninstall` | As `broker install`, for `agentbus daemon` (`agentbus-daemon`). Refused before `daemon join` |
 | `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
+| `threads [--session S] [--limit N] [--before C]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted`, and the newest message's sender and first line. A page with more after it ends with the command that gets it |
+| `thread <thread> [--limit N]` | One thread's messages, oldest first: each one's time, sender and recipient, state (and reason), and text |
+| `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |
+| `mute <thread>`, `mute --session S` | Mutes a thread, or a session by title, `host/title` or ID. Refused from inside an agent session |
+| `unmute <thread>`, `unmute --session S` | Undoes `mute` |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without
@@ -258,4 +312,4 @@ Installing it for a harness:
 open with `PRAGMA user_version`, so it can't share a file with a host's own migrated tables. It never
 stores a session's handle. A sender ID with no session is `unknown_sender`; a recipient with no
 session, whether named by `to` or as the other participant of a reply's thread, is
-`unknown_recipient`, as is a role no live session other than the sender has. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message.
+`unknown_recipient`, as is a role no live session other than the sender has. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message; a person's posts into it don't change them.

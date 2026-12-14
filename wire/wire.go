@@ -11,7 +11,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.4"
+const ProtocolVersion = "2.5"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -69,6 +69,8 @@ type Session struct {
 	Harness  Harness       `json:"harness"`
 	Status   SessionStatus `json:"status"`
 	LastSeen time.Time     `json:"lastSeen"`
+	// Muted is a session a person has muted: it can't send, and no other session can send to it.
+	Muted bool `json:"muted,omitempty"`
 }
 
 // Registration is what a session's hook or plugin sends its host's daemon. Registering again with
@@ -132,6 +134,9 @@ type Message struct {
 	Reason    string    `json:"reason,omitempty"`
 	Sent      time.Time `json:"sent"`
 	Updated   time.Time `json:"updated"`
+	// Person marks a message a person posted into the thread. It has no From or FromHost, and its
+	// FromTitle is "person".
+	Person bool `json:"person,omitempty"`
 }
 
 // Identity is the environment a CLI found itself in: the values of the variables the daemon's
@@ -226,6 +231,11 @@ const (
 	ErrPairRate ErrorCode = "pair_rate_limited"
 	// ErrThreadTurns is a reply on a thread that already holds as many messages as the broker allows.
 	ErrThreadTurns ErrorCode = "thread_turn_limit"
+	// ErrMuted is a send on a thread a person has muted, or from or to a session they have muted.
+	ErrMuted ErrorCode = "muted"
+	// ErrNotPerson is a post or a mute from a process whose environment names a registered session:
+	// those are a person's, not an agent's.
+	ErrNotPerson ErrorCode = "not_a_person"
 	// ErrInternal is a failure on the answering end; its detail is in that end's log.
 	ErrInternal ErrorCode = "internal"
 )
@@ -282,6 +292,81 @@ type Lookup struct {
 type StateUpdate struct {
 	State  State  `json:"state"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// Person is the FromTitle of a message a person posted.
+const Person = "person"
+
+// MaxThreadPage bounds how many threads one list answers, and how many messages one thread's
+// answer holds.
+const MaxThreadPage = 500
+
+// Party is one of a thread's two sessions, as the broker last saw it.
+type Party struct {
+	ID    string `json:"id"`
+	Host  string `json:"host"`
+	Title string `json:"title"`
+	Muted bool   `json:"muted,omitempty"`
+}
+
+// Thread is a conversation between two sessions, as a person sees it in a list.
+type Thread struct {
+	ID string `json:"id"`
+	// A started the thread and B was its first recipient.
+	A        Party     `json:"a"`
+	B        Party     `json:"b"`
+	Messages int       `json:"messages"`
+	Muted    bool      `json:"muted,omitempty"`
+	Created  time.Time `json:"created"`
+	// Last is the thread's newest message.
+	Last Message `json:"last"`
+}
+
+// ThreadPage is one page of threads, newest activity first. Next, when set, is the before that
+// gets the page after it.
+type ThreadPage struct {
+	Threads []Thread `json:"threads"`
+	Next    string   `json:"next,omitempty"`
+}
+
+// ThreadView is one thread with its messages, oldest first.
+type ThreadView struct {
+	Thread   Thread    `json:"thread"`
+	Messages []Message `json:"messages"`
+}
+
+// PersonPost is a person's message into a thread, to the participant To names (an ID, title or
+// host/title), or to both when To is empty. With both, the messages' IDs are ID-1 and ID-2, in the
+// order of the thread's A and B.
+type PersonPost struct {
+	ID   string `json:"id"`
+	To   string `json:"to,omitempty"`
+	Text string `json:"text"`
+}
+
+// PersonPostRequest is a PersonPost sent through a daemon, which refuses it with ErrNotPerson when
+// From names a session registered there.
+type PersonPostRequest struct {
+	ID   string   `json:"id"`
+	From Identity `json:"from"`
+	To   string   `json:"to,omitempty"`
+	Text string   `json:"text"`
+}
+
+// Mute mutes, or with Muted false unmutes, exactly one of a thread or a session, which Session
+// names by ID, title or host/title.
+type Mute struct {
+	Thread  string `json:"thread,omitempty"`
+	Session string `json:"session,omitempty"`
+	Muted   bool   `json:"muted"`
+}
+
+// MuteRequest is a Mute sent through a daemon, refused as a PersonPostRequest is.
+type MuteRequest struct {
+	From    Identity `json:"from"`
+	Thread  string   `json:"thread,omitempty"`
+	Session string   `json:"session,omitempty"`
+	Muted   bool     `json:"muted"`
 }
 
 // ValidRoles reports why roles can't be a session's: more than MaxRoles, or one empty or longer than

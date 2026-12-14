@@ -22,6 +22,10 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc("POST /v1/inbox", d.handleInbox)
 	mux.HandleFunc("POST /v1/deliveries/next", d.handleNext)
 	mux.HandleFunc("POST /v1/deliveries/result", d.handleResult)
+	mux.HandleFunc("GET /v1/threads", d.handleThreads)
+	mux.HandleFunc("GET /v1/threads/{id}", d.handleThread)
+	mux.HandleFunc("POST /v1/threads/{id}/post", d.handlePost)
+	mux.HandleFunc("POST /v1/mute", d.handleMute)
 	return httpx.Protocol(mux)
 }
 
