@@ -145,7 +145,7 @@ var now = func() int64 { return time.Now().UnixNano() }
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 
-const sessionCols = `id, host, title, grp, roles, harness, status, last_seen`
+const sessionCols = `id, host, title, grp, roles, harness, status, last_seen, muted`
 
 type scanner interface{ Scan(...any) error }
 
@@ -153,7 +153,7 @@ func scanSession(r scanner) (wire.Session, error) {
 	var s wire.Session
 	var seen int64
 	var roles string
-	if err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &roles, &s.Harness, &s.Status, &seen); err != nil {
+	if err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &roles, &s.Harness, &s.Status, &seen, &s.Muted); err != nil {
 		return s, err
 	}
 	s.LastSeen = fromNanos(seen)
@@ -207,14 +207,14 @@ func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session
 	if to == "" {
 		return wire.Session{}, refuse(wire.ErrBadRequest, "no recipient")
 	}
-	return s.one(ctx, q, fmt.Sprintf("is %q", to), "pin one with host/title",
+	return s.one(ctx, q, fmt.Sprintf("live session is %q", to), "pin one with host/title",
 		`status != ? AND (title = ? OR host || '/' || title = ?)`, string(wire.StatusGone), to, to)
 }
 
 // resolveRole finds the one live session other than from that has role, within group when it is set.
 // The sender is left out so a session can reach another that shares its role.
 func (s *Store) resolveRole(ctx context.Context, q querier, from, role, group string) (wire.Session, error) {
-	what, narrow := fmt.Sprintf("other than you has role %q", role), "add a group, or send to one by host/title"
+	what, narrow := fmt.Sprintf("live session other than you has role %q", role), "add a group, or send to one by host/title"
 	if group != "" {
 		what, narrow = what+fmt.Sprintf(" in group %q", group), "send to one by host/title"
 	}
@@ -224,8 +224,8 @@ func (s *Store) resolveRole(ctx context.Context, q querier, from, role, group st
 }
 
 // one is the single session where matches, refusing with unknown_recipient when there is none and
-// ambiguous_title, with the candidates, when there is more than one. what completes "no live session
-// ..." and narrow says how to pick one.
+// ambiguous_title, with the candidates, when there is more than one. what completes "no ..." and
+// narrow says how to pick one.
 func (s *Store) one(ctx context.Context, q querier, what, narrow, where string, args ...any) (wire.Session, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE `+where+` ORDER BY host, id`, args...)
 	if err != nil {
@@ -245,22 +245,22 @@ func (s *Store) one(ctx context.Context, q querier, what, narrow, where string, 
 	}
 	switch len(found) {
 	case 0:
-		return wire.Session{}, refuse(wire.ErrUnknownTo, "no live session %s", what)
+		return wire.Session{}, refuse(wire.ErrUnknownTo, "no %s", what)
 	case 1:
 		return found[0], nil
 	}
-	e := refuse(wire.ErrAmbiguous, "more than one live session %s; %s", what, narrow)
+	e := refuse(wire.ErrAmbiguous, "more than one %s; %s", what, narrow)
 	e.Candidates = found
 	return wire.Session{}, e
 }
 
-const messageCols = `id, thread, from_id, from_host, from_title, to_id, to_host, to_title, kind, text, state, reason, sent, updated`
+const messageCols = `id, thread, from_id, from_host, from_title, to_id, to_host, to_title, kind, text, state, reason, sent, updated, person`
 
 func scanMessage(r scanner) (wire.Message, error) {
 	var m wire.Message
 	var sent, updated int64
 	err := r.Scan(&m.ID, &m.Thread, &m.From, &m.FromHost, &m.FromTitle, &m.To, &m.ToHost, &m.ToTitle,
-		&m.Kind, &m.Text, &m.State, &m.Reason, &sent, &updated)
+		&m.Kind, &m.Text, &m.State, &m.Reason, &sent, &updated, &m.Person)
 	m.Sent, m.Updated = fromNanos(sent), fromNanos(updated)
 	return m, err
 }
@@ -350,11 +350,15 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		}
 	} else {
 		var a, b string
-		err := tx.QueryRowContext(ctx, `SELECT a, b FROM threads WHERE id = ?`, thread).Scan(&a, &b)
+		var muted bool
+		err := tx.QueryRowContext(ctx, `SELECT a, b, muted FROM threads WHERE id = ?`, thread).Scan(&a, &b, &muted)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && from != a && from != b) {
 			return wire.Message{}, refuse(wire.ErrUnknownThread, "no thread %q of yours", thread)
 		} else if err != nil {
 			return wire.Message{}, err
+		}
+		if muted {
+			return wire.Message{}, refuse(wire.ErrMuted, "a person has muted thread %s; send nothing more on it", thread)
 		}
 		other := a
 		if from == a {
@@ -365,19 +369,19 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		}
 	}
 
+	for _, sess := range []wire.Session{sender, recipient} {
+		if sess.Muted {
+			return wire.Message{}, refuse(wire.ErrMuted, "a person has muted %s/%s; send nothing more to or from it",
+				sess.Host, sess.Title)
+		}
+	}
 	// Counted in the insert's transaction, which holds the write lock, so concurrent sends can't
 	// both see room for one.
 	if err := s.checkLimits(ctx, tx, sender, recipient, thread, req.Thread != "", t); err != nil {
 		return wire.Message{}, err
 	}
-	var queued int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE to_id = ? AND state = ?`,
-		recipient.ID, string(wire.StateQueued)).Scan(&queued); err != nil {
+	if err := checkQueue(ctx, tx, recipient); err != nil {
 		return wire.Message{}, err
-	}
-	if queued >= wire.MaxQueued {
-		return wire.Message{}, refuse(wire.ErrQueueFull, "%s already has %d messages waiting; try again once some are delivered",
-			recipient.Title, queued)
 	}
 
 	m := wire.Message{
@@ -387,13 +391,40 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		Kind: kind, Text: req.Text, State: wire.StateQueued,
 		Sent: fromNanos(t), Updated: fromNanos(t),
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.ID, m.Thread, m.From, m.FromHost, m.FromTitle, m.To, m.ToHost, m.ToTitle,
-		string(m.Kind), m.Text, string(m.State), m.Reason, t, t)
-	if err != nil {
+	if err := insert(ctx, tx, m, t); err != nil {
 		return wire.Message{}, err
 	}
 	return m, tx.Commit()
+}
+
+// checkQueue refuses a message to recipient when it already has wire.MaxQueued waiting.
+func checkQueue(ctx context.Context, tx *sql.Tx, recipient wire.Session) error {
+	var queued int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE to_id = ? AND state = ?`,
+		recipient.ID, string(wire.StateQueued)).Scan(&queued); err != nil {
+		return err
+	}
+	if queued >= wire.MaxQueued {
+		return refuse(wire.ErrQueueFull, "%s already has %d messages waiting; try again once some are delivered",
+			recipient.Title, queued)
+	}
+	return nil
+}
+
+// insert stores m, sent at t, and makes it its thread's newest.
+func insert(ctx context.Context, tx *sql.Tx, m wire.Message, t int64) error {
+	res, err := tx.ExecContext(ctx, `INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Thread, m.From, m.FromHost, m.FromTitle, m.To, m.ToHost, m.ToTitle,
+		string(m.Kind), m.Text, string(m.State), m.Reason, t, t, m.Person)
+	if err != nil {
+		return err
+	}
+	seq, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE threads SET last = ? WHERE id = ?`, seq, m.Thread)
+	return err
 }
 
 // checkLimits refuses a send that would take sender past its rate, the pair past theirs, or a reply
@@ -402,7 +433,8 @@ func (s *Store) checkLimits(ctx context.Context, tx *sql.Tx, sender, recipient w
 	l := s.limits
 	if reply {
 		var turns int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE thread = ?`, thread).Scan(&turns); err != nil {
+		// A person's posts aren't the agents' turns.
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE thread = ? AND person = 0`, thread).Scan(&turns); err != nil {
 			return err
 		}
 		if turns >= l.ThreadTurns {
@@ -491,6 +523,10 @@ func (s *Store) pending(ctx context.Context, host string) ([]wire.Message, error
 // maxInboxLimit means defaultInboxLimit or maxInboxLimit.
 // MaxInboxLimit means DefaultInboxLimit or MaxInboxLimit.
 func (s *Store) inbox(ctx context.Context, sessionID string, limit int) ([]wire.Message, error) {
+	if sessionID == "" {
+		// A person's posts have no sender, so an empty ID would list them all.
+		return nil, refuse(wire.ErrBadRequest, "an inbox needs a session")
+	}
 	if limit <= 0 {
 		limit = defaultInboxLimit
 	}

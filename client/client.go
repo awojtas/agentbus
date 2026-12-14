@@ -12,6 +12,8 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -73,6 +75,66 @@ func (c *Client) Inbox(ctx context.Context, r wire.InboxRequest) ([]wire.Message
 	var out []wire.Message
 	err := c.do(ctx, http.MethodPost, "/v1/inbox", r, &out)
 	return out, err
+}
+
+// Threads lists a page of threads, newest activity first: those session (an ID, title or
+// host/title) is in when it is set, and those after the page whose Next is before when it is set. A
+// limit of 0 is the broker's default.
+func (c *Client) Threads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
+	var out wire.ThreadPage
+	err := c.do(ctx, http.MethodGet, "/v1/threads"+threadsQuery(session, before, limit), nil, &out)
+	return out, err
+}
+
+// Thread returns thread id's newest limit messages, oldest first, and the version to pass as since
+// to wait, up to wire.PollWait, for its next change. A limit of 0 is wire.MaxThreadPage.
+func (c *Client) Thread(ctx context.Context, id string, limit int, since string) (wire.ThreadView, string, error) {
+	v := url.Values{}
+	if limit > 0 {
+		v.Set("limit", strconv.Itoa(limit))
+	}
+	if since != "" {
+		v.Set("since", since)
+	}
+	path := "/v1/threads/" + url.PathEscape(id)
+	if len(v) > 0 {
+		path += "?" + v.Encode()
+	}
+	var out wire.ThreadView
+	h, err := c.exchange(ctx, http.MethodGet, path, nil, &out)
+	if err != nil {
+		return wire.ThreadView{}, "", err
+	}
+	return out, h.Get(wire.VersionHeader), nil
+}
+
+// Post is a person's message into a thread. The daemon refuses it from a registered session.
+func (c *Client) Post(ctx context.Context, thread string, r wire.PersonPostRequest) ([]wire.Message, error) {
+	var out []wire.Message
+	err := c.do(ctx, http.MethodPost, "/v1/threads/"+url.PathEscape(thread)+"/post", r, &out)
+	return out, err
+}
+
+// Mute mutes or unmutes a thread or a session. The daemon refuses it from a registered session.
+func (c *Client) Mute(ctx context.Context, r wire.MuteRequest) error {
+	return c.do(ctx, http.MethodPost, "/v1/mute", r, nil)
+}
+
+func threadsQuery(session, before string, limit int) string {
+	v := url.Values{}
+	if session != "" {
+		v.Set("session", session)
+	}
+	if before != "" {
+		v.Set("before", before)
+	}
+	if limit > 0 {
+		v.Set("limit", strconv.Itoa(limit))
+	}
+	if len(v) == 0 {
+		return ""
+	}
+	return "?" + v.Encode()
 }
 
 // Identity picks the variables the daemon names (wire.Config.IdentityVars) out of environ, which is

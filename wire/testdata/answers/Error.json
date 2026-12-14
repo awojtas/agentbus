@@ -12,7 +12,8 @@
       ],
       "harness": "harness",
       "status": "sessionstatus",
-      "lastSeen": "2026-01-02T03:04:05Z"
+      "lastSeen": "2026-01-02T03:04:05Z",
+      "muted": true
     }
   ]
 }

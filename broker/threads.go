@@ -1,0 +1,273 @@
+package broker
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/awojtas/agentbus/v2/wire"
+)
+
+const defaultThreadPage = 50
+
+// muteReason is the reason a message waiting when its thread or session was muted fails with.
+const muteReason = "a person muted it before it was delivered"
+
+func pageSize(limit, def int) int {
+	if limit <= 0 {
+		return def
+	}
+	return min(limit, wire.MaxThreadPage)
+}
+
+// named finds the one session, live or gone, whose ID, title or host/title is name.
+func (s *Store) named(ctx context.Context, q querier, name string) (wire.Session, error) {
+	if name == "" {
+		return wire.Session{}, refuse(wire.ErrBadRequest, "no session named")
+	}
+	return s.one(ctx, q, fmt.Sprintf("session is %q", name), "name one by host/title",
+		`id = ? OR title = ? OR host || '/' || title = ?`, name, name, name)
+}
+
+// threads lists a page of threads, newest activity first: those session (an ID, title or
+// host/title) is in when it is set, and those older than before, a page's Next, when it is set.
+func (s *Store) threads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
+	var after int64
+	if before != "" {
+		var err error
+		if after, err = strconv.ParseInt(before, 10, 64); err != nil || after <= 0 {
+			return wire.ThreadPage{}, refuse(wire.ErrBadRequest, "malformed before %q", before)
+		}
+	}
+	id := ""
+	if session != "" {
+		sess, err := s.named(ctx, s.db, session)
+		if err != nil {
+			return wire.ThreadPage{}, err
+		}
+		id = sess.ID
+	}
+	limit = pageSize(limit, defaultThreadPage)
+	// One more than the page, to know whether there is a next.
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM threads
+		WHERE last > 0 AND (? = '' OR a = ? OR b = ?) AND (? = 0 OR last < ?)
+		ORDER BY last DESC LIMIT ?`, id, id, id, after, after, limit+1)
+	if err != nil {
+		return wire.ThreadPage{}, err
+	}
+	var ids []string
+	for rows.Next() {
+		var th string
+		if err := rows.Scan(&th); err != nil {
+			rows.Close()
+			return wire.ThreadPage{}, err
+		}
+		ids = append(ids, th)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return wire.ThreadPage{}, err
+	}
+	page := wire.ThreadPage{Threads: []wire.Thread{}}
+	for i, th := range ids {
+		if i == limit {
+			break
+		}
+		t, last, err := s.summary(ctx, th)
+		if err != nil {
+			return wire.ThreadPage{}, err
+		}
+		page.Threads = append(page.Threads, t)
+		if i == limit-1 && len(ids) > limit {
+			page.Next = strconv.FormatInt(last, 10)
+		}
+	}
+	return page, nil
+}
+
+// summary is thread id as a list shows it, and the seq of its newest message.
+func (s *Store) summary(ctx context.Context, id string) (wire.Thread, int64, error) {
+	t := wire.Thread{ID: id}
+	var a, b string
+	var created, last int64
+	err := s.db.QueryRowContext(ctx, `SELECT a, b, created, muted, last FROM threads WHERE id = ?`, id).
+		Scan(&a, &b, &created, &t.Muted, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, 0, refuse(wire.ErrUnknownThread, "no thread %q", id)
+	} else if err != nil {
+		return t, 0, err
+	}
+	t.Created = fromNanos(created)
+	if t.A, err = s.party(ctx, a); err != nil {
+		return t, 0, err
+	}
+	if t.B, err = s.party(ctx, b); err != nil {
+		return t, 0, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE thread = ?`, id).Scan(&t.Messages); err != nil {
+		return t, 0, err
+	}
+	if t.Last, err = scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE seq = ?`, last)); err != nil {
+		return t, 0, err
+	}
+	return t, last, nil
+}
+
+func (s *Store) party(ctx context.Context, id string) (wire.Party, error) {
+	sess, err := s.session(ctx, s.db, id, wire.ErrNotFound)
+	if err != nil {
+		return wire.Party{}, err
+	}
+	return wire.Party{ID: sess.ID, Host: sess.Host, Title: sess.Title, Muted: sess.Muted}, nil
+}
+
+// thread is thread id with its newest limit messages, oldest first.
+func (s *Store) thread(ctx context.Context, id string, limit int) (wire.ThreadView, error) {
+	t, _, err := s.summary(ctx, id)
+	if err != nil {
+		return wire.ThreadView{}, err
+	}
+	msgs, err := s.queryMessages(ctx, `WHERE seq IN (SELECT seq FROM messages WHERE thread = ? ORDER BY seq DESC LIMIT ?)
+		ORDER BY seq`, id, pageSize(limit, wire.MaxThreadPage))
+	if err != nil {
+		return wire.ThreadView{}, err
+	}
+	return wire.ThreadView{Thread: t, Messages: msgs}, nil
+}
+
+// post stores a person's message into thread, to the participant p.To names or to both, queued.
+// A person's post skips the rate limits, the turn cap and mutes, but not a recipient's full queue.
+func (s *Store) post(ctx context.Context, thread string, p wire.PersonPost) ([]wire.Message, error) {
+	switch {
+	case p.ID == "":
+		return nil, refuse(wire.ErrBadRequest, "a message needs an id")
+	case p.Text == "":
+		return nil, refuse(wire.ErrBadRequest, "a message needs text")
+	case len(p.Text) > wire.MaxText:
+		return nil, refuse(wire.ErrTooLarge, "text is %d bytes; the most is %d", len(p.Text), wire.MaxText)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var a, b string
+	err = tx.QueryRowContext(ctx, `SELECT a, b FROM threads WHERE id = ?`, thread).Scan(&a, &b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, refuse(wire.ErrUnknownThread, "no thread %q", thread)
+	} else if err != nil {
+		return nil, err
+	}
+	var parties []wire.Session
+	for _, id := range []string{a, b} {
+		sess, err := s.session(ctx, tx, id, wire.ErrUnknownTo)
+		if err != nil {
+			return nil, err
+		}
+		if p.To == "" || p.To == sess.ID || p.To == sess.Title || p.To == sess.Host+"/"+sess.Title {
+			parties = append(parties, sess)
+		}
+	}
+	ids := []string{p.ID}
+	switch {
+	case len(parties) == 0:
+		return nil, refuse(wire.ErrUnknownTo, "thread %s is between two other sessions than %q", thread, p.To)
+	case len(parties) == 2 && p.To != "":
+		e := refuse(wire.ErrAmbiguous, "both of thread %s's sessions are %q; name one by host/title", thread, p.To)
+		e.Candidates = parties
+		return nil, e
+	case len(parties) == 2:
+		ids = []string{p.ID + "-1", p.ID + "-2"}
+	}
+
+	if out, done, err := s.posted(ctx, tx, ids); done || err != nil {
+		return out, err
+	}
+	t := now()
+	var out []wire.Message
+	for i, to := range parties {
+		if err := checkQueue(ctx, tx, to); err != nil {
+			return nil, err
+		}
+		m := wire.Message{
+			ID: ids[i], Thread: thread, FromTitle: wire.Person, Person: true,
+			To: to.ID, ToHost: to.Host, ToTitle: to.Title,
+			Kind: wire.KindMessage, Text: p.Text, State: wire.StateQueued,
+			Sent: fromNanos(t), Updated: fromNanos(t),
+		}
+		if err := insert(ctx, tx, m, t); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, tx.Commit()
+}
+
+// posted is the person's messages with ids when they are already stored, so a repeated post is the
+// same post. An id an agent's message has is refused.
+func (s *Store) posted(ctx context.Context, tx *sql.Tx, ids []string) ([]wire.Message, bool, error) {
+	var out []wire.Message
+	for _, id := range ids {
+		m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE id = ?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			return nil, false, err
+		}
+		if !m.Person {
+			return nil, false, refuse(wire.ErrBadRequest, "message id %q is already used", id)
+		}
+		out = append(out, m)
+	}
+	return out, len(out) > 0, nil
+}
+
+// mute mutes or unmutes a thread or a session. Muting fails the agents' messages still waiting on
+// it, since they would otherwise be delivered after it.
+func (s *Store) mute(ctx context.Context, m wire.Mute) error {
+	if (m.Thread == "") == (m.Session == "") {
+		return refuse(wire.ErrBadRequest, "mute exactly one of a thread and a session")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := now()
+	waiting := `UPDATE messages SET state = ?, reason = ?, updated = ? WHERE state = ? AND person = 0 AND `
+	if m.Thread != "" {
+		res, err := tx.ExecContext(ctx, `UPDATE threads SET muted = ? WHERE id = ?`, m.Muted, m.Thread)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return refuse(wire.ErrUnknownThread, "no thread %q", m.Thread)
+		}
+		if m.Muted {
+			if _, err := tx.ExecContext(ctx, waiting+`thread = ?`, string(wire.StateFailed), muteReason, t,
+				string(wire.StateQueued), m.Thread); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
+	sess, err := s.named(ctx, tx, m.Session)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET muted = ? WHERE id = ?`, m.Muted, sess.ID); err != nil {
+		return err
+	}
+	if m.Muted {
+		if _, err := tx.ExecContext(ctx, waiting+`(from_id = ? OR to_id = ?)`, string(wire.StateFailed), muteReason, t,
+			string(wire.StateQueued), sess.ID, sess.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

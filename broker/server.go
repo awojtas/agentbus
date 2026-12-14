@@ -41,6 +41,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/send", s.handleSend)
 	mux.HandleFunc("POST /v1/inbox", s.handleInbox)
 	mux.HandleFunc("PUT /v1/messages/{id}/state", s.handleState)
+	mux.HandleFunc("GET /v1/threads", s.handleThreads)
+	mux.HandleFunc("GET /v1/threads/{id}", s.handleThread)
+	mux.HandleFunc("POST /v1/threads/{id}/post", s.handlePost)
+	mux.HandleFunc("POST /v1/mute", s.handleMute)
 	return httpx.Protocol(mux)
 }
 
@@ -77,17 +81,9 @@ func (s *Server) handlePending(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ver, changed := s.changes.current()
-	if v := r.URL.Query().Get("since"); v != "" {
-		since, err := strconv.ParseUint(v, 10, 64)
-		if err != nil {
-			httpx.Error(w, refuse(wire.ErrBadRequest, "malformed since %q", v))
-			return
-		}
-		if since == ver && !s.wait(r.Context(), changed, s.pollWait) {
-			return
-		}
-		ver, _ = s.changes.current()
+	ver, ok := s.awaitChange(w, r)
+	if !ok {
+		return
 	}
 	msgs, err := s.store.pending(r.Context(), h)
 	if err != nil {
@@ -96,6 +92,27 @@ func (s *Server) handlePending(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set(wire.VersionHeader, strconv.FormatUint(ver, 10))
 	httpx.JSON(w, http.StatusOK, msgs)
+}
+
+// awaitChange holds a request carrying since, the VersionHeader of an earlier answer, for up to
+// pollWait until the change counter moves past it, and returns the counter to answer with. It
+// answers a malformed since itself, and returns false then or when the request ends first.
+func (s *Server) awaitChange(w http.ResponseWriter, r *http.Request) (uint64, bool) {
+	ver, changed := s.changes.current()
+	v := r.URL.Query().Get("since")
+	if v == "" {
+		return ver, true
+	}
+	since, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		httpx.Error(w, refuse(wire.ErrBadRequest, "malformed since %q", v))
+		return 0, false
+	}
+	if since == ver && !s.wait(r.Context(), changed, s.pollWait) {
+		return 0, false
+	}
+	ver, _ = s.changes.current()
+	return ver, true
 }
 
 // wait waits for changed or d, and reports false if ctx ended first.
@@ -178,6 +195,82 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.setState(r.Context(), r.PathValue("id"), u.State, u.Reason); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	s.changes.bump()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// limit reads the limit query parameter, answering a malformed one itself.
+func limit(w http.ResponseWriter, r *http.Request) (int, bool) {
+	v := r.URL.Query().Get("limit")
+	if v == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		httpx.Error(w, refuse(wire.ErrBadRequest, "malformed limit %q", v))
+		return 0, false
+	}
+	return n, true
+}
+
+func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
+	n, ok := limit(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	page, err := s.store.threads(r.Context(), q.Get("session"), q.Get("before"), n)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, page)
+}
+
+// handleThread answers one thread, held as handlePending is when it carries since.
+func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
+	n, ok := limit(w, r)
+	if !ok {
+		return
+	}
+	ver, ok := s.awaitChange(w, r)
+	if !ok {
+		return
+	}
+	v, err := s.store.thread(r.Context(), r.PathValue("id"), n)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	w.Header().Set(wire.VersionHeader, strconv.FormatUint(ver, 10))
+	httpx.JSON(w, http.StatusOK, v)
+}
+
+// handlePost stores a person's post and answers at once: a person watches the thread for the
+// result rather than waiting on it.
+func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
+	var p wire.PersonPost
+	if !httpx.Decode(w, r, &p) {
+		return
+	}
+	msgs, err := s.store.post(r.Context(), r.PathValue("id"), p)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	s.changes.bump()
+	httpx.JSON(w, http.StatusOK, msgs)
+}
+
+func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
+	var m wire.Mute
+	if !httpx.Decode(w, r, &m) {
+		return
+	}
+	if err := s.store.mute(r.Context(), m); err != nil {
 		httpx.Error(w, err)
 		return
 	}

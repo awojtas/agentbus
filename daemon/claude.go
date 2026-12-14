@@ -215,7 +215,7 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) error
 	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": h.ClaudeToken})
 	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
 	content := fmt.Sprintf("<cross-session-message from=%s from-name=%s>\n%s\n</cross-session-message>",
-		attr(from), attr(m.FromHost+"/"+m.FromTitle), escapeBody(frame(m)))
+		attr(from), attr(sender(m)), escapeBody(frame(m)))
 	user, _ := json.Marshal(map[string]any{
 		"msgV":     1,
 		"msg_id":   m.ID,
@@ -237,10 +237,24 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) error
 	return nil
 }
 
-// frame is how a message reads in the recipient: marked as from another agent, with how to reply.
+// frame is how a message reads in the recipient: marked as from another agent, or from a person,
+// with how to reply. A reply on a thread goes to its other agent, never to the person, who reads the
+// thread instead.
 func frame(m wire.Message) string {
+	if m.Person {
+		return fmt.Sprintf("[message from a person, who reads this thread · thread %s · agentbus reply %s \"…\" "+
+			"goes to the other agent in it]\n%s", m.Thread, m.Thread, m.Text)
+	}
 	return fmt.Sprintf("[agent message from %s/%s · thread %s · reply: agentbus reply %s \"…\"]\n%s",
 		m.FromHost, m.FromTitle, m.Thread, m.Thread, m.Text)
+}
+
+// sender is who a message is from, as its recipient is told.
+func sender(m wire.Message) string {
+	if m.Person {
+		return "a person"
+	}
+	return m.FromHost + "/" + m.FromTitle
 }
 
 func attr(s string) string {

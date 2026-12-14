@@ -66,3 +66,29 @@ func (b *Broker) Inbox(ctx context.Context, l wire.Lookup) ([]wire.Message, erro
 func (b *Broker) SetState(ctx context.Context, id string, u wire.StateUpdate) error {
 	return b.c.do(ctx, http.MethodPut, "/v1/messages/"+url.PathEscape(id)+"/state", u, nil)
 }
+
+// Threads lists a page of threads, newest activity first: those session is in when it is set, and
+// those after the page whose Next is before when it is set. A limit of 0 is the broker's default.
+func (b *Broker) Threads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
+	var out wire.ThreadPage
+	err := b.c.do(ctx, http.MethodGet, "/v1/threads"+threadsQuery(session, before, limit), nil, &out)
+	return out, err
+}
+
+// Thread returns thread id's newest limit messages, and the version to pass as since to wait for
+// its next change.
+func (b *Broker) Thread(ctx context.Context, id string, limit int, since string) (wire.ThreadView, string, error) {
+	return b.c.Thread(ctx, id, limit, since)
+}
+
+// Post is a person's message into thread.
+func (b *Broker) Post(ctx context.Context, thread string, p wire.PersonPost) ([]wire.Message, error) {
+	var out []wire.Message
+	err := b.c.do(ctx, http.MethodPost, "/v1/threads/"+url.PathEscape(thread)+"/post", p, &out)
+	return out, err
+}
+
+// Mute mutes or unmutes a thread or a session.
+func (b *Broker) Mute(ctx context.Context, m wire.Mute) error {
+	return b.c.do(ctx, http.MethodPost, "/v1/mute", m, nil)
+}

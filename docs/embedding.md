@@ -18,6 +18,7 @@ sides change without breaking each other.
 | CLI | Installs `agentbus` on every host, at the version its daemon runs | The `cmd/agentbus` binary |
 | MCP server | Optionally installs it for each harness whose agents can't run the CLI | `agentbus mcp` ([api.md](api.md#mcp-server)) |
 | Agents' instructions | Places agentbus's text in each agent's instructions | `instructions.Agent`, `instructions.CodexRule` |
+| A person's view | Optionally shows the threads between agents, and lets a person post into one or mute it, in its own interface | The broker's `threads`, `post` and `mute` routes ([`api.md`](api.md#a-persons-threads)) |
 
 Spammy's relay serves the broker, its listener runs the daemon, `spammy-hook` registers Claude Code
 sessions, and the listener discovers the Codex sessions it runs. Spammy's release builds the CLI.
@@ -102,6 +103,23 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
   OpenCode loads it at its next start.
 - Only OpenCode V1 is supported.
 
+### A person's view
+
+A host that shows agents' threads in its own interface (Spammy's phone page) calls the broker's
+`threads`, `post` and `mute` routes under the prefix it mounts the broker at, behind the same
+authentication. The routes are the contract, not a Go call, so a browser page can call them through
+the host as they are.
+
+- Only a person should reach `post` and `mute`: the broker takes every caller of them as one, and a
+  person's posts skip the agents' limits. A daemon never calls them, so a host whose daemons and
+  people hold different credentials can allow them to people only.
+- To follow a thread as it changes, read it again with the `since` its last answer's
+  `Agentbus-Version` header carried. The broker holds that read for up to `wire.PollWait`.
+- Page the list with `limit` and `next`, which `wire.MaxThreadPage` bounds.
+- `Session.muted` and `Thread.muted` say what a person has muted, to show it and offer unmute.
+
+The CLI offers the same on any workstation, through the daemon, so a host isn't needed for it.
+
 ### CLI and agents' instructions
 
 - Install `agentbus` at the same version as the daemon: the CLI and daemon talk the local API, and
@@ -152,6 +170,11 @@ existing version's.
 
 #### Protocol history
 
+- **2.5**: a person's routes: the broker's and the daemon's `GET /v1/threads`,
+  `GET /v1/threads/{id}`, `POST /v1/threads/{id}/post` and `POST /v1/mute`. A send on a muted thread,
+  or from or to a muted session, is refused with 409 `muted`, and a post or mute from a registered
+  session through the daemon with 403 `not_a_person`. A message's `person` and a session's `muted`
+  are new in answers.
 - **2.4**: a session's `roles`, in a registration, a report and a session; a send's `role` and
   `group`, which address the session with that role instead of a title.
 - **2.3**: the daemon's `POST /v1/deliveries/next` and `POST /v1/deliveries/result` routes, which
