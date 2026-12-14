@@ -35,7 +35,8 @@ protocol minor can come in any release.
 
 ## Checking what each piece speaks
 
-- **CLI:** `agentbus version` reports the release the CLI on `PATH` was built from.
+- **CLI:** `agentbus version` reports the release the CLI on `PATH` was built from, and its
+  protocol.
 - **Daemon:** `agentbus status`, from inside an agent session, reports the daemon's host and
   protocol beside the CLI's. If the daemon refuses the CLI, status stops at the daemon and says so.
 - **Broker:** it has no version route. Its release is the one the host's server was built from
@@ -83,13 +84,15 @@ change the promised Go API. A host that embeds agentbus:
 
 ## When they don't match
 
-Sends fail with a `protocol` error, or `agentbus status` stops early. Bring the side that is behind up to
-the other where you can. Where you can't yet, as when the host's pin hasn't moved, bring the CLI to
-the daemon's release instead. Never roll the broker back: its store migrates forward only.
+Sends fail with a `protocol` error, or `agentbus status` stops early. When the CLI and the daemon
+don't match, every command says which of them is older, what each speaks, and what to update. Bring
+the side that is behind up to the other where you can. Where you can't yet, as when the host's pin
+hasn't moved, bring the CLI to the daemon's release instead. Never roll the broker back: its store migrates forward only.
 
 | `agentbus status` stops at | Meaning | Do |
 |---|---|---|
-| The daemon, saying it doesn't speak the CLI's protocol | The CLI is ahead of the daemon, more than one minor behind it, or on another major | Install the CLI from the release the daemon runs (inside a host: its pin). If the host hasn't moved to a newer release yet, keep that CLI, and any newer copy off `PATH`, until it does |
+| The daemon, saying the daemon is older than the CLI | The CLI is ahead of the daemon, by a minor or a major | Update what runs the daemon: deploy the host's newer pin (step 2), or on its own, run `agentbus daemon install` again from the newer CLI. Until then, install the CLI from the release the daemon runs (inside a host: its pin), and keep any newer copy off `PATH` |
+| The daemon, saying the CLI is older than the daemon | The CLI is more than one minor behind the daemon, or on an older major | Install the CLI from the release the daemon runs (step 3) |
 | The broker, quoting a `protocol` error | The daemon is ahead of the broker, more than one minor behind it, or on another major | Bring the behind side up: deploy the broker at the daemon's release (step 1), or this workstation's daemon at the broker's (step 2) |
 
 Installing a particular CLI release from npm: `npm i -g @grainboxlimited/agentbus@<version>`, with

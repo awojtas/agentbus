@@ -605,3 +605,34 @@ func TestRegistrationBoundsRoles(t *testing.T) {
 		}
 	}
 }
+
+// /v1/config answers a caller of any protocol, so a CLI the daemon can't speak to can still learn
+// which side is older; every other route still refuses it.
+func TestConfigAnswersAnyProtocol(t *testing.T) {
+	srv := httptest.NewServer((&daemon{cfg: Config{Host: "h1", IdentityVars: []string{idVar}}}).handler())
+	t.Cleanup(srv.Close)
+	get := func(path, proto string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		req.Header.Set(wire.ProtocolHeader, proto)
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp
+	}
+	for _, proto := range []string{"1.0", "99.7", ""} {
+		resp := get("/v1/config", proto)
+		var cfg wire.Config
+		if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil || resp.StatusCode != http.StatusOK ||
+			cfg.Protocol != wire.ProtocolVersion || cfg.Host != "h1" {
+			t.Errorf("config at protocol %q = %d %+v (%v)", proto, resp.StatusCode, cfg, err)
+		}
+		resp = get("/v1/sessions", proto)
+		var we wire.Error
+		if err := json.NewDecoder(resp.Body).Decode(&we); err != nil || we.Code != wire.ErrProtocol {
+			t.Errorf("sessions at protocol %q = %d %+v (%v), want refused", proto, resp.StatusCode, we, err)
+		}
+	}
+}

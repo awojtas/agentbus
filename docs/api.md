@@ -23,8 +23,11 @@ answer. A loopback request without the right token is 401 `unauthorized`.
 ## Local API (CLI and plugins to the daemon)
 
 Every request carries `Agentbus-Protocol: <major.minor>`. The daemon accepts its own major version at
-its own minor or the one before, and otherwise answers 400 with code `protocol`. Errors are a
-`wire.Error` body with a 4xx or 5xx status.
+its own minor or the one before, and otherwise answers 400 with code `protocol`, except at
+`GET /v1/config`: that answers whatever protocol the caller sends, in the same shape on every major,
+so a CLI the daemon refuses can still read the daemon's protocol and say which side is older. (A
+daemon from before this refuses it too; the CLI then reads the protocol from the refusal's message.)
+Errors are a `wire.Error` body with a 4xx or 5xx status.
 
 A caller identifies itself with `from`, a `wire.Identity`: the values of the environment variables
 `GET /v1/config` names. The daemon resolves it to a registered session, or answers 403
@@ -258,7 +261,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `daemon join [--host NAME] <token>` | Checks the broker in the token takes it, then saves it with this workstation's host name (default: the machine's name) for `agentbus daemon` |
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted |
 | `daemon install`, `daemon uninstall` | As `broker install`, for `agentbus daemon` (`agentbus-daemon`). Refused before `daemon join` |
-| `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
+| `version` | This build's version, the release's tag or `dev`, and the protocol it speaks: `v2.3.0 (protocol 2.4)`. `--json` prints `{version, protocol}`. Doesn't need the daemon |
 | `threads [--session S] [--limit N] [--before C]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted`, and the newest message's sender and first line. A page with more after it ends with the command that gets it |
 | `thread <thread> [--limit N]` | One thread's messages, oldest first: each one's time, sender and recipient, state (and reason), and text |
 | `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |

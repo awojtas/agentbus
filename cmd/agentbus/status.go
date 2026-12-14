@@ -82,12 +82,19 @@ func (c *cli) check(r *statusReport) int {
 	case errors.Is(err, client.ErrNotRunning):
 		return fail(exitNotRunning, "%v: start it", client.ErrNotRunning)
 	case errors.As(err, &we) && we.Code == wire.ErrProtocol:
-		return fail(exitRefused, "the daemon doesn't speak this CLI's protocol %s (%s): update agentbus so the CLI and the daemon match",
-			wire.ProtocolVersion, we.Message)
+		// A daemon from before /v1/config answered any protocol.
+		r.DaemonProtocol = daemonProtocol(ctx, cl)
+		if m := protocolMismatch(r.DaemonProtocol); m != "" {
+			return fail(exitRefused, "%s", m)
+		}
+		return fail(exitRefused, "the daemon refused this CLI's protocol %s: %s", wire.ProtocolVersion, we.Message)
 	case err != nil:
 		return fail(exitRefused, "the daemon didn't answer: %v", err)
 	}
 	r.Host, r.DaemonProtocol = cfg.Host, cfg.Protocol
+	if m := protocolMismatch(cfg.Protocol); m != "" {
+		return fail(exitRefused, "%s", m)
+	}
 
 	sessions, err := cl.Sessions(ctx)
 	if err != nil {

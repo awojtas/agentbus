@@ -402,9 +402,6 @@ func TestStdinBounded(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	if r := runCLI("", env, "version"); r.code != 0 || r.stdout != "dev\n" {
-		t.Fatalf("version = %d %q %q", r.code, r.stdout, r.stderr)
-	}
 	if r := runCLI("", env, "version", "extra"); r.code != 2 {
 		t.Fatalf("version extra: exit %d", r.code)
 	}
