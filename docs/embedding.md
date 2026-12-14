@@ -26,7 +26,7 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 | Package | Promised |
 |---|---|
-| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions` |
+| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Limits` |
 | `daemon` | `Run`, `Config` |
 | `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
 | `local` | `Dir`, `Client`, `Listen`, `ErrNotRunning`, `ErrBlocked`, `ErrLocked` |
@@ -44,6 +44,8 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
   messages.
 - Mount `Handler` under a prefix with the prefix stripped (Spammy: `/bus`), and authenticate every
   request before it reaches the handler. The broker trusts the host name in each path.
+- Optionally, change the runaway-traffic limits ([`api.md`](api.md#local-api-cli-and-plugins-to-the-daemon))
+  with `Store.SetLimits` before serving. A field left zero keeps its default.
 - Deploy a new broker before, or with, the daemons that talk to it (see
   [Versions running together](#versions-running-together)).
 
@@ -134,6 +136,8 @@ existing version's.
 
 #### Protocol history
 
+- **2.2**: a send past a sender's or a pair's rate is refused with 429 `sender_rate_limited` or
+  `pair_rate_limited`, and a reply on a thread at its turn cap with 409 `thread_turn_limit`.
 - **2.1**: a send to a recipient with `wire.MaxQueued` messages already queued is refused with
   429 `queue_full`.
 - **2.0**: sessions are peers. Removed the `POST /v1/children` route from the daemon and the

@@ -63,6 +63,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
 		case req.Thread == "nope":
 			reply(404, wire.Error{Code: wire.ErrUnknownThread, Message: "no thread nope"})
+		case req.Thread == "capped":
+			reply(409, wire.Error{Code: wire.ErrThreadTurns, Message: "thread capped has reached its limit of 50 messages"})
 		default:
 			th := req.Thread
 			if th == "" {
@@ -184,6 +186,11 @@ func TestReply(t *testing.T) {
 	r = runCLI("", env, "reply", "nope", "ok")
 	if r.code != 1 || r.stderr != "no thread nope\n" {
 		t.Fatalf("reply unknown = %d %q", r.code, r.stderr)
+	}
+	// A runaway-traffic refusal is shown as the broker words it.
+	r = runCLI("", env, "reply", "capped", "ok")
+	if r.code != 1 || r.stderr != "thread capped has reached its limit of 50 messages\n" {
+		t.Fatalf("reply to a capped thread = %d %q", r.code, r.stderr)
 	}
 }
 

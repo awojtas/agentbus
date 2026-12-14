@@ -10,7 +10,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.1"
+const ProtocolVersion = "2.2"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -181,6 +181,13 @@ const (
 	ErrUnsupported ErrorCode = "unsupported"
 	// ErrQueueFull is a recipient that already has MaxQueued messages waiting to be delivered.
 	ErrQueueFull ErrorCode = "queue_full"
+	// ErrSenderRate is a sender that has sent as many messages in the last minute as the broker allows.
+	ErrSenderRate ErrorCode = "sender_rate_limited"
+	// ErrPairRate is two sessions that have exchanged, both ways, as many messages in the last minute
+	// as the broker allows.
+	ErrPairRate ErrorCode = "pair_rate_limited"
+	// ErrThreadTurns is a reply on a thread that already holds as many messages as the broker allows.
+	ErrThreadTurns ErrorCode = "thread_turn_limit"
 	// ErrInternal is a failure on the answering end; its detail is in that end's log.
 	ErrInternal ErrorCode = "internal"
 )

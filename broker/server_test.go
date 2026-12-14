@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -138,5 +139,48 @@ func TestRefusesAnotherProtocolVersion(t *testing.T) {
 	s.Handler().ServeHTTP(rec, req)
 	if rec.Code != 400 {
 		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+}
+
+// pingPong has a and b reply to each other on one thread until the broker refuses one, and returns
+// how many messages went through and the refusal.
+func pingPong(t *testing.T, b *client.Broker) (int, *wire.Error) {
+	t.Helper()
+	ctx := context.Background()
+	m, err := b.Send(ctx, wire.Post{ID: "m0", From: "a", To: "bob", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := []string{"b", "a"}
+	for i := 1; i < 1000; i++ {
+		_, err := b.Send(ctx, wire.Post{ID: fmt.Sprintf("m%d", i), From: from[i%2], Thread: m.Thread, Text: "and another thing"})
+		var we *wire.Error
+		if errors.As(err, &we) {
+			return i, we
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("nothing stopped two sessions replying to each other")
+	return 0, nil
+}
+
+func TestTwoSessionsReplyingAreStoppedByTheirPairRate(t *testing.T) {
+	s, b := newServer(t)
+	s.sendWait = time.Millisecond
+	n, we := pingPong(t, b)
+	if we.Code != wire.ErrPairRate || n != defaultLimits.PairPerMinute {
+		t.Fatalf("stopped after %d by %s (%s), want after %d by %s", n, we.Code, we.Message, defaultLimits.PairPerMinute, wire.ErrPairRate)
+	}
+}
+
+func TestTwoSessionsReplyingAreStoppedByTheThreadCap(t *testing.T) {
+	s, b := newServer(t)
+	s.sendWait = time.Millisecond
+	s.store.SetLimits(Limits{PairPerMinute: 1000, SenderPerMinute: 1000})
+	n, we := pingPong(t, b)
+	if we.Code != wire.ErrThreadTurns || n != defaultLimits.ThreadTurns {
+		t.Fatalf("stopped after %d by %s (%s), want after %d by %s", n, we.Code, we.Message, defaultLimits.ThreadTurns, wire.ErrThreadTurns)
 	}
 }
