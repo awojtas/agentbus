@@ -129,6 +129,10 @@ func run(ref, apidiff string) ([]string, string, error) {
 		if _, err := os.Stat(filepath.Join(old, pkg)); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
+		if _, err := os.Stat(pkg); errors.Is(err, os.ErrNotExist) {
+			breaks = append(breaks, pkg+": package removed")
+			continue
+		}
 		exp := filepath.Join(tmp, pkg+".exp")
 		if _, err := command(old, apidiff, "-w", exp, module+"/"+pkg); err != nil {
 			return nil, "", err

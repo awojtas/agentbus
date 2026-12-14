@@ -62,14 +62,16 @@ func TestSaysBreaking(t *testing.T) {
 // The list the check enforces is the one docs/embedding.md promises: each package's row names, in
 // backticks, exactly the identifiers listed for it here.
 func TestPromiseMatchesEmbeddingDoc(t *testing.T) {
-	doc, err := os.ReadFile("../../docs/embedding.md")
+	raw, err := os.ReadFile("../../docs/embedding.md")
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows checks the doc out with CRLF line endings.
+	doc := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	row := regexp.MustCompile("(?m)^\\| `([a-z]+)` \\| (.*) \\|$")
 	tick := regexp.MustCompile("`([^`]+)`")
 	seen := map[string]bool{}
-	for _, m := range row.FindAllStringSubmatch(string(doc), -1) {
+	for _, m := range row.FindAllStringSubmatch(doc, -1) {
 		pkg := m[1]
 		names, ok := promise[pkg]
 		if !ok {
