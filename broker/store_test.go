@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -340,4 +341,43 @@ func TestMigrateDropsParentAndUrgent(t *testing.T) {
 		t.Fatalf("after migrating, m1 = %+v, %v", m, err)
 	}
 	send(t, s, "b", wire.SendRequest{ID: "m2", Thread: "t1", Text: "hi back"})
+}
+
+func TestSendRefusesAFullQueue(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host1", "b", "beta")
+	register(t, s, "host1", "c", "gamma")
+	first := send(t, s, "a", wire.SendRequest{ID: "q0", To: "beta", Text: "x"})
+	for i := 1; i < wire.MaxQueued; i++ {
+		send(t, s, "a", wire.SendRequest{ID: fmt.Sprintf("q%d", i), To: "beta", Text: "x"})
+	}
+
+	full := func(req wire.SendRequest) error {
+		_, err := s.send(ctx, "c", req)
+		return err
+	}
+	if c := code(t, full(wire.SendRequest{ID: "over", To: "beta", Text: "x"})); c != wire.ErrQueueFull {
+		t.Fatalf("send %d: %s", wire.MaxQueued+1, c)
+	}
+	// A reply counts toward the same queue.
+	if _, err := s.send(ctx, "a", wire.SendRequest{ID: "over", Thread: first.Thread, Text: "x"}); err == nil || code(t, err) != wire.ErrQueueFull {
+		t.Fatalf("reply to a full queue: %v", err)
+	}
+	// A repeated ID is the stored message, not a new one.
+	if again := send(t, s, "a", wire.SendRequest{ID: "q0", To: "beta", Text: "x"}); again.ID != "q0" {
+		t.Fatalf("repeat: %+v", again)
+	}
+	// Other recipients aren't affected.
+	send(t, s, "a", wire.SendRequest{ID: "other", To: "gamma", Text: "x"})
+
+	// Any result other than queued frees a place.
+	if err := s.setState(ctx, "q0", wire.StateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+	send(t, s, "c", wire.SendRequest{ID: "after", To: "beta", Text: "x"})
+	if c := code(t, full(wire.SendRequest{ID: "over2", To: "beta", Text: "x"})); c != wire.ErrQueueFull {
+		t.Fatalf("send past the limit again: %s", c)
+	}
 }

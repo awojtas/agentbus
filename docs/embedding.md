@@ -132,6 +132,8 @@ existing version's.
 
 #### Protocol history
 
+- **2.1**: a send to a recipient with `wire.MaxQueued` messages already queued is refused with
+  429 `queue_full`.
 - **2.0**: sessions are peers. Removed the `POST /v1/children` route from the daemon and the
   broker, `parentId` from a registration and a session, `urgent` from a send and a message, and
   the `completion` and `progress` values of `kind` (now only `message`; any other is 400

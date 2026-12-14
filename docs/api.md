@@ -60,6 +60,9 @@ Sessions the host lists (`Config.Discover`) are taken as titled.
 - `thread` instead of `to` replies on that thread to its other participant; an unknown thread is
   404 `unknown_thread`.
 - Text over `wire.MaxText` bytes is 413 `too_large`. A session messaging itself is 400 `self`.
+- A recipient that already has `wire.MaxQueued` messages in state `queued` is 429 `queue_full`,
+  whether the send starts a thread or replies; it takes messages again once the daemon reports a
+  result for some. This also bounds what `pending` hands a daemon, and so its queue for that recipient.
 - `id` is the caller's, and a repeated `id` is the same message: the answer is its current state,
   and it isn't delivered twice.
 - The answer waits up to `wire.SendWait` for the delivery result. A message still waiting by then

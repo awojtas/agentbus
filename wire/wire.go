@@ -10,13 +10,17 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.0"
+const ProtocolVersion = "2.1"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
 
 // MaxText bounds a message's text in bytes.
 const MaxText = 16 << 10
+
+// MaxQueued bounds how many messages one recipient can have in state queued; a send past it is
+// refused with ErrQueueFull.
+const MaxQueued = 100
 
 // SendWait is how long a send waits for its delivery result before reporting the message as queued.
 const SendWait = 30 * time.Second
@@ -154,6 +158,8 @@ const (
 	ErrTooLarge    ErrorCode = "too_large"
 	ErrSelf        ErrorCode = "self"
 	ErrUnsupported ErrorCode = "unsupported"
+	// ErrQueueFull is a recipient that already has MaxQueued messages waiting to be delivered.
+	ErrQueueFull ErrorCode = "queue_full"
 	// ErrInternal is a failure on the answering end; its detail is in that end's log.
 	ErrInternal ErrorCode = "internal"
 )
