@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/awojtas/agentbus/v2/internal/claude"
 	"github.com/awojtas/agentbus/v2/internal/mcp"
 )
 
@@ -154,7 +157,8 @@ func tool[A any](c *cli, argv func(A) ([]string, string, error)) func(context.Co
 // server with almost none of its environment and may share it between threads, but names the
 // calling thread in each call's _meta. OpenCode names neither, and one OpenCode process runs many
 // sessions, so a call from it is refused rather than sent as whichever session the environment
-// it inherited names.
+// it inherited names. Claude Code keeps one server across /clear and /resume, so its session is
+// read again on each call.
 func callerEnv(env []string, meta json.RawMessage) ([]string, error) {
 	var m struct {
 		Codex struct {
@@ -163,16 +167,56 @@ func callerEnv(env []string, meta json.RawMessage) ([]string, error) {
 	}
 	_ = json.Unmarshal(meta, &m)
 	if t := m.Codex.ThreadID; t != "" {
-		var out []string
-		for _, kv := range env {
-			if !strings.HasPrefix(kv, "CODEX_THREAD_ID=") {
-				out = append(out, kv)
-			}
-		}
-		return append(out, "CODEX_THREAD_ID="+t), nil
+		return setenv(env, "CODEX_THREAD_ID", t), nil
 	}
 	if getenv(env, "OPENCODE") != "" && getenv(env, "OPENCODE_SESSION_ID") == "" {
 		return nil, errors.New("OpenCode doesn't tell an MCP server which session is calling; run the agentbus CLI instead")
 	}
+	if id := claudeSession(env); id != "" {
+		return setenv(env, "CLAUDE_CODE_SESSION_ID", id), nil
+	}
 	return env, nil
+}
+
+// claudeSession is the session the Claude Code process behind env holds now, from its own record,
+// sessions/<pid>.json in its configuration directory, or "" when that can't be read. The record
+// names the session after a /clear or /resume; the environment keeps the one the server started in.
+// A record for another messaging socket belongs to a process that reused the PID.
+func claudeSession(env []string) string {
+	sock := getenv(env, "CLAUDE_CODE_MESSAGING_SOCKET")
+	if sock == "" {
+		return ""
+	}
+	dir := getenv(env, "CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		dir = filepath.Join(home, ".claude")
+	}
+	f, err := os.Open(filepath.Join(dir, "sessions", strconv.Itoa(claude.PID(sock, getppid))+".json"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var rec struct {
+		SessionID string `json:"sessionId"`
+		Socket    string `json:"messagingSocketPath"`
+	}
+	if json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&rec) != nil || rec.Socket != sock {
+		return ""
+	}
+	return rec.SessionID
+}
+
+// setenv is env with key set to val.
+func setenv(env []string, key, val string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, key+"=") {
+			out = append(out, kv)
+		}
+	}
+	return append(out, key+"="+val)
 }

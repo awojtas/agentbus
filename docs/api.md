@@ -235,6 +235,11 @@ error.
 A call identifies its session as the CLI does, from the environment the harness started the server
 with, except:
 
+- Claude Code keeps one server across `/clear` and `/resume`, which change the session it holds but
+  not the server's environment. On each call the server reads the session from Claude Code's record
+  of its process, `sessions/<pid>.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`, and uses it as
+  `CLAUDE_CODE_SESSION_ID`, the value the `SessionStart` hook sees after a `/clear`. It keeps the
+  environment's value when the record is missing or names another messaging socket.
 - Codex starts it with almost none of its environment and names the calling thread in each call's
   `_meta` (`x-codex-turn-metadata.thread_id`), which the server uses as `CODEX_THREAD_ID`.
 - OpenCode names no session, and one OpenCode process runs many, so a call from OpenCode (`OPENCODE`
