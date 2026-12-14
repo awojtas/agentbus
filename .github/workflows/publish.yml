@@ -7,8 +7,8 @@ on:
   push:
     branches: [main]
     paths: ['**', '!docs/**', '!*.md']
-  # No path filter: the test jobs are required checks, and a filtered one never reports on a
-  # docs-only PR, which then waits on it for ever.
+  # No path filter: the test jobs are required checks (docs/releasing.md), and a filtered one never
+  # reports on a docs-only PR, which then waits on it for ever.
   pull_request:
   workflow_dispatch:
 

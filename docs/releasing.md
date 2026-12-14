@@ -20,4 +20,4 @@ The next push to `main` publishes on its own. A re-run skips a version npm alrea
 
 ### Required checks
 
-On `main`, require `test`, `test-windows` and `secret-scan`.
+The repository ruleset `main: required checks` requires `test`, `test-windows` and `secret-scan` on `main` and blocks force-pushes and deletion. It doesn't require a branch to be up to date, so a merge doesn't re-run every open pull request. Auto-merge is on. To turn the gate off, find the ruleset's ID with `gh api repos/{owner}/{repo}/rulesets` and delete it with `gh api -X DELETE repos/{owner}/{repo}/rulesets/<id>`.
