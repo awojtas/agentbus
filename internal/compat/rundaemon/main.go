@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/daemon"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/daemon"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 func main() {

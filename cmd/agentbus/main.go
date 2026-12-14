@@ -19,12 +19,12 @@ import (
 	"text/tabwriter"
 	"unicode/utf8"
 
-	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/internal/claude"
-	"github.com/awojtas/agentbus/internal/endpoint"
-	"github.com/awojtas/agentbus/internal/opencode"
-	"github.com/awojtas/agentbus/local"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/internal/claude"
+	"github.com/awojtas/agentbus/v2/internal/endpoint"
+	"github.com/awojtas/agentbus/v2/internal/opencode"
+	"github.com/awojtas/agentbus/v2/local"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 const (
@@ -43,8 +43,11 @@ var getppid = os.Getppid
 const usage = `usage: agentbus <command> [flags]
 
 Commands:
-  list [--all]             the sessions you can message: host/title, harness, status
+  list [--all] [--role R] [--group G]
+                           the sessions you can message: host/title, harness, status, group, roles
   send <to> <text|->       start a thread; - reads standard input
+  send --role R [--group G] <text|->
+                           start a thread with the session that has role R
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
@@ -118,7 +121,8 @@ func (c *cli) flags(name, synopsis string) *flag.FlagSet {
 }
 
 // parse parses flags wherever they fall among the positional arguments, so `send bob hi --json`
-// works, and checks the positional count. It returns -1 when the caller should go on.
+// works, and checks the positional count unless it is negative. It returns -1 when the caller should
+// go on.
 func (c *cli) parse(fs *flag.FlagSet, args []string, positional int) ([]string, int) {
 	var pos []string
 	for {
@@ -140,12 +144,31 @@ func (c *cli) parse(fs *flag.FlagSet, args []string, positional int) ([]string, 
 		pos = append(pos, rest[0])
 		args = rest[1:]
 	}
-	if len(pos) != positional {
-		fmt.Fprintf(c.stderr, "agentbus %s: want %d argument(s), got %d\n", fs.Name(), positional, len(pos))
-		fs.Usage()
-		return nil, exitUsage
+	if positional < 0 {
+		return pos, -1
 	}
-	return pos, -1
+	return pos, c.count(fs, pos, positional)
+}
+
+// count checks there are want positional arguments, returning -1 when there are.
+func (c *cli) count(fs *flag.FlagSet, pos []string, want int) int {
+	if len(pos) == want {
+		return -1
+	}
+	return c.usage(fs, fmt.Sprintf("want %d argument(s), got %d", want, len(pos)))
+}
+
+func (c *cli) usage(fs *flag.FlagSet, problem string) int {
+	fmt.Fprintf(c.stderr, "agentbus %s: %s\n", fs.Name(), problem)
+	fs.Usage()
+	return exitUsage
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func (c *cli) version(args []string) int {
@@ -194,8 +217,10 @@ func (c *cli) openCode(args []string) int {
 }
 
 func (c *cli) list(args []string) int {
-	fs := c.flags("list", "[--all]")
+	fs := c.flags("list", "[--all] [--role R] [--group G]")
 	all := fs.Bool("all", false, "include sessions that have ended")
+	role := fs.String("role", "", "only the sessions that have this role")
+	group := fs.String("group", "", "only the sessions in this group")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
@@ -208,9 +233,10 @@ func (c *cli) list(args []string) int {
 		if err != nil {
 			return err
 		}
-		if !*all {
-			sessions = slices.DeleteFunc(sessions, func(s wire.Session) bool { return s.Status == wire.StatusGone })
-		}
+		sessions = slices.DeleteFunc(sessions, func(s wire.Session) bool {
+			return (!*all && s.Status == wire.StatusGone) || (*role != "" && !slices.Contains(s.Roles, *role)) ||
+				(*group != "" && s.Group != *group)
+		})
 		if c.json {
 			return c.printJSON(nonNil(sessions))
 		}
@@ -225,7 +251,11 @@ func (c *cli) list(args []string) int {
 			if s.Host == cfg.Host && s.ID == me {
 				you = "\t(you)"
 			}
-			fmt.Fprintf(tw, "%s/%s\t%s\t%s%s\n", s.Host, s.Title, s.Harness, s.Status, you)
+			line := fmt.Sprintf("%s/%s\t%s\t%s", s.Host, s.Title, s.Harness, s.Status)
+			if s.Group != "" || len(s.Roles) > 0 || you != "" {
+				line += "\t" + s.Group + "\t" + strings.Join(s.Roles, ",")
+			}
+			fmt.Fprintln(tw, line+you)
 		}
 		return tw.Flush()
 	})
@@ -237,16 +267,33 @@ func caller(cfg wire.Config, env []string) string {
 }
 
 func (c *cli) send(args []string, reply bool) int {
-	name, synopsis := "send", "<to> <text|->"
+	name, synopsis := "send", "<to> <text|->\n       agentbus send --role R [--group G] <text|->"
 	if reply {
 		name, synopsis = "reply", "<thread> <text|->"
 	}
 	fs := c.flags(name, synopsis)
-	pos, code := c.parse(fs, args, 2)
+	var role, group string
+	if !reply {
+		fs.StringVar(&role, "role", "", "send to the session that has this role, instead of to a title")
+		fs.StringVar(&group, "group", "", "with --role, only a session in this group")
+	}
+	// A role takes the recipient's place, so the positionals are counted once the flags are known.
+	pos, code := c.parse(fs, args, -1)
 	if code >= 0 {
 		return code
 	}
-	text := pos[1]
+	roleSet := false
+	fs.Visit(func(f *flag.Flag) { roleSet = roleSet || f.Name == "role" })
+	switch {
+	case roleSet && role == "":
+		return c.usage(fs, "--role is empty")
+	case group != "" && !roleSet:
+		return c.usage(fs, "--group narrows --role; give one")
+	}
+	if code := c.count(fs, pos, 2-btoi(roleSet)); code >= 0 {
+		return code
+	}
+	text := pos[len(pos)-1]
 	if text == "-" {
 		b, err := io.ReadAll(io.LimitReader(c.stdin, wire.MaxText+1))
 		if err != nil {
@@ -266,9 +313,12 @@ func (c *cli) send(args []string, reply bool) int {
 			return err
 		}
 		req := wire.SendRequest{ID: newID(), From: from, Kind: wire.KindMessage, Text: text}
-		if reply {
+		switch {
+		case reply:
 			req.Thread = pos[0]
-		} else {
+		case role != "":
+			req.Role, req.Group = role, group
+		default:
 			req.To = pos[0]
 		}
 		m, err := cl.Send(ctx, req)
@@ -324,11 +374,15 @@ func (c *cli) inbox(args []string) int {
 }
 
 func (c *cli) register(args []string) int {
-	fs := c.flags("register", "--harness H [--title T] [--group G] [handle flags]")
+	fs := c.flags("register", "--harness H [--title T] [--group G] [--role R]... [handle flags]")
 	var r wire.Registration
 	harness := fs.String("harness", "", "claude, codex, opencode or other (required)")
 	fs.StringVar(&r.Title, "title", "", "the session's title (default: the folder's name)")
 	fs.StringVar(&r.Group, "group", "", "the session's group")
+	fs.Func("role", "a role the session has, such as ci-engineer; repeat for more", func(v string) error {
+		r.Roles = append(r.Roles, v)
+		return nil
+	})
 	fs.StringVar(&r.Handle.ClaudeSocket, "claude-socket", "", "Claude Code's messaging socket (default for claude: $CLAUDE_CODE_MESSAGING_SOCKET)")
 	fs.StringVar(&r.Handle.ClaudeToken, "claude-token", "", "Claude Code's messaging token (default for claude: $CLAUDE_CODE_MESSAGING_TOKEN)")
 	fs.IntVar(&r.Handle.PID, "pid", 0, "the session's process ID (default for claude: this command's parent)")

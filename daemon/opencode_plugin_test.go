@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/internal/opencode"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/internal/opencode"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // pluginDriver loads the plugin in Node with a stand-in for OpenCode's client, and feeds it the

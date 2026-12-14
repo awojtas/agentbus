@@ -89,6 +89,9 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
   isn't up, whether `local.Client` or the call reported it: carry on without registering.
 - Registering again, as a resumed or compacted session does, is safe. The answer's `title` is the
   one the session got, which may carry a `-2`, `-3`… suffix.
+- Give a session its `group` (the project, say) and `roles` (what it does there, such as
+  `ci-engineer`), from a registration or `Discover`, so other agents can send to it by role
+  without knowing its title. agentbus matches them as given and reads no meaning into them.
 
 ### OpenCode
 
@@ -147,6 +150,8 @@ existing version's.
 
 #### Protocol history
 
+- **2.4**: a session's `roles`, in a registration, a report and a session; a send's `role` and
+  `group`, which address the session with that role instead of a title.
 - **2.3**: the daemon's `POST /v1/deliveries/next` and `POST /v1/deliveries/result` routes, which
   the OpenCode plugin uses.
 - **2.2**: a send past a sender's or a pair's rate is refused with 429 `sender_rate_limited` or

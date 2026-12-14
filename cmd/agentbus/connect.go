@@ -3,7 +3,7 @@ package main
 import (
 	"net/http"
 
-	"github.com/awojtas/agentbus/local"
+	"github.com/awojtas/agentbus/v2/local"
 )
 
 // connect dials this host's daemon. Tests replace it with a fake daemon.

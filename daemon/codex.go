@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 const (

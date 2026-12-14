@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 func open(t *testing.T) *Store {
@@ -500,5 +500,88 @@ func TestZeroLimitsTakeTheDefaults(t *testing.T) {
 	}
 	if got := (Limits{ThreadTurns: 7}).resolve(); got.ThreadTurns != 7 || got.SenderPerMinute != defaultLimits.SenderPerMinute {
 		t.Fatalf("one field set = %+v", got)
+	}
+}
+
+func TestSendToARole(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	sync := func(host string, reports ...wire.Report) {
+		t.Helper()
+		if err := s.syncHost(ctx, host, reports); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := func(id, title, group string, roles ...string) wire.Report {
+		return wire.Report{ID: id, Title: title, Group: group, Roles: roles, Harness: wire.HarnessClaude, Status: wire.StatusIdle}
+	}
+	sync("host1",
+		r("me", "me", "agentbus", "engineer", "ci-engineer"),
+		r("ci1", "agentbus-ci", "agentbus", "ci-engineer"),
+		r("ci2", "spammy-ci", "spammy", "ci-engineer", "sre"),
+		r("w1", "agentbus-writer", "agentbus", "technical-writer"))
+	sync("host2", r("old", "old-writer", "spammy", "technical-writer"))
+	sync("host2")
+
+	if got := listed(t, s)["ci2"].Roles; len(got) != 2 || got[0] != "ci-engineer" || got[1] != "sre" {
+		t.Fatalf("roles listed: %v", got)
+	}
+
+	// One live match gets the message, and the sender isn't its own match.
+	m := send(t, s, "me", wire.SendRequest{ID: "m1", Role: "ci-engineer", Group: "agentbus", Text: "hi"})
+	if m.To != "ci1" {
+		t.Fatalf("role in group went to %s", m.To)
+	}
+	if m := send(t, s, "me", wire.SendRequest{ID: "m2", Role: "sre", Text: "hi"}); m.To != "ci2" {
+		t.Fatalf("role went to %s", m.To)
+	}
+
+	// More than one is refused with the candidates.
+	_, err := s.send(ctx, "w1", wire.SendRequest{ID: "m3", Role: "ci-engineer", Text: "hi"})
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrAmbiguous || len(we.Candidates) != 3 {
+		t.Fatalf("ambiguous role: %v", err)
+	}
+
+	for name, c := range map[string]struct {
+		from string
+		req  wire.SendRequest
+		want wire.ErrorCode
+	}{
+		"only a gone session has it": {"me", wire.SendRequest{ID: "x1", Role: "technical-writer", Group: "spammy", Text: "x"}, wire.ErrUnknownTo},
+		"nobody has it":              {"me", wire.SendRequest{ID: "x2", Role: "qa", Text: "x"}, wire.ErrUnknownTo},
+		"only the sender has it":     {"me", wire.SendRequest{ID: "x3", Role: "engineer", Text: "x"}, wire.ErrUnknownTo},
+		"role and to":                {"me", wire.SendRequest{ID: "x4", Role: "sre", To: "spammy-ci", Text: "x"}, wire.ErrBadRequest},
+		"role and thread":            {"me", wire.SendRequest{ID: "x5", Role: "sre", Thread: m.Thread, Text: "x"}, wire.ErrBadRequest},
+		"group without a role":       {"me", wire.SendRequest{ID: "x6", To: "spammy-ci", Group: "spammy", Text: "x"}, wire.ErrBadRequest},
+	} {
+		_, err := s.send(ctx, c.from, c.req)
+		if got := code(t, err); got != c.want {
+			t.Errorf("%s: got %s, want %s", name, got, c.want)
+		}
+	}
+}
+
+func TestSyncHostBoundsRoles(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	report := func(roles ...string) []wire.Report {
+		return []wire.Report{{ID: "a", Title: "a", Roles: roles, Harness: wire.HarnessClaude, Status: wire.StatusIdle}}
+	}
+	many := make([]string, wire.MaxRoles+1)
+	for i := range many {
+		many[i] = fmt.Sprint("r", i)
+	}
+	for name, roles := range map[string][]string{
+		"empty role":     {""},
+		"long role":      {strings.Repeat("r", wire.MaxName+1)},
+		"too many roles": many,
+	} {
+		if code(t, s.syncHost(ctx, "host1", report(roles...))) != wire.ErrBadRequest {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if err := s.syncHost(ctx, "host1", report(many[:wire.MaxRoles]...)); err != nil {
+		t.Fatalf("roles at the limit: %v", err)
 	}
 }

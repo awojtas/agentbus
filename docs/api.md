@@ -58,10 +58,18 @@ registration whose title another live session on the host already has gets the f
 while it stays free, and the daemon does the same at start for registrations it kept from before.
 Sessions the host lists (`Config.Discover`) are taken as titled.
 
+A registration's `group` and `roles` are the host's or the session's to choose, such as the project
+and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRoles` roles, each 1 to
+`wire.MaxName` bytes, as its ID, title and group are at most `wire.MaxName`; more is 400 `bad_request`.
+
 `/v1/send`:
 
 - `to` is a title, or `host/title` to pin one. A title more than one live session has is 409
   `ambiguous_title`, with the candidates. An unknown one is 404 `unknown_recipient`.
+- `role` instead of `to` sends to the live session, other than the sender, that has that role, and
+  `group` with it narrows that to the sessions in that group. More than one is 409 `ambiguous_title`
+  with the candidates, and none is 404 `unknown_recipient`. A `group` without a `role` is 400
+  `bad_request`, as is giving more than one of `to`, `role` and `thread`.
 - `thread` instead of `to` replies on that thread to its other participant; an unknown thread is
   404 `unknown_thread`, and a thread whose other participant has no session is 404 `unknown_recipient`.
 - Text over `wire.MaxText` bytes is 413 `too_large`. A session messaging itself is 400 `self`.
@@ -168,11 +176,12 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 
 | Command | Does |
 |---|---|
-| `list [--all]` | The sessions that can be messaged: host/title, harness, status, with the caller marked `(you)`. `--all` adds the sessions that have ended |
+| `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input |
+| `send --role R [--group G] <text>` | Starts a thread with the session that has role R, in group G when given |
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
-| `register --harness H [--title T] [--group G] [handle flags]` | Registers the calling session; hooks run it |
+| `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
 | `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
 
@@ -189,4 +198,4 @@ is always `message`; it stays on the wire because earlier senders always send it
 open with `PRAGMA user_version`, so it can't share a file with a host's own migrated tables. It never
 stores a session's handle. A sender ID with no session is `unknown_sender`; a recipient with no
 session, whether named by `to` or as the other participant of a reply's thread, is
-`unknown_recipient`. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message.
+`unknown_recipient`, as is a role no live session other than the sender has. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message.

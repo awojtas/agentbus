@@ -3,6 +3,7 @@
 package wire
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -10,7 +11,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.3"
+const ProtocolVersion = "2.4"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -21,6 +22,12 @@ const MaxText = 16 << 10
 // MaxQueued bounds how many messages one recipient can have in state queued; a send past it is
 // refused with ErrQueueFull.
 const MaxQueued = 100
+
+// MaxName bounds a session's ID, title, group and each of its roles, in bytes.
+const MaxName = 200
+
+// MaxRoles bounds how many roles one session has.
+const MaxRoles = 16
 
 // SendWait is how long a send waits for its delivery result before reporting the message as queued.
 const SendWait = 30 * time.Second
@@ -58,19 +65,23 @@ type Session struct {
 	Host     string        `json:"host"`
 	Title    string        `json:"title"`
 	Group    string        `json:"group,omitempty"`
+	Roles    []string      `json:"roles,omitempty"`
 	Harness  Harness       `json:"harness"`
 	Status   SessionStatus `json:"status"`
 	LastSeen time.Time     `json:"lastSeen"`
 }
 
 // Registration is what a session's hook or plugin sends its host's daemon. Registering again with
-// the same ID replaces the earlier registration, handle included.
+// the same ID replaces the earlier registration, handle included. Roles are what the host or the
+// session says it does, such as "ci-engineer"; agentbus attaches no meaning to them beyond matching
+// a send's Role.
 type Registration struct {
-	ID      string  `json:"id"`
-	Title   string  `json:"title"`
-	Group   string  `json:"group,omitempty"`
-	Harness Harness `json:"harness"`
-	Handle  Handle  `json:"handle"`
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Group   string   `json:"group,omitempty"`
+	Roles   []string `json:"roles,omitempty"`
+	Harness Harness  `json:"harness"`
+	Handle  Handle   `json:"handle"`
 }
 
 // Handle is how the daemon reaches a session. It stays on the session's host: the broker never
@@ -144,12 +155,15 @@ type Config struct {
 	IdentityVars []string `json:"identityVars"`
 }
 
-// SendRequest asks the daemon to send a message. To is a title or host/title for a new thread;
-// Thread instead replies on an existing one, to its other participant.
+// SendRequest asks the daemon to send a message. To is a title or host/title for a new thread, or
+// Role starts one with the live session, other than the sender, that has that role, within Group
+// when it is set. Thread instead replies on an existing one, to its other participant.
 type SendRequest struct {
 	ID     string   `json:"id"`
 	From   Identity `json:"from"`
 	To     string   `json:"to,omitempty"`
+	Role   string   `json:"role,omitempty"`
+	Group  string   `json:"group,omitempty"`
 	Thread string   `json:"thread,omitempty"`
 	Kind   Kind     `json:"kind"`
 	Text   string   `json:"text"`
@@ -194,7 +208,8 @@ const (
 	ErrUnauthorized  ErrorCode = "unauthorized"
 	ErrUnknownSender ErrorCode = "unknown_sender"
 	ErrUnknownTo     ErrorCode = "unknown_recipient"
-	// ErrAmbiguous is a title more than one session has; Candidates lists them, to pin with host/title.
+	// ErrAmbiguous is a title, or a role, more than one session has; Candidates lists them, to pin
+	// with host/title.
 	ErrAmbiguous     ErrorCode = "ambiguous_title"
 	ErrUnknownThread ErrorCode = "unknown_thread"
 	// ErrNotFound is a session or message ID the broker has no record of.
@@ -240,6 +255,7 @@ type Report struct {
 	ID      string        `json:"id"`
 	Title   string        `json:"title"`
 	Group   string        `json:"group,omitempty"`
+	Roles   []string      `json:"roles,omitempty"`
 	Harness Harness       `json:"harness"`
 	Status  SessionStatus `json:"status"`
 }
@@ -249,6 +265,8 @@ type Post struct {
 	ID     string `json:"id"`
 	From   string `json:"from"`
 	To     string `json:"to,omitempty"`
+	Role   string `json:"role,omitempty"`
+	Group  string `json:"group,omitempty"`
 	Thread string `json:"thread,omitempty"`
 	Kind   Kind   `json:"kind"`
 	Text   string `json:"text"`
@@ -264,6 +282,20 @@ type Lookup struct {
 type StateUpdate struct {
 	State  State  `json:"state"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// ValidRoles reports why roles can't be a session's: more than MaxRoles, or one empty or longer than
+// MaxName.
+func ValidRoles(roles []string) error {
+	if len(roles) > MaxRoles {
+		return fmt.Errorf("a session has at most %d roles", MaxRoles)
+	}
+	for _, r := range roles {
+		if r == "" || len(r) > MaxName {
+			return fmt.Errorf("a role is 1 to %d bytes", MaxName)
+		}
+	}
+	return nil
 }
 
 // Compatible reports whether a peer speaking version v can talk to this package: the same major

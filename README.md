@@ -1,6 +1,6 @@
 # agentbus
 
-Messaging between agent sessions (Claude Code, Codex, OpenCode) across workstations. A session lists the others, sends a message by title, and gets replies as new prompts.
+Messaging between agent sessions (Claude Code, Codex, OpenCode) across workstations. A session lists the others, sends a message by title or by role, and gets replies as new prompts.
 
 <!-- ai-readiness:start -->
 > **AI-readiness:** Not ready — last audited 2026-12-14 with `/ai-ready-repo`; 5 major findings open as issues.

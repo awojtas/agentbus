@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/internal/httpx"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/internal/httpx"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 func (d *daemon) handler() http.Handler {
@@ -50,7 +50,7 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// shouldn't wait on the broker.
 	d.requestSync()
 	httpx.JSON(w, http.StatusOK, wire.Session{
-		ID: reg.ID, Host: d.cfg.Host, Title: reg.Title, Group: reg.Group, Harness: reg.Harness,
+		ID: reg.ID, Host: d.cfg.Host, Title: reg.Title, Group: reg.Group, Roles: reg.Roles, Harness: reg.Harness,
 		Status: d.status(reg), LastSeen: time.Now().UTC(),
 	})
 }
@@ -58,12 +58,15 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 func validRegistration(r wire.Registration) error {
 	bad := func(msg string) error { return &wire.Error{Code: wire.ErrBadRequest, Message: msg} }
 	switch {
-	case r.ID == "" || len(r.ID) > maxName:
-		return bad(fmt.Sprintf("a session needs an id of at most %d bytes", maxName))
-	case r.Title == "" || len(r.Title) > maxName:
-		return bad(fmt.Sprintf("a session needs a title of at most %d bytes", maxName))
-	case len(r.Group) > maxName:
-		return bad(fmt.Sprintf("a group is at most %d bytes", maxName))
+	case r.ID == "" || len(r.ID) > wire.MaxName:
+		return bad(fmt.Sprintf("a session needs an id of at most %d bytes", wire.MaxName))
+	case r.Title == "" || len(r.Title) > wire.MaxName:
+		return bad(fmt.Sprintf("a session needs a title of at most %d bytes", wire.MaxName))
+	case len(r.Group) > wire.MaxName:
+		return bad(fmt.Sprintf("a group is at most %d bytes", wire.MaxName))
+	}
+	if err := wire.ValidRoles(r.Roles); err != nil {
+		return bad(err.Error())
 	}
 	switch r.Harness {
 	case wire.HarnessClaude:
@@ -130,7 +133,7 @@ func (d *daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := d.cfg.Broker.Send(r.Context(), wire.Post{
-		ID: req.ID, From: from, To: req.To, Thread: req.Thread, Kind: req.Kind, Text: req.Text,
+		ID: req.ID, From: from, To: req.To, Role: req.Role, Group: req.Group, Thread: req.Thread, Kind: req.Kind, Text: req.Text,
 	})
 	answer(w, m, err)
 }
@@ -166,8 +169,8 @@ func (d *daemon) handleNext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, s := range p.Idle {
-		if s == "" || len(s) > maxName {
-			bad(fmt.Sprintf("a session ID is 1 to %d bytes", maxName))
+		if s == "" || len(s) > wire.MaxName {
+			bad(fmt.Sprintf("a session ID is 1 to %d bytes", wire.MaxName))
 			return
 		}
 	}

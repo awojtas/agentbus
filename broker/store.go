@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 	_ "modernc.org/sqlite"
 )
 
@@ -144,16 +145,25 @@ var now = func() int64 { return time.Now().UnixNano() }
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 
-const sessionCols = `id, host, title, grp, harness, status, last_seen`
+const sessionCols = `id, host, title, grp, roles, harness, status, last_seen`
 
 type scanner interface{ Scan(...any) error }
 
 func scanSession(r scanner) (wire.Session, error) {
 	var s wire.Session
 	var seen int64
-	err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &s.Harness, &s.Status, &seen)
+	var roles string
+	if err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &roles, &s.Harness, &s.Status, &seen); err != nil {
+		return s, err
+	}
 	s.LastSeen = fromNanos(seen)
-	return s, err
+	if err := json.Unmarshal([]byte(roles), &s.Roles); err != nil {
+		return s, fmt.Errorf("broker: session %s's roles: %w", s.ID, err)
+	}
+	if len(s.Roles) == 0 {
+		s.Roles = nil
+	}
+	return s, nil
 }
 
 func (s *Store) querySessions(ctx context.Context, where string, args ...any) ([]wire.Session, error) {
@@ -197,9 +207,27 @@ func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session
 	if to == "" {
 		return wire.Session{}, refuse(wire.ErrBadRequest, "no recipient")
 	}
-	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
-		WHERE status != ? AND (title = ? OR host || '/' || title = ?) ORDER BY host, id`,
-		string(wire.StatusGone), to, to)
+	return s.one(ctx, q, fmt.Sprintf("is %q", to), "pin one with host/title",
+		`status != ? AND (title = ? OR host || '/' || title = ?)`, string(wire.StatusGone), to, to)
+}
+
+// resolveRole finds the one live session other than from that has role, within group when it is set.
+// The sender is left out so a session can reach another that shares its role.
+func (s *Store) resolveRole(ctx context.Context, q querier, from, role, group string) (wire.Session, error) {
+	what, narrow := fmt.Sprintf("other than you has role %q", role), "add a group, or send to one by host/title"
+	if group != "" {
+		what, narrow = what+fmt.Sprintf(" in group %q", group), "send to one by host/title"
+	}
+	return s.one(ctx, q, what, narrow,
+		`status != ? AND id != ? AND (? = '' OR grp = ?) AND EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value = ?)`,
+		string(wire.StatusGone), from, group, group, role)
+}
+
+// one is the single session where matches, refusing with unknown_recipient when there is none and
+// ambiguous_title, with the candidates, when there is more than one. what completes "no live session
+// ..." and narrow says how to pick one.
+func (s *Store) one(ctx context.Context, q querier, what, narrow, where string, args ...any) (wire.Session, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE `+where+` ORDER BY host, id`, args...)
 	if err != nil {
 		return wire.Session{}, err
 	}
@@ -217,11 +245,11 @@ func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session
 	}
 	switch len(found) {
 	case 0:
-		return wire.Session{}, refuse(wire.ErrUnknownTo, "no live session is %q", to)
+		return wire.Session{}, refuse(wire.ErrUnknownTo, "no live session %s", what)
 	case 1:
 		return found[0], nil
 	}
-	e := refuse(wire.ErrAmbiguous, "more than one session is %q; pin one with host/title", to)
+	e := refuse(wire.ErrAmbiguous, "more than one live session %s; %s", what, narrow)
 	e.Candidates = found
 	return wire.Session{}, e
 }
@@ -266,8 +294,11 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 	if len(req.Text) > wire.MaxText {
 		return wire.Message{}, refuse(wire.ErrTooLarge, "text is %d bytes; the most is %d", len(req.Text), wire.MaxText)
 	}
-	if (req.To == "") == (req.Thread == "") {
-		return wire.Message{}, refuse(wire.ErrBadRequest, "give exactly one of to and thread")
+	if n := btoi(req.To != "") + btoi(req.Role != "") + btoi(req.Thread != ""); n != 1 {
+		return wire.Message{}, refuse(wire.ErrBadRequest, "give exactly one of to, role and thread")
+	}
+	if req.Group != "" && req.Role == "" {
+		return wire.Message{}, refuse(wire.ErrBadRequest, "a group narrows a role; give one")
 	}
 	kind := req.Kind
 	switch kind {
@@ -303,7 +334,12 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 	var recipient wire.Session
 	thread := req.Thread
 	if thread == "" {
-		if recipient, err = s.resolve(ctx, tx, req.To); err != nil {
+		if req.Role != "" {
+			recipient, err = s.resolveRole(ctx, tx, sender.ID, req.Role, req.Group)
+		} else {
+			recipient, err = s.resolve(ctx, tx, req.To)
+		}
+		if err != nil {
 			return wire.Message{}, err
 		}
 		if recipient.ID == sender.ID {
@@ -401,6 +437,13 @@ func (s *Store) checkLimits(ctx context.Context, tx *sql.Tx, sender, recipient w
 	return nil
 }
 
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, error) {
 	for range 5 {
 		var raw [4]byte
@@ -473,6 +516,9 @@ func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report
 		default:
 			return refuse(wire.ErrBadRequest, "a reported session is idle or busy, not %q", r.Status)
 		}
+		if err := wire.ValidRoles(r.Roles); err != nil {
+			return refuse(wire.ErrBadRequest, "session %s: %v", r.ID, err)
+		}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -486,18 +532,29 @@ func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report
 		return err
 	}
 	for _, r := range reports {
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO sessions (id, host, title, grp, harness, status, last_seen)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+		roles, err := json.Marshal(nonNil(r.Roles))
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO sessions (id, host, title, grp, roles, harness, status, last_seen)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
-				harness = excluded.harness, status = excluded.status,
+				roles = excluded.roles, harness = excluded.harness, status = excluded.status,
 				last_seen = excluded.last_seen`,
-			r.ID, host, r.Title, r.Group, string(r.Harness), string(r.Status), t)
+			r.ID, host, r.Title, r.Group, string(roles), string(r.Harness), string(r.Status), t)
 		if err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 // message is one message by ID.

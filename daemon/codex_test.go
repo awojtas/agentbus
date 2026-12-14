@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // fakeCodexEnv names the directory a re-run of this test binary keeps its fake Codex queue in. Set,
