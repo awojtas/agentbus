@@ -33,9 +33,9 @@ func TestPreviousRelease(t *testing.T) {
 	if tag == "" {
 		t.Skip("AGENTBUS_PREVIOUS names no release tag to test against")
 	}
-	root := strings.TrimSpace(run(t, "", nil, "git", "rev-parse", "--show-toplevel"))
+	root := strings.TrimSpace(run(t, "", "git", "rev-parse", "--show-toplevel"))
 	old := filepath.Join(t.TempDir(), "old")
-	run(t, root, nil, "git", "worktree", "add", "--detach", old, tag)
+	run(t, root, "git", "worktree", "add", "--detach", old, tag)
 	t.Cleanup(func() { exec.Command("git", "-C", root, "worktree", "remove", "--force", old).Run() })
 
 	oldProto := protocolOf(t, old)
@@ -58,9 +58,9 @@ func TestPreviousRelease(t *testing.T) {
 	}
 	bin := t.TempDir()
 	oldCLI, oldDaemon, newCLI := exe(bin, "agentbus-old"), exe(bin, "rundaemon-old"), exe(bin, "agentbus-new")
-	run(t, old, nil, "go", "build", "-o", oldCLI, "./cmd/agentbus")
-	run(t, old, nil, "go", "build", "-o", oldDaemon, "./internal/compat/rundaemon")
-	run(t, root, nil, "go", "build", "-o", newCLI, "./cmd/agentbus")
+	run(t, old, "go", "build", "-o", oldCLI, "./cmd/agentbus")
+	run(t, old, "go", "build", "-o", oldDaemon, "./internal/compat/rundaemon")
+	run(t, root, "go", "build", "-o", newCLI, "./cmd/agentbus")
 
 	store, err := broker.Open(filepath.Join(t.TempDir(), "bus.db"))
 	if err != nil {
@@ -73,8 +73,9 @@ func TestPreviousRelease(t *testing.T) {
 	// The daemon's endpoint is under XDG_RUNTIME_DIR, or LOCALAPPDATA on Windows; a Unix socket's
 	// path is limited to about 100 bytes, so it is a short directory.
 	rt := shortDir(t)
-	env := []string{"XDG_RUNTIME_DIR=" + rt, "LOCALAPPDATA=" + rt, "CLAUDE_CONFIG_DIR=" + t.TempDir()}
-	cc := newFakeClaude(t, strings.TrimPrefix(env[2], "CLAUDE_CONFIG_DIR="))
+	claudeDir := t.TempDir()
+	env := []string{"XDG_RUNTIME_DIR=" + rt, "LOCALAPPDATA=" + rt, "CLAUDE_CONFIG_DIR=" + claudeDir}
+	cc := newFakeClaude(t, claudeDir)
 	startDaemon(t, oldDaemon, env, bs.URL)
 
 	t.Run("previous CLI", func(t *testing.T) { exercise(t, oldCLI, env, cc, "old") })
@@ -181,11 +182,10 @@ func jsonOut(t *testing.T, cli string, env []string, v any, args ...string) {
 	}
 }
 
-func run(t *testing.T, dir string, env []string, name string, args ...string) string {
+func run(t *testing.T, dir, name string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
