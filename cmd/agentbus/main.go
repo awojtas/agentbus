@@ -17,11 +17,11 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
-	"time"
 	"unicode/utf8"
 
 	"github.com/awojtas/agentbus/client"
 	"github.com/awojtas/agentbus/internal/claude"
+	"github.com/awojtas/agentbus/internal/endpoint"
 	"github.com/awojtas/agentbus/local"
 	"github.com/awojtas/agentbus/wire"
 )
@@ -33,8 +33,8 @@ const (
 	exitNotRunning
 )
 
-// requestTimeout leaves room past the daemon's own wait on a send.
-const requestTimeout = wire.SendWait + 15*time.Second
+// version is the release's tag, set by scripts/build-release.sh with -ldflags.
+var version = "dev"
 
 // getppid is replaced in tests.
 var getppid = os.Getppid
@@ -47,6 +47,7 @@ Commands:
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
+  version                  this build's version
 
 Every command takes --json. Run agentbus <command> -h for its flags.
 `
@@ -89,16 +90,26 @@ var commands = map[string]func(*cli, []string) int{
 	"reply":    func(c *cli, args []string) int { return c.send(args, true) },
 	"inbox":    (*cli).inbox,
 	"register": (*cli).register,
+	"version":  (*cli).version,
 }
 
-// flags makes a command's FlagSet with the shared --json flag.
+// flags makes a command's FlagSet with the shared --json flag. Help leaves out a flag with no
+// usage text, which is how a flag that does nothing yet stays accepted but unoffered.
 func (c *cli) flags(name, synopsis string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(c.stderr)
 	fs.BoolVar(&c.json, "json", false, "print the answer as JSON")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "usage: agentbus %s %s\n", name, synopsis)
-		fs.PrintDefaults()
+		shown := flag.NewFlagSet(name, flag.ContinueOnError)
+		shown.SetOutput(fs.Output())
+		fs.VisitAll(func(f *flag.Flag) {
+			if f.Usage != "" {
+				shown.Var(f.Value, f.Name, f.Usage)
+				shown.Lookup(f.Name).DefValue = f.DefValue
+			}
+		})
+		shown.PrintDefaults()
 	}
 	return fs
 }
@@ -132,6 +143,22 @@ func (c *cli) parse(fs *flag.FlagSet, args []string, positional int) ([]string, 
 		return nil, exitUsage
 	}
 	return pos, -1
+}
+
+func (c *cli) version(args []string) int {
+	fs := c.flags("version", "")
+	if _, code := c.parse(fs, args, 0); code >= 0 {
+		return code
+	}
+	if c.json {
+		if err := c.printJSON(map[string]string{"version": version}); err != nil {
+			fmt.Fprintf(c.stderr, "agentbus version: %v\n", err)
+			return exitRefused
+		}
+		return exitOK
+	}
+	fmt.Fprintln(c.stdout, version)
+	return exitOK
 }
 
 func (c *cli) list(args []string) int {
@@ -174,13 +201,7 @@ func (c *cli) list(args []string) int {
 
 // caller is the session ID the daemon reads from env: the first identity variable that is set.
 func caller(cfg wire.Config, env []string) string {
-	id := client.Identity(cfg.IdentityVars, env)
-	for _, v := range cfg.IdentityVars {
-		if id[v] != "" {
-			return id[v]
-		}
-	}
-	return ""
+	return client.Identity(cfg.IdentityVars, env).Session(cfg.IdentityVars)
 }
 
 func (c *cli) send(args []string, reply bool) int {
@@ -236,7 +257,7 @@ func (c *cli) send(args []string, reply bool) int {
 
 func (c *cli) inbox(args []string) int {
 	fs := c.flags("inbox", "[--limit N]")
-	limit := fs.Int("limit", 0, "most messages to show (0: the daemon's default)")
+	limit := fs.Int("limit", 0, "most messages to show (0: the broker's default)")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
@@ -281,15 +302,14 @@ func (c *cli) register(args []string) int {
 	fs.IntVar(&r.Handle.PID, "pid", 0, "the session's process ID (default for claude: this command's parent)")
 	fs.StringVar(&r.Handle.CodexThread, "codex-thread", "", "Codex's thread ID (default for codex: $CODEX_THREAD_ID)")
 	fs.StringVar(&r.Handle.CodexRollout, "codex-rollout", "", "Codex's rollout file for the thread")
-	fs.StringVar(&r.Handle.OpenCodeSession, "opencode-session", "", "OpenCode's session ID")
-	fs.StringVar(&r.Handle.Pane, "pane", "", "the terminal pane that holds the session")
+	// Nothing reads these yet; they're for a future OpenCode adapter, so help leaves them out.
+	fs.StringVar(&r.Handle.OpenCodeSession, "opencode-session", "", "")
+	fs.StringVar(&r.Handle.Pane, "pane", "", "")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
 	r.Harness = wire.Harness(*harness)
-	switch r.Harness {
-	case wire.HarnessClaude, wire.HarnessCodex, wire.HarnessOpenCode, wire.HarnessOther:
-	default:
+	if !wire.KnownHarness(r.Harness) {
 		fmt.Fprintln(c.stderr, "agentbus register: --harness must be claude, codex, opencode or other")
 		fs.Usage()
 		return exitUsage
@@ -322,13 +342,7 @@ func (c *cli) register(args []string) int {
 		// The session's ID is its identity: the first of the daemon's identity variables it has. A
 		// Codex session's is its thread, since its commands can inherit another session's variables
 		// (docs/api.md, Local API).
-		id := client.Identity(cfg.IdentityVars, c.env)
-		for _, v := range cfg.IdentityVars {
-			if id[v] != "" {
-				r.ID = id[v]
-				break
-			}
-		}
+		r.ID = caller(cfg, c.env)
 		if r.Harness == wire.HarnessCodex {
 			r.ID = r.Handle.CodexThread
 		}
@@ -351,7 +365,7 @@ func (c *cli) register(args []string) int {
 func (c *cli) call(f func(context.Context, *client.Client) error) int {
 	hc, base, err := connect()
 	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), endpoint.RequestTimeout)
 		defer cancel()
 		err = f(ctx, client.New(hc, base))
 	}

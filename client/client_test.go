@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/awojtas/agentbus/local"
@@ -80,9 +79,6 @@ func TestNotRunning(t *testing.T) {
 		t.Fatalf("refused: err = %v, want ErrNotRunning", err)
 	}
 
-	if runtime.GOOS == "windows" {
-		return // a missing AF_UNIX path's error on Windows is checked once local lands
-	}
 	sock := filepath.Join(t.TempDir(), "missing.sock")
 	hc := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", sock)

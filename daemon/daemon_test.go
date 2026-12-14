@@ -298,6 +298,15 @@ func TestEndedSessionIsNoLongerListed(t *testing.T) {
 	if !errors.As(err, &we) || we.Code != wire.ErrUnknownTo {
 		t.Fatalf("send = %v, want unknown_recipient", err)
 	}
+	sessions, err := h.cl.Sessions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if s.ID == "r2" && s.Status != wire.StatusGone {
+			t.Fatalf("the ended session is listed as %s", s.Status)
+		}
+	}
 }
 
 func TestUnregisteredSenderIsRefused(t *testing.T) {

@@ -47,6 +47,12 @@ func userOnlyDir(dir string) error {
 
 // checkDir refuses a junction or symlink in place of the directory, which would point the DACL
 // and the socket somewhere else.
+//
+// Unlike Unix it doesn't check the owner. The Unix check exists because Dir can fall back to the
+// shared temp directory, where another user could make the directory first; Dir here is always in
+// the user's own profile, which no other non-admin user can write to, and userOnlyDir's protected
+// DACL keeps them out of it. An owner check would also refuse a directory a process running as
+// administrator made, which Windows gives to the Administrators group rather than the user.
 func checkDir(dir string) error {
 	fi, err := os.Lstat(dir)
 	if err != nil {

@@ -58,7 +58,7 @@ Sessions the host lists (`Config.Discover`) are taken as titled.
 - `to` is a title, or `host/title` to pin one. A title more than one live session has is 409
   `ambiguous_title`, with the candidates. An unknown one is 404 `unknown_recipient`.
 - `thread` instead of `to` replies on that thread to its other participant; an unknown thread is
-  404 `unknown_thread`.
+  404 `unknown_thread`, and a thread whose other participant has no session is 404 `unknown_recipient`.
 - Text over `wire.MaxText` bytes is 413 `too_large`. A session messaging itself is 400 `self`.
 - A recipient that already has `wire.MaxQueued` messages in state `queued` is 429 `queue_full`,
   whether the send starts a thread or replies; it takes messages again once the daemon reports a
@@ -139,6 +139,7 @@ the end of its rollout: busy after a `task_started` event, idle after `task_comp
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [handle flags]` | Registers the calling session; hooks run it |
+| `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without
@@ -151,4 +152,6 @@ is always `message`; it stays on the wire because earlier senders always send it
 
 `broker.Store` keeps sessions, threads and messages in its own SQLite file, migrated forward on
 open with `PRAGMA user_version`, so it can't share a file with a host's own migrated tables. It never
-stores a session's handle. An unknown session or message ID is `not_found`. A thread has exactly two participants, fixed by its first message.
+stores a session's handle. A sender ID with no session is `unknown_sender`; a recipient with no
+session, whether named by `to` or as the other participant of a reply's thread, is
+`unknown_recipient`. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message.

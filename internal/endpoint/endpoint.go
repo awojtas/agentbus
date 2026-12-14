@@ -28,9 +28,11 @@ const (
 
 	// dialTimeout bounds connecting to a local endpoint, which answers at once or not at all.
 	dialTimeout = 2 * time.Second
-	// requestTimeout leaves room for /v1/send, which may wait wire.SendWait for its delivery result.
-	requestTimeout = wire.SendWait + 15*time.Second
 )
+
+// RequestTimeout bounds a request to the daemon. It leaves room for /v1/send, which may wait
+// wire.SendWait for its delivery result.
+const RequestTimeout = wire.SendWait + 15*time.Second
 
 // ErrNotRunning is returned by Client when no daemon answers in dir, and wrapped by package client
 // when a request finds none: client and local export this one value, so a host checks either name.
@@ -162,7 +164,7 @@ func Client(dir string) (*http.Client, string, error) {
 		tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return d.DialContext(ctx, "unix", sock)
 		}}
-		return &http.Client{Transport: tr, Timeout: requestTimeout}, "http://agentbus", nil
+		return &http.Client{Transport: tr, Timeout: RequestTimeout}, "http://agentbus", nil
 	}
 	ep, err := readEndpoint(filepath.Join(dir, endpointName))
 	if err != nil {
@@ -181,7 +183,7 @@ func Client(dir string) (*http.Client, string, error) {
 	tr := &http.Transport{DialContext: (&net.Dialer{Timeout: dialTimeout}).DialContext}
 	return &http.Client{
 		Transport: bearer{token: ep.Token, next: tr},
-		Timeout:   requestTimeout,
+		Timeout:   RequestTimeout,
 	}, ep.URL, nil
 }
 
