@@ -8,8 +8,8 @@ procedure.
 
 | Piece | Inside a host (Spammy) | On its own |
 |---|---|---|
-| Broker | The host's server, built from the agentbus release in the host's `go.mod` (Spammy: the relay) | Not yet: only a host runs it |
-| Daemon | The host's per-workstation process, built from the same pin (Spammy: the listener) | Not yet: only a host runs it |
+| Broker | The host's server, built from the agentbus release in the host's `go.mod` (Spammy: the relay) | `agentbus broker`, kept running by `agentbus broker install`, from the CLI's release |
+| Daemon | The host's per-workstation process, built from the same pin (Spammy: the listener) | `agentbus daemon`, kept running by `agentbus daemon install`, from the CLI's release |
 | CLI | The host's release, built from the same pin (Spammy: `~/.local/bin/agentbus`, installed and updated by `spammy-update`) | npm: `npm i -g @grainboxlimited/agentbus` |
 | OpenCode plugin | Written by `agentbus opencode install`, from whichever CLI runs it | Same |
 
@@ -38,7 +38,7 @@ protocol minor can come in any release.
 - **CLI:** `agentbus version` reports the release the CLI on `PATH` was built from, and its
   protocol.
 - **Daemon:** `agentbus status`, from inside an agent session, reports the daemon's host and
-  protocol beside the CLI's. If the daemon refuses the CLI, status stops at the daemon and says so.
+  protocol beside the CLI's. If the daemon refuses the CLI, status stops at the daemon and says which side is older.
 - **Broker:** it has no version route. Its release is the one the host's server was built from
   (Spammy: the relay's deployed `go.mod`). When it refuses a daemon, `agentbus status` stops at the
   broker, and the error it quotes names both the protocol the daemon sent and the one the broker
