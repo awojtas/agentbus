@@ -34,6 +34,15 @@ const (
 	HarnessOther    Harness = "other"
 )
 
+// KnownHarness reports whether h is a harness agentbus registers.
+func KnownHarness(h Harness) bool {
+	switch h {
+	case HarnessClaude, HarnessCodex, HarnessOpenCode, HarnessOther:
+		return true
+	}
+	return false
+}
+
 type SessionStatus string
 
 const (
@@ -72,7 +81,9 @@ type Handle struct {
 	PID          int    `json:"pid,omitempty"`
 	CodexThread  string `json:"codexThread,omitempty"`
 	// CodexRollout is the thread's rollout file, where its turns and delivered messages show.
-	CodexRollout    string `json:"codexRollout,omitempty"`
+	CodexRollout string `json:"codexRollout,omitempty"`
+	// OpenCodeSession and Pane are for a future OpenCode adapter; nothing reads them yet. They stay
+	// because they're on the wire.
 	OpenCodeSession string `json:"openCodeSession,omitempty"`
 	Pane            string `json:"pane,omitempty"`
 }
@@ -115,6 +126,16 @@ type Message struct {
 // Identity is the environment a CLI found itself in: the values of the variables the daemon's
 // config names (Config.IdentityVars). The daemon resolves it to a session ID.
 type Identity map[string]string
+
+// Session is the session ID id names: the value of the first of vars that is set.
+func (id Identity) Session(vars []string) string {
+	for _, v := range vars {
+		if id[v] != "" {
+			return id[v]
+		}
+	}
+	return ""
+}
 
 // Config is what the daemon tells a client about itself.
 type Config struct {

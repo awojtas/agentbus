@@ -1,5 +1,6 @@
-// Package client is a typed client for the daemon's Local API (docs/api.md). It takes an
-// *http.Client from the caller, so it doesn't depend on how the local transport dials.
+// Package client is a typed client for the daemon's Local API (docs/api.md), and, through
+// NewBroker, for the Broker API. It takes an *http.Client from the caller, so it doesn't depend on
+// how the local transport dials.
 package client
 
 import (

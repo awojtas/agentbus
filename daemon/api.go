@@ -102,15 +102,14 @@ func (d *daemon) handleUnregister(w http.ResponseWriter, r *http.Request) {
 // sender resolves a caller's identity to its registered session: the first identity variable set,
 // as at registration.
 func (d *daemon) sender(id wire.Identity) (string, error) {
-	for _, v := range d.cfg.IdentityVars {
-		if val := id[v]; val != "" {
-			if _, ok := d.lookup(val); ok {
-				return val, nil
-			}
-			return "", &wire.Error{Code: wire.ErrUnknownSender, Message: "this session (" + val + ") isn't registered with agentbus on " + d.cfg.Host}
-		}
+	val := id.Session(d.cfg.IdentityVars)
+	if val == "" {
+		return "", &wire.Error{Code: wire.ErrUnknownSender, Message: "no session identity in the request"}
 	}
-	return "", &wire.Error{Code: wire.ErrUnknownSender, Message: "no session identity in the request"}
+	if _, ok := d.lookup(val); !ok {
+		return "", &wire.Error{Code: wire.ErrUnknownSender, Message: "this session (" + val + ") isn't registered with agentbus on " + d.cfg.Host}
+	}
+	return val, nil
 }
 
 func (d *daemon) handleSessions(w http.ResponseWriter, r *http.Request) {

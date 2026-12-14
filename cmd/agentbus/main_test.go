@@ -262,6 +262,12 @@ func TestRegister(t *testing.T) {
 		t.Fatalf("register codex = %d %q; daemon got %+v", r.code, r.stderr, got)
 	}
 
+	// Those two are for a future OpenCode adapter, so help doesn't offer them yet.
+	r = runCLI("", env, "register", "-h")
+	if r.code != 0 || !strings.Contains(r.stderr, "-codex-thread") || strings.Contains(r.stderr, "-pane") || strings.Contains(r.stderr, "-opencode-session") {
+		t.Fatalf("register -h = %d %q", r.code, r.stderr)
+	}
+
 	r = runCLI("", nil, "register", "--harness", "codex")
 	if r.code != 1 || !strings.Contains(r.stderr, "SPAMMY_SESSION_ID, CLAUDE_CODE_MESSAGING_SOCKET") {
 		t.Fatalf("register without identity = %d %q", r.code, r.stderr)
@@ -337,5 +343,14 @@ func TestStdinBounded(t *testing.T) {
 	runCLI(strings.Repeat("x", wire.MaxText*2), env, "send", "host2/bob", "-")
 	if n := len(d.sends[0].Text); n != wire.MaxText+1 {
 		t.Fatalf("sent %d bytes, want %d", n, wire.MaxText+1)
+	}
+}
+
+func TestVersion(t *testing.T) {
+	if r := runCLI("", env, "version"); r.code != 0 || r.stdout != "dev\n" {
+		t.Fatalf("version = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	if r := runCLI("", env, "version", "extra"); r.code != 2 {
+		t.Fatalf("version extra: exit %d", r.code)
 	}
 }

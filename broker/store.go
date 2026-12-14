@@ -138,23 +138,16 @@ func (s *Store) querySessions(ctx context.Context, where string, args ...any) ([
 	return out, rows.Err()
 }
 
-func validHarness(h wire.Harness) bool {
-	switch h {
-	case wire.HarnessClaude, wire.HarnessCodex, wire.HarnessOpenCode, wire.HarnessOther:
-		return true
-	}
-	return false
-}
-
 // Sessions lists every session on every host, gone ones included.
 func (s *Store) Sessions(ctx context.Context) ([]wire.Session, error) {
 	return s.querySessions(ctx, `ORDER BY host, title, id`)
 }
 
-func (s *Store) session(ctx context.Context, q querier, id string) (wire.Session, error) {
+// session finds the session id, refusing with missing when there is none.
+func (s *Store) session(ctx context.Context, q querier, id string, missing wire.ErrorCode) (wire.Session, error) {
 	sess, err := scanSession(q.QueryRowContext(ctx, `SELECT `+sessionCols+` FROM sessions WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return wire.Session{}, refuse(wire.ErrUnknownSender, "no session %q", id)
+		return wire.Session{}, refuse(missing, "no session %q", id)
 	}
 	return sess, err
 }
@@ -267,7 +260,7 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		return wire.Message{}, err
 	}
 
-	sender, err := s.session(ctx, tx, from)
+	sender, err := s.session(ctx, tx, from, wire.ErrUnknownSender)
 	if err != nil {
 		return wire.Message{}, err
 	}
@@ -296,7 +289,7 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		if from == a {
 			other = b
 		}
-		if recipient, err = s.session(ctx, tx, other); err != nil {
+		if recipient, err = s.session(ctx, tx, other, wire.ErrUnknownTo); err != nil {
 			return wire.Message{}, err
 		}
 	}
@@ -393,7 +386,7 @@ func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report
 		if r.ID == "" || r.Title == "" {
 			return refuse(wire.ErrBadRequest, "a session needs an id and a title")
 		}
-		if !validHarness(r.Harness) {
+		if !wire.KnownHarness(r.Harness) {
 			return refuse(wire.ErrBadRequest, "unknown harness %q", r.Harness)
 		}
 		switch r.Status {

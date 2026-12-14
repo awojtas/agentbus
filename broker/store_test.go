@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,9 +75,18 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	register(t, s, "host1", "a", "alpha")
+	files, err := fs.Glob(migrations, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var v int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 2 {
-		t.Fatalf("user_version = %d, %v", v, err)
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != len(files) {
+		t.Fatalf("user_version = %d, %v; want %d", v, err, len(files))
+	}
+	// Inbox filters on from_id as well as to_id.
+	var idx int
+	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'messages_from'`).Scan(&idx); err != nil || idx != 1 {
+		t.Fatalf("messages_from index: %d, %v", idx, err)
 	}
 	var mode string
 	if err := s.db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
@@ -334,6 +344,12 @@ func TestMigrateDropsParentAndUrgent(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
+	for _, c := range []struct{ table, column string }{{"sessions", "parent_id"}, {"messages", "urgent"}} {
+		var n int
+		if err := s.db.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s.%s still there after migrating: %d, %v", c.table, c.column, n, err)
+		}
+	}
 	if got, err := s.resolve(ctx, s.db, "alpha"); err != nil || got.ID != "a" {
 		t.Fatalf("after migrating, alpha = %+v, %v", got, err)
 	}
@@ -379,5 +395,20 @@ func TestSendRefusesAFullQueue(t *testing.T) {
 	send(t, s, "c", wire.SendRequest{ID: "after", To: "beta", Text: "x"})
 	if c := code(t, full(wire.SendRequest{ID: "over2", To: "beta", Text: "x"})); c != wire.ErrQueueFull {
 		t.Fatalf("send past the limit again: %s", c)
+	}
+}
+
+// A reply whose other participant has no session row names the recipient, not the sender.
+func TestReplyToAMissingSessionIsUnknownRecipient(t *testing.T) {
+	s := open(t)
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host1", "b", "beta")
+	m := send(t, s, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "hi"})
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE id = 'b'`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.send(context.Background(), "a", wire.SendRequest{ID: "m2", Thread: m.Thread, Text: "again"})
+	if got := code(t, err); got != wire.ErrUnknownTo {
+		t.Fatalf("got %s, want %s", got, wire.ErrUnknownTo)
 	}
 }

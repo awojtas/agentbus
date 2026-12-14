@@ -32,6 +32,8 @@ pnpm-debug.log*
 
 # Build / deps (common defaults — extend per stack)
 /relay
+/agentbus
+/agentbus.exe
 *.db
 *.db-shm
 *.db-wal
@@ -52,7 +54,3 @@ tmpclaude*
 /*.png
 /*.jpeg
 /*.jpg
-
-# Page tests
-/test/page/test-results/
-/test/page/playwright-report/

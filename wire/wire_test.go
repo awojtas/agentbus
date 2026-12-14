@@ -11,3 +11,34 @@ func TestCompatible(t *testing.T) {
 		}
 	}
 }
+
+func TestKnownHarness(t *testing.T) {
+	for _, h := range []Harness{HarnessClaude, HarnessCodex, HarnessOpenCode, HarnessOther} {
+		if !KnownHarness(h) {
+			t.Errorf("%q isn't known", h)
+		}
+	}
+	for _, h := range []Harness{"", "Claude", "cursor"} {
+		if KnownHarness(h) {
+			t.Errorf("%q is known", h)
+		}
+	}
+}
+
+func TestIdentitySession(t *testing.T) {
+	vars := []string{"A", "B"}
+	for _, c := range []struct {
+		id   Identity
+		want string
+	}{
+		{Identity{}, ""},
+		{Identity{"B": "b"}, "b"},
+		{Identity{"A": "a", "B": "b"}, "a"},
+		{Identity{"A": "", "B": "b"}, "b"},
+		{Identity{"C": "c"}, ""},
+	} {
+		if got := c.id.Session(vars); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.id, got, c.want)
+		}
+	}
+}
