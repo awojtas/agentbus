@@ -68,6 +68,8 @@ func Run(ctx context.Context, cfg Config) error {
 }
 
 type daemon struct {
+	// ctx is run's, done once the daemon stops.
+	ctx    context.Context
 	cfg    Config
 	log    *slog.Logger
 	reg    *registry
@@ -91,6 +93,8 @@ type daemon struct {
 	queues     map[string][]wire.Message
 	running    map[string]bool
 	wg         sync.WaitGroup
+	// reportBackoff is the first wait between report's attempts, doubling up to reportBackoffMax.
+	reportBackoff, reportBackoffMax time.Duration
 }
 
 func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
@@ -117,6 +121,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		codex:      &codex{log: log, poll: codexPoll},
 		discovered: map[string]wire.Registration{},
 		seen:       map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
+		reportBackoff: time.Second, reportBackoffMax: time.Minute,
 	}
 	d.claude = &claude{
 		dir: claudeConfigDir, receiptPath: claudeReceiptPath(dir), log: log,
@@ -126,6 +131,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	d.ctx = ctx
 	if err := d.claude.listen(ctx); err != nil {
 		return err
 	}
@@ -420,30 +426,40 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, strin
 	}
 }
 
-// report records a delivery result at the broker, retrying until it lands or the daemon stops: the
-// result is what keeps the broker from handing the message out again.
+// report records a delivery result at the broker, retrying until the broker takes or refuses it, or
+// the daemon stops: the result is what keeps the broker from handing the message out again.
 func (d *daemon) report(id string, st wire.State, reason string) {
 	go func() {
-		backoff := time.Second
-		for attempt := 0; ; attempt++ {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		backoff := d.reportBackoff
+		for {
+			ctx, cancel := context.WithTimeout(d.ctx, 10*time.Second)
 			err := d.cfg.Broker.SetState(ctx, id, wire.StateUpdate{State: st, Reason: reason})
 			cancel()
-			var we *wire.Error
-			if err == nil || errors.As(err, &we) {
-				if err != nil {
-					d.log.Warn("agentbus: broker refused a delivery result", "id", id, "state", st, "err", err)
-				}
+			if err == nil {
 				return
 			}
-			if attempt == 10 {
-				d.log.Error("agentbus: giving up reporting a delivery result", "id", id, "state", st, "err", err)
+			if refused(err) {
+				d.log.Warn("agentbus: broker refused a delivery result", "id", id, "state", st, "err", err)
 				return
 			}
-			time.Sleep(backoff)
-			backoff = min(backoff*2, time.Minute)
+			if backoff == d.reportBackoff {
+				d.log.Warn("agentbus: retrying a delivery result the broker didn't take", "id", id, "state", st, "err", err)
+			}
+			if !sleep(d.ctx, backoff) {
+				d.log.Error("agentbus: daemon stopped before a delivery result reached the broker", "id", id, "state", st, "err", err)
+				return
+			}
+			backoff = min(backoff*2, d.reportBackoffMax)
 		}
 	}()
+}
+
+// refused reports whether the broker turned a request down rather than failing to answer it: a
+// wire.Error it sent, other than its own internal error. One without a code came from something in
+// front of the broker, such as a proxy answering 502 while the broker restarts.
+func refused(err error) bool {
+	var we *wire.Error
+	return errors.As(err, &we) && we.Code != "" && we.Code != wire.ErrInternal
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

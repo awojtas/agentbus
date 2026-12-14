@@ -97,7 +97,8 @@ before the first report, so a restarted daemon knows its discovered sessions fir
 
 Delivery: the daemon long-polls `pending` and keeps one queue per recipient, delivering in order and
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
-until the broker takes it; a message is remembered for an hour so a poll answered before its result
+until the broker takes or refuses it, or the daemon stops; an `internal` error or a non-JSON answer
+from something in front of the broker is retried, not taken as a refusal. A message is remembered for an hour so a poll answered before its result
 landed doesn't deliver it twice. It delivers to Claude Code and Codex; a message to any other
 harness fails with the reason.
 
