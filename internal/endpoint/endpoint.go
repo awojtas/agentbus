@@ -32,8 +32,9 @@ const (
 	requestTimeout = wire.SendWait + 15*time.Second
 )
 
-// ErrNotRunning is returned by Client when no daemon answers in dir.
-var ErrNotRunning = errors.New("agentbus daemon is not running")
+// ErrNotRunning is returned by Client when no daemon answers in dir, and wrapped by package client
+// when a request finds none: client and local export this one value, so a host checks either name.
+var ErrNotRunning = errors.New("agentbus daemon isn't running on this host")
 
 // ErrBlocked is returned by Client when the daemon's socket is there but this process may not
 // connect to it: a sandbox, such as Codex's without network access, refuses the connection.

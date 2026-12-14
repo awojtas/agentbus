@@ -362,7 +362,7 @@ func (c *cli) call(f func(context.Context, *client.Client) error) int {
 		fmt.Fprintln(c.stderr, local.ErrBlocked.Error())
 		return exitRefused
 	}
-	if errors.Is(err, client.ErrNotRunning) || errors.Is(err, local.ErrNotRunning) || errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, client.ErrNotRunning) || errors.Is(err, fs.ErrNotExist) {
 		fmt.Fprintln(c.stderr, client.ErrNotRunning.Error())
 		return exitNotRunning
 	}
