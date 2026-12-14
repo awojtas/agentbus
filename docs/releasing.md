@@ -4,6 +4,8 @@ Each push to `main` that changes more than docs is the next release: the `Publis
 
 `scripts/build-release.sh vX.Y.Z` builds the same package locally, into `npm-dist/`.
 
+To move a workstation or a host onto a release, see [`upgrading.md`](upgrading.md).
+
 ## Version numbers
 
 `scripts/nextversion` picks the tag. A push is the next **major** (`v1.0.0`, then `v2.0.0`) when either:

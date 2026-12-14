@@ -168,6 +168,8 @@ existing version's.
 
 ### Versions running together
 
+The procedure, step by step, is in [`upgrading.md`](upgrading.md).
+
 The broker, each host's daemon, and each host's CLI update at different times. With the rule above:
 
 - A daemon or CLI may be one protocol minor behind the server it calls, never ahead of it. Deploy
