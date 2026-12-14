@@ -20,6 +20,8 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc("GET /v1/sessions", d.handleSessions)
 	mux.HandleFunc("POST /v1/send", d.handleSend)
 	mux.HandleFunc("POST /v1/inbox", d.handleInbox)
+	mux.HandleFunc("POST /v1/deliveries/next", d.handleNext)
+	mux.HandleFunc("POST /v1/deliveries/result", d.handleResult)
 	return httpx.Protocol(mux)
 }
 
@@ -145,6 +147,57 @@ func (d *daemon) handleInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := d.cfg.Broker.Inbox(r.Context(), wire.Lookup{Session: from, Limit: req.Limit})
 	answer(w, out, err)
+}
+
+// handleNext is a harness plugin's long poll for a message to hand one of its idle sessions: 200
+// with a wire.Delivery, or 204 when none came in time.
+func (d *daemon) handleNext(w http.ResponseWriter, r *http.Request) {
+	var p wire.DeliveryPoll
+	if !httpx.Decode(w, r, &p) {
+		return
+	}
+	bad := func(msg string) { httpx.Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: msg}) }
+	if p.PID <= 0 {
+		bad("a poll needs its process ID")
+		return
+	}
+	if len(p.Idle) > maxPolled {
+		bad(fmt.Sprintf("a poll lists at most %d sessions", maxPolled))
+		return
+	}
+	for _, s := range p.Idle {
+		if s == "" || len(s) > maxName {
+			bad(fmt.Sprintf("a session ID is 1 to %d bytes", maxName))
+			return
+		}
+	}
+	del, ok := d.openCode.next(r.Context(), p)
+	if !ok {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, del)
+}
+
+func (d *daemon) handleResult(w http.ResponseWriter, r *http.Request) {
+	var res wire.DeliveryResult
+	if !httpx.Decode(w, r, &res) {
+		return
+	}
+	switch res.State {
+	case wire.StateDelivered, wire.StateFailed, wire.StateQueued:
+	default:
+		httpx.Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "a result is delivered, failed or queued"})
+		return
+	}
+	if len(res.Reason) > maxReason {
+		res.Reason = res.Reason[:maxReason]
+	}
+	if !d.openCode.result(res) {
+		httpx.Error(w, &wire.Error{Code: wire.ErrNotFound, Message: "message " + res.ID + " isn't waiting for a result"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // answer passes on the broker's answer: its refusal as it gave it, and a failure to reach it as the

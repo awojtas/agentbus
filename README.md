@@ -6,7 +6,7 @@ Messaging between agent sessions (Claude Code, Codex, OpenCode) across workstati
 > **AI-readiness:** Not ready — last audited 2026-12-14 with `/ai-ready-repo`; 5 major findings open as issues.
 <!-- ai-readiness:end -->
 
-Not usable on its own yet: it delivers to Claude Code and Codex sessions, run inside Spammy. The design is in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); the wire and local API contracts are in [`docs/api.md`](docs/api.md), and what a host that embeds agentbus owes it, and is promised, is in [`docs/embedding.md`](docs/embedding.md).
+Not usable on its own yet: it delivers to Claude Code, Codex and OpenCode sessions, run inside Spammy. The design is in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); the wire and local API contracts are in [`docs/api.md`](docs/api.md), and what a host that embeds agentbus owes it, and is promised, is in [`docs/embedding.md`](docs/embedding.md).
 
 ## Layout
 
@@ -18,8 +18,9 @@ Not usable on its own yet: it delivers to Claude Code and Codex sessions, run in
 | `client/` | Clients for the Local API and the broker, used by the CLI and by hosts that embed agentbus |
 | `local/` | What a host uses to reach its daemon's local endpoint |
 | `cmd/agentbus/` | The CLI |
-| `internal/endpoint/` | The daemon's local endpoint: a Unix socket in a user-only directory, on Linux and Windows, and a loopback fallback the daemon doesn't serve yet |
+| `internal/endpoint/` | The daemon's local endpoint: a Unix socket in a user-only directory, on Linux and Windows, and on Windows a loopback fallback for the OpenCode plugin |
 | `internal/claude/` | What the CLI and client both know about a Claude Code session |
+| `internal/opencode/` | The OpenCode plugin, which the CLI installs |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |
 | `scripts/` | The release build, its npm shim test, and `apicheck`, CI's check of the promised Go API |

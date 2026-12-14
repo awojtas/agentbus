@@ -22,6 +22,7 @@ import (
 	"github.com/awojtas/agentbus/client"
 	"github.com/awojtas/agentbus/internal/claude"
 	"github.com/awojtas/agentbus/internal/endpoint"
+	"github.com/awojtas/agentbus/internal/opencode"
 	"github.com/awojtas/agentbus/local"
 	"github.com/awojtas/agentbus/wire"
 )
@@ -47,6 +48,7 @@ Commands:
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
+  opencode install         install the OpenCode plugin
   version                  this build's version
 
 Every command takes --json. Run agentbus <command> -h for its flags.
@@ -90,6 +92,7 @@ var commands = map[string]func(*cli, []string) int{
 	"reply":    func(c *cli, args []string) int { return c.send(args, true) },
 	"inbox":    (*cli).inbox,
 	"register": (*cli).register,
+	"opencode": (*cli).openCode,
 	"version":  (*cli).version,
 }
 
@@ -158,6 +161,35 @@ func (c *cli) version(args []string) int {
 		return exitOK
 	}
 	fmt.Fprintln(c.stdout, version)
+	return exitOK
+}
+
+// openCode installs the OpenCode plugin, which registers OpenCode's sessions and delivers to them.
+// It doesn't need the daemon.
+func (c *cli) openCode(args []string) int {
+	fs := c.flags("opencode", "install")
+	pos, code := c.parse(fs, args, 1)
+	if code >= 0 {
+		return code
+	}
+	if pos[0] != "install" {
+		fmt.Fprintf(c.stderr, "agentbus opencode: unknown subcommand %q\n", pos[0])
+		fs.Usage()
+		return exitUsage
+	}
+	path, err := opencode.Install()
+	if err != nil {
+		fmt.Fprintf(c.stderr, "agentbus opencode install: %v\n", err)
+		return exitRefused
+	}
+	if c.json {
+		if err := c.printJSON(map[string]string{"path": path}); err != nil {
+			fmt.Fprintf(c.stderr, "agentbus opencode install: %v\n", err)
+			return exitRefused
+		}
+		return exitOK
+	}
+	fmt.Fprintln(c.stdout, path)
 	return exitOK
 }
 
@@ -302,8 +334,8 @@ func (c *cli) register(args []string) int {
 	fs.IntVar(&r.Handle.PID, "pid", 0, "the session's process ID (default for claude: this command's parent)")
 	fs.StringVar(&r.Handle.CodexThread, "codex-thread", "", "Codex's thread ID (default for codex: $CODEX_THREAD_ID)")
 	fs.StringVar(&r.Handle.CodexRollout, "codex-rollout", "", "Codex's rollout file for the thread")
-	// Nothing reads these yet; they're for a future OpenCode adapter, so help leaves them out.
-	fs.StringVar(&r.Handle.OpenCodeSession, "opencode-session", "", "")
+	fs.StringVar(&r.Handle.OpenCodeSession, "opencode-session", "", "OpenCode's session ID (--pid is then the OpenCode process's)")
+	// Nothing reads it, so help leaves it out.
 	fs.StringVar(&r.Handle.Pane, "pane", "", "")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code

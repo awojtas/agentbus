@@ -13,6 +13,7 @@ sides change without breaking each other.
 | Daemon | Runs one per host, in a long-lived process | `daemon.Run(ctx, daemon.Config)` |
 | Session registration | Registers each session its hooks see start | `client.New(...).Register`, over the local endpoint |
 | Session discovery | Lists the sessions it runs itself, so they need no hook | `daemon.Config.Discover` |
+| OpenCode | Installs agentbus's plugin on each host that runs OpenCode; the plugin registers OpenCode's sessions | `agentbus opencode install` |
 | CLI | Installs `agentbus` on every host, at the version its daemon runs | The `cmd/agentbus` binary |
 | Agents' instructions | Places agentbus's text in each agent's instructions | `instructions.Agent`, `instructions.CodexRule` |
 
@@ -56,8 +57,11 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 - `Host` is the name the broker lists the host's sessions under. Keep it stable: a renamed host's
   sessions are new sessions.
 - `IdentityVars` lists the environment variables a session's identity is read from, in order. List
-  the host's own variable first (Spammy: `SPAMMY_SESSION_ID`), then `CODEX_THREAD_ID` before
-  `CLAUDE_CODE_MESSAGING_SOCKET`; [`api.md`](api.md#local-api-cli-and-plugins-to-the-daemon) says why.
+  `CODEX_THREAD_ID` and `OPENCODE_SESSION_ID` first, then the host's own variable (Spammy:
+  `SPAMMY_SESSION_ID`), then `CLAUDE_CODE_MESSAGING_SOCKET`: a Codex or OpenCode session's commands
+  can carry another session's variables, and only those two are its own
+  ([`api.md`](api.md#local-api-cli-and-plugins-to-the-daemon)). The OpenCode plugin logs a warning
+  when another variable comes first.
   A session's registered `id` must be the value of the first of these that is set in its
   environment, or its `agentbus` commands are refused as `unknown_sender`.
 - `Broker` is `client.NewBroker` with an `http.Client` whose timeout is longer than
@@ -85,6 +89,13 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
   isn't up, whether `local.Client` or the call reported it: carry on without registering.
 - Registering again, as a resumed or compacted session does, is safe. The answer's `title` is the
   one the session got, which may carry a `-2`, `-3`… suffix.
+
+### OpenCode
+
+- Run `agentbus opencode install` on each host that runs OpenCode, from the CLI at the daemon's
+  version, and again after updating agentbus: the plugin speaks the CLI's protocol. A running
+  OpenCode loads it at its next start.
+- Only OpenCode V1 is supported.
 
 ### CLI and agents' instructions
 
@@ -136,6 +147,8 @@ existing version's.
 
 #### Protocol history
 
+- **2.3**: the daemon's `POST /v1/deliveries/next` and `POST /v1/deliveries/result` routes, which
+  the OpenCode plugin uses.
 - **2.2**: a send past a sender's or a pair's rate is refused with 429 `sender_rate_limited` or
   `pair_rate_limited`, and a reply on a thread at its turn cap with 409 `thread_turn_limit`.
 - **2.1**: a send to a recipient with `wire.MaxQueued` messages already queued is refused with

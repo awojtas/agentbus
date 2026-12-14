@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -69,12 +70,13 @@ func Run(ctx context.Context, cfg Config) error {
 
 type daemon struct {
 	// ctx is run's, done once the daemon stops.
-	ctx    context.Context
-	cfg    Config
-	log    *slog.Logger
-	reg    *registry
-	claude *claude
-	codex  *codex
+	ctx      context.Context
+	cfg      Config
+	log      *slog.Logger
+	reg      *registry
+	claude   *claude
+	codex    *codex
+	openCode *openCode
 	// synced is closed once the first report has been tried, so no message is delivered before
 	// the host's discovered sessions are known.
 	synced chan struct{}
@@ -123,6 +125,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		seen:       map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
 		reportBackoff: time.Second, reportBackoffMax: time.Minute,
 	}
+	d.openCode = newOpenCode(d.requestSync)
 	d.claude = &claude{
 		dir: claudeConfigDir, receiptPath: claudeReceiptPath(dir), log: log,
 		late: d.report, waiting: map[string]chan receipt{},
@@ -140,8 +143,21 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		return err
 	}
 	srv := &http.Server{Handler: d.handler(), ReadHeaderTimeout: 5 * time.Second}
-	served := make(chan error, 1)
+	served := make(chan error, 2)
 	go func() { served <- srv.Serve(ln) }()
+	servers := []*http.Server{srv}
+	if runtime.GOOS == "windows" {
+		// OpenCode's plugins run in Bun, which can't be relied on to open an AF_UNIX socket on
+		// Windows, so the agentbus plugin reaches the daemon over loopback there.
+		lln, token, err := endpoint.ListenLoopback(dir)
+		if err != nil {
+			srv.Close()
+			return err
+		}
+		loop := &http.Server{Handler: endpoint.RequireToken(token, d.handler()), ReadHeaderTimeout: 5 * time.Second}
+		go func() { served <- loop.Serve(lln) }()
+		servers = append(servers, loop)
+	}
 	go d.syncLoop(ctx)
 	go d.pollLoop(ctx)
 	log.Info("agentbus: daemon running", "dir", dir, "host", cfg.Host)
@@ -153,7 +169,9 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	}
 	shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer stop()
-	srv.Shutdown(shutdown)
+	for _, s := range servers {
+		s.Shutdown(shutdown)
+	}
 	d.wg.Wait()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
@@ -168,8 +186,10 @@ func (d *daemon) status(r wire.Registration) wire.SessionStatus {
 		return d.claude.status(r.Handle)
 	case wire.HarnessCodex:
 		return d.codex.status(r.Handle)
+	case wire.HarnessOpenCode:
+		return d.openCode.status(r.Handle)
 	}
-	// Other harnesses are listed while their process lives, and can't be delivered to yet.
+	// Other harnesses are listed while their process lives, and can't be delivered to.
 	if r.Handle.PID != 0 && !alive(r.Handle.PID) {
 		return wire.StatusGone
 	}
@@ -410,6 +430,12 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, strin
 			return d.codex.deliver(ctx, r.Handle, m, func() (wire.Handle, bool) {
 				now, ok := d.lookup(m.To)
 				return now.Handle, ok && d.codex.status(now.Handle) != wire.StatusGone
+			})
+		case wire.HarnessOpenCode:
+			// The plugin polls only with idle sessions, so it isn't waited for here either.
+			return d.openCode.deliver(ctx, r.Handle, m, func() bool {
+				now, ok := d.lookup(m.To)
+				return ok && d.openCode.status(now.Handle) != wire.StatusGone
 			})
 		default:
 			return wire.StateFailed, fmt.Sprintf("agentbus can't deliver to %s sessions yet", r.Harness)

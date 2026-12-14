@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awojtas/agentbus/internal/opencode"
 	"github.com/awojtas/agentbus/local"
 	"github.com/awojtas/agentbus/wire"
 )
@@ -269,9 +270,9 @@ func TestRegister(t *testing.T) {
 		t.Fatalf("register codex = %d %q; daemon got %+v", r.code, r.stderr, got)
 	}
 
-	// Those two are for a future OpenCode adapter, so help doesn't offer them yet.
+	// Nothing reads --pane, so help doesn't offer it.
 	r = runCLI("", env, "register", "-h")
-	if r.code != 0 || !strings.Contains(r.stderr, "-codex-thread") || strings.Contains(r.stderr, "-pane") || strings.Contains(r.stderr, "-opencode-session") {
+	if r.code != 0 || !strings.Contains(r.stderr, "-codex-thread") || strings.Contains(r.stderr, "-pane") || !strings.Contains(r.stderr, "-opencode-session") {
 		t.Fatalf("register -h = %d %q", r.code, r.stderr)
 	}
 
@@ -359,5 +360,29 @@ func TestVersion(t *testing.T) {
 	}
 	if r := runCLI("", env, "version", "extra"); r.code != 2 {
 		t.Fatalf("version extra: exit %d", r.code)
+	}
+}
+
+func TestOpenCodeInstall(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	want := filepath.Join(cfg, "opencode", "plugins", "agentbus.js")
+	r := runCLI("", nil, "opencode", "install")
+	if r.code != 0 || r.stdout != want+"\n" {
+		t.Fatalf("opencode install = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	got, err := os.ReadFile(want)
+	if err != nil || !bytes.Equal(got, opencode.Plugin) {
+		t.Fatalf("installed plugin: %v", err)
+	}
+	r = runCLI("", nil, "opencode", "install", "--json")
+	var out struct{ Path string }
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &out) != nil || out.Path != want {
+		t.Fatalf("opencode install --json = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	for _, args := range [][]string{{"opencode"}, {"opencode", "remove"}, {"opencode", "install", "extra"}} {
+		if r := runCLI("", nil, args...); r.code != 2 {
+			t.Errorf("%v: exit %d", args, r.code)
+		}
 	}
 }

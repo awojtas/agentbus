@@ -10,15 +10,15 @@ The daemon serves HTTP on its host's local endpoint (package `internal/endpoint`
 |---|---|---|
 | Directory | `$XDG_RUNTIME_DIR/agentbus`, or `agentbus-<uid>` in the temp directory when that's unset; mode 0700 | `%LOCALAPPDATA%\agentbus`, with a protected DACL granting the current user only |
 | Socket | `agentbus.sock` in that directory | The same, as `AF_UNIX` |
-| Loopback fallback | Not used | Not served yet. `127.0.0.1` on a random port; `endpoint.json` in the directory holds `{"url", "token"}`, and each request carries `Authorization: Bearer <token>` |
+| Loopback fallback | Not used | Also served. `127.0.0.1` on a random port; `endpoint.json` in the directory holds `{"url", "token"}`, and each request carries `Authorization: Bearer <token>` |
 
 A daemon takes `daemon.lock` in that directory before it listens, so two started together can't
 both claim the socket; the second exits. Only the daemon listens; every client dials.
 
-The daemon doesn't serve the loopback fallback yet; it's for a client that can't open a Unix socket
-(in practice an OpenCode plugin on Windows, if Bun can't) and gets wired in when one needs it.
-Clients already fall back to `endpoint.json` when the socket doesn't answer, but no daemon writes it.
-Once served, a loopback request without the right token is 401 `unauthorized`.
+On Windows the daemon serves the loopback fallback beside the socket, for the OpenCode plugin: it
+runs in Bun, which can't be counted on to open an `AF_UNIX` socket there, so it always uses
+loopback on Windows. Go clients dial the socket and fall back to `endpoint.json` when it doesn't
+answer. A loopback request without the right token is 401 `unauthorized`.
 
 ## Local API (CLI and plugins to the daemon)
 
@@ -38,6 +38,8 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 | `GET /v1/sessions` | | `[]wire.Session`, every host |
 | `POST /v1/send` | `wire.SendRequest` | `wire.Message` |
 | `POST /v1/inbox` | `wire.InboxRequest` | `[]wire.Message`, newest first |
+| `POST /v1/deliveries/next` | `wire.DeliveryPoll` | `wire.Delivery`, or 204 when none came within 25 seconds |
+| `POST /v1/deliveries/result` | `wire.DeliveryResult` | 204, or 404 `not_found` when the message isn't waiting on one |
 
 `/v1/register`'s `id` is the session's identity: the first variable in `identityVars` that is set
 in the session's environment, so the host lists its own variable (Spammy's `SPAMMY_SESSION_ID`)
@@ -46,6 +48,9 @@ before the harnesses' own. For Claude Code, the handle's `pid` is the number in 
 (`handle.codexThread`, required), and a host lists `CODEX_THREAD_ID` first: a Codex thread run by
 Codex's shared app-server daemon runs its commands in the daemon's environment, which holds the
 variables of whichever session started the daemon, and only `CODEX_THREAD_ID` is the thread's own.
+An OpenCode session's `id` is its session ID (`handle.openCodeSession`, with `handle.pid` the
+OpenCode process's; a message to one registered without it fails), and a host lists `OPENCODE_SESSION_ID` before its own variable for the same
+reason: one OpenCode process holds several sessions, all in one environment.
 
 A title is how a session is messaged, so two live sessions on a host can't share one. A
 registration whose title another live session on the host already has gets the first free `-2`,
@@ -117,8 +122,8 @@ Delivery: the daemon long-polls `pending` and keeps one queue per recipient, del
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
 until the broker takes or refuses it, or the daemon stops; an `internal` error or a non-JSON answer
 from something in front of the broker is retried, not taken as a refusal. A message is remembered for an hour so a poll answered before its result
-landed doesn't deliver it twice. It delivers to Claude Code and Codex; a message to any other
-harness fails with the reason.
+landed doesn't deliver it twice. It delivers to Claude Code, Codex and OpenCode; a message to any
+other harness fails with the reason.
 
 Claude Code: the daemon reads the session's status from `sessions/<pid>.json` in Claude Code's
 configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`), and writes to its messaging
@@ -140,6 +145,23 @@ has ended", so it can't surface when the thread is next resumed. The session's s
 the end of its rollout: busy after a `task_started` event, idle after `task_complete` or
 `turn_aborted`.
 
+OpenCode (V1): agentbus's plugin, installed by `agentbus opencode install`, delivers. OpenCode loads
+it once per process, and one process holds several sessions, so the plugin learns them from events:
+it registers each top-level session as OpenCode reports it, under the name of the session's folder,
+and unregisters a deleted one. Its `shell.env` hook gives each command `OPENCODE_SESSION_ID`, the
+top-level session's ID even in a subagent's session. It long-polls `/v1/deliveries/next` with its
+process's ID and the sessions idle now, which also sets their status (a registered session it leaves
+out is busy). The daemon hands each message to one poll only, and only to one that lists its
+recipient as idle, as the text the other harnesses get. The plugin prompts the session with
+`promptAsync` and reports the result: `delivered`; `failed` with OpenCode's error, since
+`promptAsync` answers `{error}` rather than throwing; or `queued` when the session stopped being idle,
+which offers the message again. A message handed out that gets no result within 30 seconds is
+`unconfirmed`. One not yet handed out fails with "the session has ended" once its session is
+unregistered or its process ends. The plugin never throws into OpenCode, which shows a plugin's errors
+on the TUI's screen; it logs to `agentbus-plugin.log` in OpenCode's log folder instead, and warns
+there when the host reads an identity variable before `OPENCODE_SESSION_ID`. It ships in the
+binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its first launch.
+
 ## CLI
 
 `agentbus <command>`; every command takes `--json` to print the answer as JSON.
@@ -151,6 +173,7 @@ the end of its rollout: busy after a `task_started` event, idle after `task_comp
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [handle flags]` | Registers the calling session; hooks run it |
+| `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
 | `version` | This build's version: the release's tag, or `dev`. Doesn't need the daemon |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
