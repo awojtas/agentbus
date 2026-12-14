@@ -38,7 +38,8 @@ protocol minor can come in any release.
 - **CLI:** `agentbus version` reports the release the CLI on `PATH` was built from, and its
   protocol.
 - **Daemon:** `agentbus status`, from inside an agent session, reports the daemon's host and
-  protocol beside the CLI's. If the daemon refuses the CLI, status stops at the daemon and says which side is older.
+  protocol beside the CLI's. If the daemon refuses the CLI, status stops at the daemon and says
+  which side is older.
 - **Broker:** it has no version route. Its release is the one the host's server was built from
   (Spammy: the relay's deployed `go.mod`). When it refuses a daemon, `agentbus status` stops at the
   broker, and the error it quotes names both the protocol the daemon sent and the one the broker
