@@ -47,6 +47,15 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       - run: go test -race ./...
+      # In the required jobs, so a change the last release's daemon or CLI can't talk to blocks the
+      # merge (docs/embedding.md, Versions running together).
+      - name: Previous release
+        run: |
+          set -eu
+          git fetch --quiet --tags origin
+          prev=$(git tag --list 'v*' --sort=-v:refname --no-contains HEAD | head -n 1)
+          test -n "$prev"
+          AGENTBUS_PREVIOUS=$prev go test -count=1 ./internal/compat
       # In this required job, not its own, so a promised Go export broken without the title saying so
       # blocks the merge (docs/embedding.md, Go module).
       - name: Promised Go API
@@ -77,6 +86,15 @@ jobs:
       - run: find "$(go env GOCACHE)" -type f -exec touch {} +
       - run: go vet ./...
       - run: go test ./...
+      # In the required jobs, so a change the last release's daemon or CLI can't talk to blocks the
+      # merge (docs/embedding.md, Versions running together).
+      - name: Previous release
+        run: |
+          set -eu
+          git fetch --quiet --tags origin
+          prev=$(git tag --list 'v*' --sort=-v:refname --no-contains HEAD | head -n 1)
+          test -n "$prev"
+          AGENTBUS_PREVIOUS=$prev go test -count=1 ./internal/compat
 
   release:
     needs: [test, test-windows]
