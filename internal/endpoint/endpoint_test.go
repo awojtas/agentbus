@@ -79,7 +79,7 @@ func TestListenRefusesLiveSocket(t *testing.T) {
 
 func TestListenRemovesStaleSocket(t *testing.T) {
 	dir := testDir(t)
-	if err := userOnlyDir(dir); err != nil {
+	if err := UserOnlyDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	sock := filepath.Join(dir, socketName)
@@ -170,7 +170,7 @@ func TestClientNotRunning(t *testing.T) {
 
 func TestReadEndpointRefusesNonLoopback(t *testing.T) {
 	dir := testDir(t)
-	if err := userOnlyDir(dir); err != nil {
+	if err := UserOnlyDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, endpointName)

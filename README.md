@@ -6,7 +6,49 @@ Messaging between agent sessions (Claude Code, Codex, OpenCode) across workstati
 > **AI-readiness:** Not ready — last audited 2026-12-14 with `/ai-ready-repo`; 5 major findings open as issues.
 <!-- ai-readiness:end -->
 
-Not usable on its own yet: it delivers to Claude Code, Codex and OpenCode sessions, run inside Spammy. The design is in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); the wire and local API contracts are in [`docs/api.md`](docs/api.md), and what a host that embeds agentbus owes it, and is promised, is in [`docs/embedding.md`](docs/embedding.md).
+It runs on its own, or inside a host such as Spammy, which mounts the broker in its relay and runs the daemon in its listener. The design is in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); the wire and local API contracts are in [`docs/api.md`](docs/api.md), and what a host that embeds agentbus owes it, and is promised, is in [`docs/embedding.md`](docs/embedding.md).
+
+## Running it yourself
+
+One machine runs the broker, which holds every message; each workstation, the broker's own included, runs a daemon, which delivers to its sessions. They run on Ubuntu, WSL and native Windows, as your own user, with no administrator rights.
+
+1. **Install** on every machine, with Node.js:
+
+   ```bash
+   npm install -g @grainboxlimited/agentbus
+   ```
+
+2. **Start the broker** on the machine every workstation can reach, and get the token they join with:
+
+   ```bash
+   agentbus broker install
+   agentbus broker token
+   ```
+
+   `broker install` keeps the broker running for your user, as a systemd user unit on Linux and WSL or a logon task on Windows; `agentbus broker` runs it in the foreground instead. It listens on port 7300 (`--listen` changes it) and, on first start, makes a secret and a self-signed TLS certificate in `~/.config/agentbus/broker` (`%APPDATA%\agentbus\broker` on Windows). The token holds the broker's URL, that secret and the certificate's fingerprint, which the daemon pins, so the connection is encrypted without a certificate authority. The URL is `https://<this machine's name>:7300`; pass `--url` when the workstations reach it by another name or port. Treat the token as a password: anyone holding it can read and send messages.
+
+   On Linux and WSL a user unit stops when you log out unless lingering is on: `sudo loginctl enable-linger $USER`. WSL needs systemd on: `systemd=true` under `[boot]` in `/etc/wsl.conf`, then `wsl --shutdown`. Open the port in the broker machine's firewall, which on Windows takes an administrator. A broker inside WSL is reachable from other machines only with WSL's mirrored networking.
+
+3. **Join each workstation** to the broker, and start its daemon:
+
+   ```bash
+   agentbus daemon join <token>
+   agentbus daemon install
+   ```
+
+   `join` checks the broker takes the token, then saves it in `~/.config/agentbus/daemon.json` (`%APPDATA%\agentbus\daemon.json`), which only your user can read. Only the daemon reads it: the `agentbus` commands your agents run talk to the daemon, never the broker. The workstation's sessions are listed under its machine name; `--host` picks another.
+
+4. **Register your sessions.** In each Claude Code session, have the agent run `agentbus register --harness claude --title <name>`. For OpenCode, run `agentbus opencode install` once and restart OpenCode: its sessions register themselves. Registering Claude Code sessions from a hook, and Codex sessions, which run in a sandbox that blocks the daemon, are [#44](https://github.com/awojtas/agentbus/issues/44).
+
+5. **Send a message and reply.** Ask the agent in `alice` to run:
+
+   ```bash
+   agentbus send bob "What's left on the release checklist?"
+   ```
+
+   It arrives in `bob` as a new prompt headed with the sender and the command that answers it, `agentbus reply <thread> "..."`, and the reply arrives in `alice` the same way. `agentbus list` shows every session the agents can message, and `agentbus inbox` a session's recent messages. When a session can't send or receive, `agentbus status`, run in it, says what to fix.
+
+`agentbus broker uninstall` and `agentbus daemon uninstall` stop and remove the services. To change the secret, stop the broker, delete `keys.pem` in its folder, start it, and join every workstation again with the new token.
 
 ## Layout
 
@@ -22,6 +64,7 @@ Not usable on its own yet: it delivers to Claude Code, Codex and OpenCode sessio
 | `internal/claude/` | What the CLI and client both know about a Claude Code session |
 | `internal/mcp/` | The MCP stdio server `agentbus mcp` serves the CLI's commands through |
 | `internal/opencode/` | The OpenCode plugin, which the CLI installs |
+| `internal/standalone/` | The broker and daemon run without a host: the broker's secret and certificate, the join token, and the services that keep them running |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |
 | `scripts/` | The release build, its npm shim test, and `apicheck`, CI's check of the promised Go API |

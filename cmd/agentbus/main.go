@@ -54,6 +54,12 @@ Commands:
   opencode install         install the OpenCode plugin
   mcp                      serve list, send, reply and inbox as MCP tools over stdio
   status                   whether this session can send and receive, and if not, what to fix
+  broker [--listen ADDR]   run the broker every workstation's daemon joins
+  broker token [--url URL] the token a workstation joins the broker with
+  broker install|uninstall keep the broker running for this user, or stop it
+  daemon join <token>      join this workstation to a broker
+  daemon                   run this workstation's daemon
+  daemon install|uninstall keep the daemon running for this user, or stop it
   version                  this build's version
 
 Every command takes --json. Run agentbus <command> -h for its flags.
@@ -100,6 +106,8 @@ var commands = map[string]func(*cli, []string) int{
 	"opencode": (*cli).openCode,
 	"mcp":      (*cli).mcp,
 	"status":   (*cli).status,
+	"broker":   (*cli).broker,
+	"daemon":   (*cli).daemon,
 	"version":  (*cli).version,
 }
 
