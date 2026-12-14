@@ -111,9 +111,15 @@ func TestAnswerSamples(t *testing.T) {
 			t.Errorf("%s has no sample: run go test ./wire -update (%v)", name, err)
 			continue
 		}
-		if !slices.Equal(keys(t, sample), keys(t, recorded)) {
-			t.Errorf("%s's fields changed: run go test ./wire -update. A new field in an answer needs no protocol "+
-				"change (docs/embedding.md, Wire protocol).", name)
+		now, was := keys(t, sample), keys(t, recorded)
+		if added := missing(now, was); len(added) > 0 {
+			t.Errorf("%s has new fields: %s. A new field in an answer needs no protocol change (docs/embedding.md, "+
+				"Wire protocol): run go test ./wire -update.", name, strings.Join(added, ", "))
+		}
+		if removed := missing(was, now); len(removed) > 0 {
+			t.Errorf("%s lost fields: %s. An older client reads a removed field as empty, a change of meaning that "+
+				"needs the next major protocol (docs/embedding.md, Wire protocol); then run go test ./wire -update.",
+				name, strings.Join(removed, ", "))
 		}
 	}
 }
