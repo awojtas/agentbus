@@ -18,7 +18,7 @@ Not usable on its own yet: it delivers to Claude Code and Codex sessions, run in
 | `client/` | Clients for the Local API and the broker, used by the CLI and by hosts that embed agentbus |
 | `local/` | What a host uses to reach its daemon's local endpoint |
 | `cmd/agentbus/` | The CLI |
-| `internal/endpoint/` | The daemon's local endpoint: a Unix socket in a user-only directory, on Linux and Windows, with a loopback fallback |
+| `internal/endpoint/` | The daemon's local endpoint: a Unix socket in a user-only directory, on Linux and Windows, and a loopback fallback the daemon doesn't serve yet |
 | `internal/claude/` | What the CLI and client both know about a Claude Code session |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |
