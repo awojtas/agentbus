@@ -120,6 +120,12 @@ field is ignored.
 | A new route | Next minor | Old servers answer 404 |
 | A field's meaning, a required field, or a route's removal | Next major | Deploy the broker and every daemon and CLI together |
 
+`wire`'s tests hold request types to this table. `wire/testdata/protocol/<version>/` holds a sample
+of each request type as that version sends it. A field the current version's sample lacks fails the
+tests until `ProtocolVersion` is bumped, and every sample of the current major must still decode.
+After a bump, `go test ./wire -update` records the new version's samples; it never rewrites an
+existing version's.
+
 ### Versions running together
 
 The broker, each host's daemon, and each host's CLI update at different times. With the rule above:
