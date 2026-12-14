@@ -324,6 +324,24 @@ func TestRegistrationSurvivesARestart(t *testing.T) {
 	}
 }
 
+func TestUnreadableRegistryStartsEmpty(t *testing.T) {
+	// A directory in the file's place can't be read on Linux or Windows.
+	path := filepath.Join(t.TempDir(), "registry.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := loadRegistry(path)
+	if err == nil {
+		t.Fatal("loadRegistry returned no error for an unreadable file")
+	}
+	if r == nil {
+		t.Fatal("loadRegistry returned no registry with its error")
+	}
+	if got := r.all(); len(got) != 0 {
+		t.Fatalf("all() = %v, want empty", got)
+	}
+}
+
 func waitState(t *testing.T, store *broker.Store, id string, want wire.State) wire.Message {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
