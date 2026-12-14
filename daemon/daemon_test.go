@@ -342,6 +342,99 @@ func TestUnreadableRegistryStartsEmpty(t *testing.T) {
 	}
 }
 
+// reportTo builds a daemon whose broker answers each delivery-result report with answer(attempt),
+// and returns it with a channel that receives each attempt's number.
+func reportTo(t *testing.T, answer func(attempt int, w http.ResponseWriter)) (*daemon, context.CancelFunc, chan int) {
+	t.Helper()
+	attempts := make(chan int, 100)
+	var n int
+	var mu sync.Mutex
+	bs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		n++
+		i := n
+		mu.Unlock()
+		answer(i, w)
+		attempts <- i
+	}))
+	t.Cleanup(bs.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	d := &daemon{
+		ctx: ctx, cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")},
+		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		reportBackoff: time.Millisecond, reportBackoffMax: 5 * time.Millisecond,
+	}
+	return d, cancel, attempts
+}
+
+// A proxy answering 502 while the broker restarts, or the broker's own internal error, isn't a
+// refusal: report keeps trying until the result lands.
+func TestReportRetriesUntilTheBrokerTakesIt(t *testing.T) {
+	const failures = 30
+	d, _, attempts := reportTo(t, func(i int, w http.ResponseWriter) {
+		switch {
+		case i <= failures/2:
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+		case i <= failures:
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrInternal, Message: "internal error"})
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	d.report("m1", wire.StateDelivered, "")
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case i := <-attempts:
+			if i == failures+1 {
+				select {
+				case extra := <-attempts:
+					t.Fatalf("attempt %d after the broker took the result", extra)
+				case <-time.After(50 * time.Millisecond):
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("the result never reached the broker")
+		}
+	}
+}
+
+func TestReportStopsWhenTheBrokerRefuses(t *testing.T) {
+	d, _, attempts := reportTo(t, func(_ int, w http.ResponseWriter) {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrNotFound, Message: "no such message"})
+	})
+	d.report("m1", wire.StateDelivered, "")
+	<-attempts
+	select {
+	case i := <-attempts:
+		t.Fatalf("attempt %d after the broker refused", i)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestReportStopsWithTheDaemon(t *testing.T) {
+	d, cancel, attempts := reportTo(t, func(_ int, w http.ResponseWriter) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	})
+	d.report("m1", wire.StateDelivered, "")
+	<-attempts
+	cancel()
+	// An attempt already under way may still arrive; none starts after that.
+	time.Sleep(20 * time.Millisecond)
+	for len(attempts) > 0 {
+		<-attempts
+	}
+	select {
+	case i := <-attempts:
+		t.Fatalf("attempt %d after the daemon stopped", i)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func waitState(t *testing.T, store *broker.Store, id string, want wire.State) wire.Message {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
