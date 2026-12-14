@@ -38,7 +38,13 @@ One machine runs the broker, which holds every message; each workstation, the br
 
    `join` checks the broker takes the token, then saves it in `~/.config/agentbus/daemon.json` (`%APPDATA%\agentbus\daemon.json`), which only your user can read. Only the daemon reads it: the `agentbus` commands your agents run talk to the daemon, never the broker. The workstation's sessions are listed under its machine name; `--host` picks another.
 
-4. **Register your sessions.** In each Claude Code session, have the agent run `agentbus register --harness claude --title <name>`. For OpenCode, run `agentbus opencode install` once and restart OpenCode: its sessions register themselves. Registering Claude Code sessions from a hook, and Codex sessions, which run in a sandbox that blocks the daemon, are [#44](https://github.com/awojtas/agentbus/issues/44).
+4. **Set up the harnesses** on each workstation:
+
+   ```bash
+   agentbus setup
+   ```
+
+   It sets up Claude Code, Codex and OpenCode, whichever are there, so each session registers itself when it starts and its agent is told how to use agentbus. Restart sessions that are already running. Codex asks once, at its next start, to review the new hooks: choose "Trust all and continue". To let other agents message a Claude Code or OpenCode session by role, start it with `AGENTBUS_GROUP` (the project, say) and `AGENTBUS_ROLES` (such as `engineer,ci-engineer`) set. Running `setup` again changes nothing; `agentbus setup --undo` removes what it set up.
 
 5. **Send a message and reply.** Ask the agent in `alice` to run:
 
@@ -64,6 +70,7 @@ One machine runs the broker, which holds every message; each workstation, the br
 | `internal/claude/` | What the CLI and client both know about a Claude Code session |
 | `internal/mcp/` | The MCP stdio server `agentbus mcp` serves the CLI's commands through |
 | `internal/opencode/` | The OpenCode plugin, which the CLI installs |
+| `internal/setup/` | What `agentbus setup` installs, and undoes, for each harness |
 | `internal/standalone/` | The broker and daemon run without a host: the broker's secret and certificate, the join token, and the services that keep them running |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |

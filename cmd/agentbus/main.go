@@ -51,6 +51,8 @@ Commands:
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
+  setup [--undo]           set up every harness on this workstation to register its sessions, or undo it
+  hook claude|codex        what setup's hooks run: register the session and print the instructions
   opencode install         install the OpenCode plugin
   mcp                      serve list, send, reply and inbox as MCP tools over stdio
   status                   whether this session can send and receive, and if not, what to fix
@@ -112,6 +114,8 @@ var commands = map[string]func(*cli, []string) int{
 	"inbox":    (*cli).inbox,
 	"register": (*cli).register,
 	"opencode": (*cli).openCode,
+	"setup":    (*cli).setupCmd,
+	"hook":     (*cli).hook,
 	"mcp":      (*cli).mcp,
 	"status":   (*cli).status,
 	"broker":   (*cli).broker,

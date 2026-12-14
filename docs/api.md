@@ -254,6 +254,8 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
 | `mcp` | Serves `list`, `send`, `reply` and `inbox` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
+| `setup [--undo]` | Sets up every harness on this workstation to register its sessions and give its agents the instructions, or with `--undo` removes what it set up ([Setup](#setup)). Doesn't need the daemon |
+| `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host and protocol next to the CLI's, the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. `--json` prints one object, `{ok, host, daemonProtocol, cliProtocol, broker, session, problem}`, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
 | `broker [--listen ADDR] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
 | `broker token [--url URL]` | Prints the join token for this user's broker, making its keys if they don't exist yet. The URL defaults to `https://<this machine's name>:7300` |
@@ -308,6 +310,40 @@ Installing it for a harness:
 |---|---|
 | Claude Code | `claude mcp add --scope user agentbus -- agentbus mcp` |
 | Codex | In `~/.codex/config.toml`: `[mcp_servers.agentbus]` with `command = "agentbus"`, `args = ["mcp"]` and `env_vars = ["XDG_RUNTIME_DIR", "LOCALAPPDATA"]`, so the server finds the daemon's local endpoint |
+
+## Setup
+
+`agentbus setup` is what a host's hooks and listener do, for a workstation without a host. It sets
+up each harness whose configuration folder exists or whose CLI is on `PATH`, leaves alone what is
+already set up, and prints what it did to each item: `added`, `unchanged`, `skipped` (with why) or
+`failed`. `--undo` removes only what setup wrote. Both exit 1 when an item failed, after doing the rest.
+
+| Harness | What setup installs |
+|---|---|
+| Claude Code | A `SessionStart` hook, `agentbus hook claude`, in `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`; the [MCP server](#mcp-server), through `claude mcp add` |
+| Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, unless a rule file already holds it; the MCP server's table in `config.toml` there |
+| OpenCode | The plugin, as `opencode install` writes it |
+
+Codex runs a hook only once someone trusts it: at its next start it shows "Hooks need review", and
+"Trust all and continue" trusts them. Trusted hooks run outside Codex's sandbox.
+
+`agentbus hook` reads the harness's hook input, `hook_event_name`, `session_id`, `transcript_path`
+and `cwd`. At `SessionStart` it registers the session as `register` does, titled with the name of
+`cwd`'s folder, and prints its answer and `instructions.Agent`, which the harness adds to the
+agent's context. It does so on a resume, `/clear` or compaction too, which is safe.
+
+- Claude Code runs the hook as its own child, so the session's environment is the hook's. The
+  session's group is `AGENTBUS_GROUP` and its roles are `AGENTBUS_ROLES`, separated by commas, when
+  set where Claude Code was started. The OpenCode plugin reads the same two from OpenCode's
+  environment.
+- Codex runs it in its shared app-server, whose environment and process are those of whichever
+  session started the app-server. So a Codex session's thread is `session_id` and its rollout
+  `transcript_path`, it gets no group or roles, and it registers no process: `SessionEnd`
+  unregisters it instead. Closing Codex's TUI doesn't end the session, which runs on in the
+  app-server until it ends.
+
+A hook never fails the session's start: when the daemon isn't running, or the input can't be read,
+it says so on standard error and exits 0, still printing the instructions at `SessionStart`.
 
 ## Broker store
 
