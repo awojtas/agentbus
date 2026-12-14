@@ -80,6 +80,8 @@ func Status(c wire.ErrorCode) int {
 		return http.StatusConflict
 	case wire.ErrTooLarge:
 		return http.StatusRequestEntityTooLarge
+	case wire.ErrQueueFull:
+		return http.StatusTooManyRequests
 	case wire.ErrUnsupported:
 		return http.StatusNotImplemented
 	}

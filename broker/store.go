@@ -301,6 +301,18 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		}
 	}
 
+	// Counted in the insert's transaction, which holds the write lock, so concurrent sends can't
+	// both see room for one.
+	var queued int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE to_id = ? AND state = ?`,
+		recipient.ID, string(wire.StateQueued)).Scan(&queued); err != nil {
+		return wire.Message{}, err
+	}
+	if queued >= wire.MaxQueued {
+		return wire.Message{}, refuse(wire.ErrQueueFull, "%s already has %d messages waiting; try again once some are delivered",
+			recipient.Title, queued)
+	}
+
 	m := wire.Message{
 		ID: req.ID, Thread: thread,
 		From: sender.ID, FromHost: sender.Host, FromTitle: sender.Title,

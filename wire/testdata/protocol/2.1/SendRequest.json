@@ -1,0 +1,10 @@
+{
+  "id": "string",
+  "from": {
+    "string": "string"
+  },
+  "to": "string",
+  "thread": "string",
+  "kind": "kind",
+  "text": "string"
+}
