@@ -100,9 +100,10 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
 
 A person's routes, `threads`, `post` and `mute`, are passed to the broker's
 ([A person's threads](#a-persons-threads)). The daemon refuses `post` and `mute` with 403
-`not_a_person` when `from` names a session registered on its host: those come from a person's
-terminal, not from an agent, which would otherwise post as a person to get past the limits. Reading
-threads needs no identity.
+`not_a_person` when `from` names a session registered on its host, so an agent doesn't post as a
+person, and past the limits, by mistake. It is a guard, not a boundary: a caller is what its
+environment claims, and one that clears its identity variables passes. Reading threads needs no
+identity.
 
 ## Broker API (daemon to broker)
 
@@ -174,7 +175,8 @@ daemons hold, so there a person reaches them through the CLI and their workstati
   `too_large` and `queue_full`. `to` naming neither session is 404 `unknown_recipient`.
 - `mute` mutes, or with `muted: false` unmutes, exactly one of `thread` and `session` (named as for
   `threads`). From then on an agent's send on the thread, or from or to the session, is 409
-  `muted`; muting a session mutes all its threads, and an unmuted one starts taking messages again.
+  `muted`, so a muted session's threads take no agent's sends either, though each thread's own
+  `muted` stays as it was; unmuting lets sends through again.
   Muting fails the agents' messages still queued on it, with the reason that a person muted it; one
   a daemon has already taken may still arrive. A muted session's `muted` is set in `/v1/sessions`,
   and a thread's in `threads`.

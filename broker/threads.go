@@ -51,20 +51,24 @@ func (s *Store) threads(ctx context.Context, session, before string, limit int) 
 	}
 	limit = pageSize(limit, defaultThreadPage)
 	// One more than the page, to know whether there is a next.
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM threads
+	rows, err := s.db.QueryContext(ctx, `SELECT id, last FROM threads
 		WHERE last > 0 AND (? = '' OR a = ? OR b = ?) AND (? = 0 OR last < ?)
 		ORDER BY last DESC LIMIT ?`, id, id, id, after, after, limit+1)
 	if err != nil {
 		return wire.ThreadPage{}, err
 	}
+	// The cursor is each thread's last as listed: read again, a thread that has since moved on would
+	// move the next page back over threads already shown.
 	var ids []string
+	var lasts []int64
 	for rows.Next() {
 		var th string
-		if err := rows.Scan(&th); err != nil {
+		var last int64
+		if err := rows.Scan(&th, &last); err != nil {
 			rows.Close()
 			return wire.ThreadPage{}, err
 		}
-		ids = append(ids, th)
+		ids, lasts = append(ids, th), append(lasts, last)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -75,44 +79,44 @@ func (s *Store) threads(ctx context.Context, session, before string, limit int) 
 		if i == limit {
 			break
 		}
-		t, last, err := s.summary(ctx, th)
+		t, err := s.summary(ctx, th)
 		if err != nil {
 			return wire.ThreadPage{}, err
 		}
 		page.Threads = append(page.Threads, t)
 		if i == limit-1 && len(ids) > limit {
-			page.Next = strconv.FormatInt(last, 10)
+			page.Next = strconv.FormatInt(lasts[i], 10)
 		}
 	}
 	return page, nil
 }
 
-// summary is thread id as a list shows it, and the seq of its newest message.
-func (s *Store) summary(ctx context.Context, id string) (wire.Thread, int64, error) {
+// summary is thread id as a list shows it.
+func (s *Store) summary(ctx context.Context, id string) (wire.Thread, error) {
 	t := wire.Thread{ID: id}
 	var a, b string
 	var created, last int64
 	err := s.db.QueryRowContext(ctx, `SELECT a, b, created, muted, last FROM threads WHERE id = ?`, id).
 		Scan(&a, &b, &created, &t.Muted, &last)
 	if errors.Is(err, sql.ErrNoRows) {
-		return t, 0, refuse(wire.ErrUnknownThread, "no thread %q", id)
+		return t, refuse(wire.ErrUnknownThread, "no thread %q", id)
 	} else if err != nil {
-		return t, 0, err
+		return t, err
 	}
 	t.Created = fromNanos(created)
 	if t.A, err = s.party(ctx, a); err != nil {
-		return t, 0, err
+		return t, err
 	}
 	if t.B, err = s.party(ctx, b); err != nil {
-		return t, 0, err
+		return t, err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE thread = ?`, id).Scan(&t.Messages); err != nil {
-		return t, 0, err
+		return t, err
 	}
 	if t.Last, err = scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE seq = ?`, last)); err != nil {
-		return t, 0, err
+		return t, err
 	}
-	return t, last, nil
+	return t, nil
 }
 
 func (s *Store) party(ctx context.Context, id string) (wire.Party, error) {
@@ -125,7 +129,7 @@ func (s *Store) party(ctx context.Context, id string) (wire.Party, error) {
 
 // thread is thread id with its newest limit messages, oldest first.
 func (s *Store) thread(ctx context.Context, id string, limit int) (wire.ThreadView, error) {
-	t, _, err := s.summary(ctx, id)
+	t, err := s.summary(ctx, id)
 	if err != nil {
 		return wire.ThreadView{}, err
 	}
