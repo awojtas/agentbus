@@ -2,7 +2,7 @@
 
 **Any agent session, on any harness and any workstation, can reach the right other session and get an answer, without a person carrying messages between them, and a person can see and join any of those conversations.**
 
-agentbus is a general tool for messages between agents. It serves no one product: Spammy is one host that embeds it, and agentbus also runs on its own.
+agentbus is a general tool for messages between agents. It serves no one product: Spammy is one host that embeds it, and agentbus is to run on its own as well.
 
 ## Who it's for
 
@@ -22,7 +22,7 @@ Someone running many agent sessions at once, across harnesses (Claude Code, Code
 - How many messages are delivered, held, failed or never answered.
 - How often a person still carries a message by hand.
 
-The broker records what's needed to measure these.
+Nothing reports these yet; [#45](https://github.com/awojtas/agentbus/issues/45) adds them.
 
 ## Principles
 
@@ -37,7 +37,7 @@ The broker records what's needed to measure these.
 2. **Send to a session by its role,** alongside **threads a person can read and join.**
 3. **Standalone:** the broker, daemon and setup run without a host. This is planned work, not deferred.
 
-Loop guards, measures, the MCP server and native Windows delivery happen alongside these. The issues are under the vision epic.
+Loop guards, measures, the MCP server and native Windows delivery happen alongside these. The issues are under the [vision epic](https://github.com/awojtas/agentbus/issues/48).
 
 ## Not in scope
 
