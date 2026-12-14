@@ -44,11 +44,22 @@ func promised(pkg, report string) []string {
 			continue
 		}
 		name = receiver.ReplaceAllString(name, "$1.")
-		if isPromised(pkg, name) {
+		if isPromised(pkg, name) && !protocolMinor(pkg, line) {
 			out = append(out, line)
 		}
 	}
 	return out
+}
+
+// protocolValue matches apidiff's report of wire.ProtocolVersion's new value.
+var protocolValue = regexp.MustCompile(`^ProtocolVersion: value changed from "(\d+)\.\d+" to "(\d+)\.\d+"$`)
+
+// protocolMinor reports a wire protocol bump within one major. apidiff calls any constant's new value
+// incompatible, but a minor protocol bump is the compatible change docs/embedding.md asks for, and
+// marking it breaking would make its release a major for nothing.
+func protocolMinor(pkg, line string) bool {
+	m := protocolValue.FindStringSubmatch(line)
+	return pkg == "wire" && m != nil && m[1] == m[2]
 }
 
 func isPromised(pkg, name string) bool {

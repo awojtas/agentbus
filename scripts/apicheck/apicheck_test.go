@@ -105,3 +105,17 @@ func TestPromiseMatchesEmbeddingDoc(t *testing.T) {
 		}
 	}
 }
+
+func TestPromisedWireProtocolMinorIsCompatible(t *testing.T) {
+	report := `- ProtocolVersion: value changed from "2.1" to "2.2"
+- MaxBody: value changed from 1048576 to 2097152
+`
+	got := promised("wire", report)
+	want := []string{"MaxBody: value changed from 1048576 to 2097152"}
+	if !slices.Equal(got, want) {
+		t.Errorf("promised = %q, want %q", got, want)
+	}
+	if got := promised("wire", `- ProtocolVersion: value changed from "2.2" to "3.0"`); len(got) != 1 {
+		t.Errorf("a protocol major bump = %q, want it reported", got)
+	}
+}
