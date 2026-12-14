@@ -150,3 +150,12 @@ func TestVersionProtocol(t *testing.T) {
 		t.Fatalf("version --json = %q (%v)", r.stdout, err)
 	}
 }
+
+// A daemon protocol this CLI can't read gives no verdict on which side is older.
+func TestProtocolMismatchNeedsAVersion(t *testing.T) {
+	for _, v := range []string{"", "x", "2", "a.b"} {
+		if m := protocolMismatch(v); m != "" {
+			t.Errorf("protocolMismatch(%q) = %q, want none", v, m)
+		}
+	}
+}

@@ -32,13 +32,13 @@ func daemonProtocol(ctx context.Context, cl *client.Client) string {
 }
 
 // protocolMismatch is the one line that says which of this CLI and a daemon speaking daemon is
-// older and what to update, or "" when the daemon accepts this CLI, or doesn't say what it speaks,
-// so a refusal is someone else's (the broker's, passed on).
+// older and what to update. It is "" when the daemon accepts this CLI, so the refusal is someone
+// else's (the broker's, passed on), or when daemon isn't a version, so the refusal stays as worded.
 func protocolMismatch(daemon string) string {
-	if daemon == "" || accepts(daemon, wire.ProtocolVersion) {
+	dMaj, dMin, ok := splitProtocol(daemon)
+	if !ok || accepts(daemon, wire.ProtocolVersion) {
 		return ""
 	}
-	dMaj, dMin, _ := splitProtocol(daemon)
 	cMaj, cMin, _ := splitProtocol(wire.ProtocolVersion)
 	if dMaj < cMaj || dMaj == cMaj && dMin < cMin {
 		return fmt.Sprintf("the daemon speaks protocol %s, older than this CLI's %s: update what runs the daemon "+
