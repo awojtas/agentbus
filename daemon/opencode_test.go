@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // openCode registers an OpenCode session held by this test's process and returns its ID.

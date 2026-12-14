@@ -18,8 +18,6 @@ import (
 	"strings"
 )
 
-const module = "github.com/awojtas/agentbus"
-
 // promise is docs/embedding.md's Go API table, as apidiff names things: a type's fields and methods
 // are promised only where "Type.*" is listed, and "*" promises the whole package.
 var promise = map[string][]string{
@@ -44,7 +42,7 @@ func promised(pkg, report string) []string {
 			continue
 		}
 		name = receiver.ReplaceAllString(name, "$1.")
-		if isPromised(pkg, name) && !protocolMinor(pkg, line) {
+		if isPromised(pkg, name) && !protocolMinor(pkg, line) && !instructionsText(pkg, line) {
 			out = append(out, line)
 		}
 	}
@@ -60,6 +58,12 @@ var protocolValue = regexp.MustCompile(`^ProtocolVersion: value changed from "(\
 func protocolMinor(pkg, line string) bool {
 	m := protocolValue.FindStringSubmatch(line)
 	return pkg == "wire" && m != nil && m[1] == m[2]
+}
+
+// instructionsText reports a new value for the agents' text. It is meant to change with the CLI it
+// describes, and a host takes the new text with its pin bump (docs/embedding.md), so it isn't a break.
+func instructionsText(pkg, line string) bool {
+	return pkg == "instructions" && (strings.HasPrefix(line, "Agent: value changed ") || strings.HasPrefix(line, "CodexRule: value changed "))
 }
 
 func isPromised(pkg, name string) bool {
@@ -130,6 +134,16 @@ func run(ref, apidiff string) ([]string, string, error) {
 	}
 	defer git("worktree", "remove", "--force", old)
 
+	// A major release moves the module path (docs/releasing.md), so each tree names its own.
+	oldModule, err := modulePath(old)
+	if err != nil {
+		return nil, "", err
+	}
+	module, err := modulePath(".")
+	if err != nil {
+		return nil, "", err
+	}
+
 	pkgs := make([]string, 0, len(promise))
 	for p := range promise {
 		pkgs = append(pkgs, p)
@@ -146,7 +160,7 @@ func run(ref, apidiff string) ([]string, string, error) {
 			continue
 		}
 		exp := filepath.Join(tmp, pkg+".exp")
-		if _, err := command(old, apidiff, "-w", exp, module+"/"+pkg); err != nil {
+		if _, err := command(old, apidiff, "-w", exp, oldModule+"/"+pkg); err != nil {
 			return nil, "", err
 		}
 		report, err := command("", apidiff, "-incompatible", exp, module+"/"+pkg)
@@ -158,6 +172,21 @@ func run(ref, apidiff string) ([]string, string, error) {
 		}
 	}
 	return breaks, ref, nil
+}
+
+var moduleLine = regexp.MustCompile(`(?m)^module\s+(\S+)`)
+
+// modulePath is the module path in dir's go.mod.
+func modulePath(dir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		return "", err
+	}
+	m := moduleLine.FindSubmatch(b)
+	if m == nil {
+		return "", fmt.Errorf("no module line in %s", filepath.Join(dir, "go.mod"))
+	}
+	return string(m[1]), nil
 }
 
 func git(args ...string) (string, error) { return command("", "git", args...) }

@@ -7,6 +7,9 @@
       "host": "string",
       "title": "string",
       "group": "string",
+      "roles": [
+        "string"
+      ],
       "harness": "harness",
       "status": "sessionstatus",
       "lastSeen": "2026-01-02T03:04:05Z"

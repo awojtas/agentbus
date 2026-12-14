@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/awojtas/agentbus/local"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/local"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 func TestRequestsCarryProtocolAndDecode(t *testing.T) {

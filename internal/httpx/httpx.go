@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // maxBody bounds a request body: a message's text is wire.MaxText, and a host's report of its

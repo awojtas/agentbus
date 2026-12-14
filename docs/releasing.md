@@ -15,7 +15,7 @@ Anything else is the next minor. Mark a pull request breaking when a host or a r
 
 ### From v2: the module path
 
-Go requires a module tagged `v2.0.0` or later to end its path in `/vN`. The breaking pull request that makes the next major `vN.0.0` (N of 2 or more) also moves `go.mod`'s `module` line to `github.com/awojtas/agentbus/vN` and every import with it, `scripts/apicheck`'s `module` constant included, and Spammy's pin bump changes its imports to match. `scripts/nextversion` refuses to tag a major whose path doesn't match, so the release fails rather than publishing a tag `go get` can't use.
+Go requires a module tagged `v2.0.0` or later to end its path in `/vN`. The breaking pull request that makes the next major `vN.0.0` (N of 2 or more) also moves `go.mod`'s `module` line to `github.com/awojtas/agentbus/vN` and every import with it, and Spammy's pin bump changes its imports to match. `scripts/nextversion` refuses to tag a major whose path doesn't match, so the release fails rather than publishing a tag `go get` can't use.
 
 ## Publishing to npm
 

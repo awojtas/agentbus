@@ -7,7 +7,9 @@ package instructions
 // each agent's instructions as it stands.
 const Agent = "To message another agent session, on this or another of the owner's workstations: `agentbus list` " +
 	"shows the sessions you can message, and `agentbus send <title> \"<message>\"` sends one (use host/title " +
-	"when a title is on more than one host). A reply reaches this session as a new message once your turn ends, " +
+	"when a title is on more than one host). When you don't know a title, send by role instead: " +
+	"`agentbus send --role <role> --group <group> \"<message>\"`, where `agentbus list` shows each session's group " +
+	"and roles, such as the project and ci-engineer. A reply reaches this session as a new message once your turn ends, " +
 	"so don't wait or poll `agentbus inbox` for it: carry on with your work, or end your turn. Answer a message " +
 	"with `agentbus reply <thread> \"<message>\"`."
 

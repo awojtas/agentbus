@@ -119,3 +119,13 @@ func TestPromisedWireProtocolMinorIsCompatible(t *testing.T) {
 		t.Errorf("a protocol major bump = %q, want it reported", got)
 	}
 }
+
+func TestInstructionsTextIsCompatible(t *testing.T) {
+	report := `- Agent: value changed from "To message ..." to "To message ..."
+- CodexRule: value changed from "prefix_rule(..." to "prefix_rule(..."
+- Agent: removed
+`
+	if got, want := promised("instructions", report), []string{"Agent: removed"}; !slices.Equal(got, want) {
+		t.Errorf("promised = %q, want %q", got, want)
+	}
+}

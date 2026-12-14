@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/broker"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/broker"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 const idVar = "AGENTBUS_TEST_ID"
@@ -53,6 +53,8 @@ func TestPreviousRelease(t *testing.T) {
 	if err := os.MkdirAll(runner, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The runner imports this tree's module path, which a major release moves.
+	src = bytes.ReplaceAll(src, []byte(`"`+modulePath(t, root)+`/`), []byte(`"`+modulePath(t, old)+`/`))
 	if err := os.WriteFile(filepath.Join(runner, "main.go"), src, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -317,4 +319,18 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// modulePath is the module path in dir's go.mod.
+func modulePath(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^module\s+(\S+)`).FindSubmatch(b)
+	if m == nil {
+		t.Fatalf("no module line in %s/go.mod", dir)
+	}
+	return string(m[1])
 }

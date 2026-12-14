@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/internal/endpoint"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/internal/endpoint"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // syncEvery is how often the daemon reports its sessions, so the broker sees ended ones go, and a
@@ -32,8 +32,6 @@ const (
 	// before the result reached the broker doesn't deliver it twice. One still being delivered is
 	// remembered however long its recipient stays busy.
 	seenFor = time.Hour
-	// maxName bounds a registration's ID, title and group.
-	maxName = 200
 	// discoverWait bounds one call to Config.Discover.
 	discoverWait = 20 * time.Second
 )
@@ -278,7 +276,7 @@ func (d *daemon) sync(ctx context.Context) error {
 			continue
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Harness: r.Harness, Status: st,
+			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st,
 		})
 	}
 	if _, err := d.reg.remove(gone...); err != nil {
@@ -291,7 +289,7 @@ func (d *daemon) sync(ctx context.Context) error {
 			st = wire.StatusIdle
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Harness: r.Harness, Status: st,
+			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st,
 		})
 	}
 	return d.cfg.Broker.Sync(ctx, d.cfg.Host, reports)

@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/awojtas/agentbus/broker"
-	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/internal/endpoint"
-	"github.com/awojtas/agentbus/local"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/broker"
+	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/internal/endpoint"
+	"github.com/awojtas/agentbus/v2/local"
+	"github.com/awojtas/agentbus/v2/wire"
 	"io"
 	"log/slog"
 	"net"
@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -345,7 +346,7 @@ func TestRegistrationSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := again.get("a"); !ok || got != reg {
+	if got, ok := again.get("a"); !ok || !reflect.DeepEqual(got, reg) {
 		t.Fatalf("reloaded = %+v, %v", got, ok)
 	}
 }
@@ -561,5 +562,46 @@ func TestKeptDuplicateTitlesAreMadeUnique(t *testing.T) {
 	}
 	if len(titles) != 3 || !titles["home"] {
 		t.Fatalf("titles = %v, want three, one of them home", titles)
+	}
+}
+
+func TestSendsToARole(t *testing.T) {
+	h := start(t)
+	h.register(t, wire.Registration{ID: "r1", Title: "recv", Group: "agentbus", Roles: []string{"ci-engineer"}, Harness: wire.HarnessClaude,
+		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sessions, err := h.cl.Sessions(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := slices.IndexFunc(sessions, func(s wire.Session) bool { return s.ID == "r1" }); i >= 0 &&
+			slices.Equal(sessions[i].Roles, []string{"ci-engineer"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the role never reached the broker")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	m, err := h.cl.Send(context.Background(), wire.SendRequest{ID: "m1", From: wire.Identity{idVar: "s1"},
+		Role: "ci-engineer", Group: "agentbus", Text: "hi"})
+	if err != nil || m.To != "r1" || m.State != wire.StateDelivered {
+		t.Fatalf("send to a role = %+v, %v", m, err)
+	}
+}
+
+func TestRegistrationBoundsRoles(t *testing.T) {
+	h := start(t)
+	for name, roles := range map[string][]string{
+		"empty role":     {""},
+		"long role":      {strings.Repeat("r", wire.MaxName+1)},
+		"too many roles": make([]string, wire.MaxRoles+1),
+	} {
+		_, err := h.cl.Register(context.Background(), wire.Registration{ID: "x", Title: "x", Roles: roles, Harness: wire.HarnessOther})
+		var we *wire.Error
+		if !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

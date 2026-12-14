@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/client"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 func newServer(t *testing.T) (*Server, *client.Broker) {

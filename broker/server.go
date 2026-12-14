@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/awojtas/agentbus/internal/httpx"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/internal/httpx"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // hostPattern bounds a host name, which arrives in a path.
@@ -128,7 +128,7 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m, err := s.store.send(r.Context(), p.From, wire.SendRequest{
-		ID: p.ID, To: p.To, Thread: p.Thread, Kind: p.Kind, Text: p.Text,
+		ID: p.ID, To: p.To, Role: p.Role, Group: p.Group, Thread: p.Thread, Kind: p.Kind, Text: p.Text,
 	})
 	if err != nil {
 		httpx.Error(w, err)

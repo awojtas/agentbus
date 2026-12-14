@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/instructions"
+	"github.com/awojtas/agentbus/v2/instructions"
 )
 
 // Hosts place this text without reading it, so a command renamed or removed here must fail a test

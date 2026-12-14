@@ -10,15 +10,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/internal/opencode"
-	"github.com/awojtas/agentbus/local"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/internal/opencode"
+	"github.com/awojtas/agentbus/v2/local"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // fakeDaemon answers the Local API with canned data and records what it was sent.
@@ -46,8 +47,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, wire.Config{Protocol: wire.ProtocolVersion, Host: "host1", IdentityVars: []string{"SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
 	case "/v1/sessions":
 		reply(200, []wire.Session{
-			{ID: "spammy-1", Host: "host1", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
-			{ID: "s2", Host: "host2", Title: "bob", Harness: wire.HarnessCodex, Status: wire.StatusBusy},
+			{ID: "spammy-1", Host: "host1", Title: "alice", Group: "agentbus", Roles: []string{"engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+			{ID: "s2", Host: "host2", Title: "bob", Group: "agentbus", Roles: []string{"ci-engineer", "sre"}, Harness: wire.HarnessCodex, Status: wire.StatusBusy},
 			// Another host's session with the caller's ID isn't the caller.
 			{ID: "spammy-1", Host: "host2", Title: "carol", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
 			{ID: "s4", Host: "host2", Title: "dave", Harness: wire.HarnessClaude, Status: wire.StatusGone},
@@ -59,7 +60,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case req.From["SPAMMY_SESSION_ID"] == "":
 			reply(403, wire.Error{Code: wire.ErrUnknownSender, Message: "this session isn't registered"})
-		case req.To == "bob":
+		case req.To == "bob" || req.Role == "sre":
 			reply(409, wire.Error{Code: wire.ErrAmbiguous, Message: `more than one session is titled "bob"`,
 				Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
 		case req.Thread == "nope":
@@ -71,7 +72,11 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if th == "" {
 				th = "t1"
 			}
-			reply(200, wire.Message{ID: req.ID, Thread: th, To: req.To, Text: req.Text, State: wire.StateDelivered})
+			to := req.To
+			if req.Role != "" {
+				to = "s2"
+			}
+			reply(200, wire.Message{ID: req.ID, Thread: th, To: to, Text: req.Text, State: wire.StateDelivered})
 		}
 	case "/v1/inbox":
 		var req wire.InboxRequest
@@ -83,7 +88,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req wire.Registration
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		d.regs = append(d.regs, req)
-		reply(200, wire.Session{ID: req.ID, Host: "host1", Title: req.Title, Harness: req.Harness, Status: wire.StatusIdle})
+		reply(200, wire.Session{ID: req.ID, Host: "host1", Title: req.Title, Group: req.Group, Roles: req.Roles, Harness: req.Harness, Status: wire.StatusIdle})
 	default:
 		reply(404, wire.Error{Code: wire.ErrBadRequest, Message: "no route"})
 	}
@@ -121,7 +126,9 @@ func runCLI(stdin string, env []string, args ...string) result {
 func TestList(t *testing.T) {
 	d := start(t)
 	r := runCLI("", env, "list")
-	want := "host1/alice  claude  idle  (you)\nhost2/bob    codex   busy\nhost2/carol  claude  idle\n"
+	want := "host1/alice  claude  idle  agentbus  engineer  (you)\n" +
+		"host2/bob    codex   busy  agentbus  ci-engineer,sre\n" +
+		"host2/carol  claude  idle\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("list = %d %q %q, want %q", r.code, r.stdout, r.stderr, want)
 	}
@@ -140,6 +147,46 @@ func TestList(t *testing.T) {
 	// --all includes the sessions that have ended.
 	if r = runCLI("", env, "list", "--all"); r.code != 0 || !strings.HasSuffix(r.stdout, "host2/dave   claude  gone\n") {
 		t.Fatalf("list --all = %d %q", r.code, r.stdout)
+	}
+
+	// --role and --group keep the sessions that have them.
+	if r = runCLI("", env, "list", "--role", "sre"); r.code != 0 || r.stdout != "host2/bob  codex  busy  agentbus  ci-engineer,sre\n" {
+		t.Fatalf("list --role = %d %q", r.code, r.stdout)
+	}
+	if r = runCLI("", env, "list", "--group", "agentbus", "--role", "engineer"); r.code != 0 || !strings.HasPrefix(r.stdout, "host1/alice") ||
+		strings.Count(r.stdout, "\n") != 1 {
+		t.Fatalf("list --group --role = %d %q", r.code, r.stdout)
+	}
+	if r = runCLI("", env, "list", "--role", "qa"); r.code != 0 || r.stdout != "(No sessions)\n" {
+		t.Fatalf("list --role nobody has = %d %q", r.code, r.stdout)
+	}
+}
+
+func TestSendToARole(t *testing.T) {
+	d := start(t)
+	r := runCLI("", env, "send", "--role", "ci-engineer", "--group", "agentbus", "hi")
+	if r.code != 0 || !sentLine.MatchString(r.stdout) {
+		t.Fatalf("send --role = %d %q %q", r.code, r.stdout, r.stderr)
+	}
+	if got := d.sends[0]; got.Role != "ci-engineer" || got.Group != "agentbus" || got.To != "" || got.Text != "hi" {
+		t.Fatalf("daemon got %+v", got)
+	}
+	// An ambiguous role is refused with the candidates, as an ambiguous title is.
+	if r = runCLI("", env, "send", "--role", "sre", "hi"); r.code != 1 || !strings.Contains(r.stderr, "  host2/bob\n") {
+		t.Fatalf("ambiguous role = %d %q", r.code, r.stderr)
+	}
+	for _, args := range [][]string{
+		{"send", "--role", "sre", "bob", "hi"},
+		{"send", "--group", "agentbus", "bob", "hi"},
+		{"send", "--role", "", "hi"},
+		{"reply", "--role", "sre", "t1", "hi"},
+	} {
+		if r = runCLI("", env, args...); r.code != 2 {
+			t.Errorf("%v = %d %q", args, r.code, r.stderr)
+		}
+	}
+	if len(d.sends) != 2 {
+		t.Fatalf("a usage error reached the daemon: %+v", d.sends[2:])
 	}
 }
 
@@ -238,13 +285,13 @@ func TestRegister(t *testing.T) {
 	getppid = func() int { return 4242 }
 	t.Cleanup(func() { getppid = old })
 
-	r := runCLI("", env, "register", "--harness", "claude", "--title", "alice", "--group", "g")
+	r := runCLI("", env, "register", "--harness", "claude", "--title", "alice", "--group", "g", "--role", "engineer", "--role", "sre")
 	if r.code != 0 || r.stdout != "registered host1/alice\n" {
 		t.Fatalf("register = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	want := wire.Registration{ID: "spammy-1", Title: "alice", Group: "g", Harness: wire.HarnessClaude,
+	want := wire.Registration{ID: "spammy-1", Title: "alice", Group: "g", Roles: []string{"engineer", "sre"}, Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: "/tmp/cc.sock", ClaudeToken: "tok", PID: 4242}}
-	if d.regs[0] != want {
+	if !reflect.DeepEqual(d.regs[0], want) {
 		t.Fatalf("daemon got %+v, want %+v", d.regs[0], want)
 	}
 

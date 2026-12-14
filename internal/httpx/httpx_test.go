@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 func TestQueueFullIsTooManyRequests(t *testing.T) {

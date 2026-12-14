@@ -15,8 +15,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/awojtas/agentbus/internal/endpoint"
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/internal/endpoint"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // ErrNotRunning wraps a request that found no daemon listening. It is local.ErrNotRunning, so it

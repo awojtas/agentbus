@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/awojtas/agentbus/wire"
+	"github.com/awojtas/agentbus/v2/wire"
 )
 
 // Broker is a typed client for the Broker API (docs/api.md), which a daemon calls.
