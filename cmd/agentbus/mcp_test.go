@@ -1,0 +1,216 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/wire"
+)
+
+// startMCP is start's fake daemon, but naming CODEX_THREAD_ID among its identity variables, as a
+// host with Codex sessions does.
+func startMCP(t *testing.T) *fakeDaemon {
+	t.Helper()
+	d := &fakeDaemon{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/config" {
+			_ = json.NewEncoder(w).Encode(wire.Config{Protocol: wire.ProtocolVersion, Host: "host1",
+				IdentityVars: []string{"CODEX_THREAD_ID", "SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
+			return
+		}
+		d.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
+	return d
+}
+
+type toolResult struct {
+	text    string
+	isError bool
+}
+
+// mcpCalls runs `agentbus mcp` on a tools/list and then one tools/call per call, each
+// `{"name": ..., "arguments": ..., "_meta": ...}` as raw JSON, and returns the tool names listed and
+// each call's result.
+func mcpCalls(t *testing.T, env []string, calls ...string) ([]string, []toolResult) {
+	t.Helper()
+	lines := []string{
+		`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+	}
+	for i, c := range calls {
+		lines = append(lines, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":%s}`, i+2, c))
+	}
+	r := runCLI(strings.Join(lines, "\n")+"\n", env, "mcp")
+	if r.code != 0 || r.stderr != "" {
+		t.Fatalf("mcp = %d %q", r.code, r.stderr)
+	}
+	var names []string
+	var results []toolResult
+	sc := bufio.NewScanner(strings.NewReader(r.stdout))
+	for sc.Scan() {
+		var resp struct {
+			ID     int
+			Result struct {
+				Tools   []struct{ Name string }
+				Content []struct{ Text string }
+				IsError bool
+			}
+			Error any
+		}
+		if err := json.Unmarshal(sc.Bytes(), &resp); err != nil || resp.Error != nil {
+			t.Fatalf("response %q: %v", sc.Text(), err)
+		}
+		switch {
+		case resp.ID == 1:
+			for _, tl := range resp.Result.Tools {
+				names = append(names, tl.Name)
+			}
+		case resp.ID >= 2:
+			if len(resp.Result.Content) != 1 {
+				t.Fatalf("response %q has %d contents", sc.Text(), len(resp.Result.Content))
+			}
+			results = append(results, toolResult{resp.Result.Content[0].Text, resp.Result.IsError})
+		}
+	}
+	if len(results) != len(calls) {
+		t.Fatalf("got %d results for %d calls: %q", len(results), len(calls), r.stdout)
+	}
+	return names, results
+}
+
+func TestMCPToolsAreTheCLIs(t *testing.T) {
+	d := startMCP(t)
+	names, res := mcpCalls(t, env,
+		`{"name":"list","arguments":{}}`,
+		`{"name":"list","arguments":{"role":"sre","all":true}}`,
+		`{"name":"send","arguments":{"to":"host2/bob","text":"-5 degrees\nand a second line\n"}}`,
+		`{"name":"send","arguments":{"role":"ci-engineer","group":"agentbus","text":"hi"}}`,
+		`{"name":"reply","arguments":{"thread":"t9","text":"ok"}}`,
+		`{"name":"inbox","arguments":{"limit":5}}`,
+	)
+	if !slices.Equal(names, []string{"list", "send", "reply", "inbox"}) {
+		t.Fatalf("tools = %q", names)
+	}
+	for i, r := range res {
+		if r.isError {
+			t.Fatalf("call %d failed: %q", i, r.text)
+		}
+	}
+	// The answers are what the CLI prints.
+	if want := runCLI("", env, "list").stdout; res[0].text != want {
+		t.Errorf("list = %q, want %q", res[0].text, want)
+	}
+	if res[1].text != "host2/bob  codex  busy  agentbus  ci-engineer,sre\n" {
+		t.Errorf("list role = %q", res[1].text)
+	}
+	if !sentLine.MatchString(res[2].text) {
+		t.Errorf("send = %q", res[2].text)
+	}
+	if !strings.HasPrefix(res[5].text, "t1  ") {
+		t.Errorf("inbox = %q", res[5].text)
+	}
+	sends := d.sends[:3]
+	// Text reaches the daemon as given: a leading dash is text, and only one trailing newline, which
+	// is how standard input ends, is dropped.
+	if sends[0].To != "host2/bob" || sends[0].Text != "-5 degrees\nand a second line" || sends[0].From["SPAMMY_SESSION_ID"] != "spammy-1" {
+		t.Errorf("send reached the daemon as %+v", sends[0])
+	}
+	if sends[1].Role != "ci-engineer" || sends[1].Group != "agentbus" || sends[1].To != "" {
+		t.Errorf("send by role reached the daemon as %+v", sends[1])
+	}
+	if sends[2].Thread != "t9" || sends[2].Text != "ok" {
+		t.Errorf("reply reached the daemon as %+v", sends[2])
+	}
+	if len(d.inboxes) != 1 || d.inboxes[0].Limit != 5 {
+		t.Errorf("inbox reached the daemon as %+v", d.inboxes)
+	}
+}
+
+func TestMCPRefusals(t *testing.T) {
+	d := startMCP(t)
+	_, res := mcpCalls(t, env,
+		`{"name":"send","arguments":{"to":"bob","text":"hi"}}`,
+		`{"name":"reply","arguments":{"thread":"nope","text":"ok"}}`,
+		`{"name":"send","arguments":{"to":"host2/bob","role":"sre","text":"hi"}}`,
+		`{"name":"send","arguments":{"to":"host2/bob","text":"  "}}`,
+		`{"name":"send","arguments":{"to":"host2/bob","txt":"hi"}}`,
+		`{"name":"inbox","arguments":{"limit":-1}}`,
+		`{"name":"reply","arguments":{"text":"ok"}}`,
+	)
+	want := []string{
+		"more than one session is titled \"bob\"\n  host1/bob\n  host2/bob",
+		"no thread nope",
+		"give to or role, not both",
+		"agentbus send: text is empty",
+		`json: unknown field "txt"`,
+		"agentbus inbox: --limit can't be negative",
+		"thread is required",
+	}
+	for i, w := range want {
+		if !res[i].isError || !strings.Contains(res[i].text, w) {
+			t.Errorf("call %d = %+v, want an error containing %q", i, res[i], w)
+		}
+		// The CLI's usage text names its flags, which a tool's caller can't give.
+		if strings.Contains(res[i].text, "usage:") {
+			t.Errorf("call %d's error carries the CLI's usage: %q", i, res[i].text)
+		}
+	}
+	if len(d.sends) != 2 {
+		t.Errorf("a refused call reached the daemon: %+v", d.sends[2:])
+	}
+
+	setConnect(t, func() (*http.Client, string, error) { return nil, "", fmt.Errorf("dial: %w", client.ErrNotRunning) })
+	if _, res = mcpCalls(t, env, `{"name":"list","arguments":{}}`); !res[0].isError || !strings.Contains(res[0].text, "daemon") {
+		t.Errorf("list with no daemon = %+v", res[0])
+	}
+}
+
+// Codex starts an MCP server with almost none of its environment and names the calling thread in
+// each call's _meta.
+func TestMCPCodexThread(t *testing.T) {
+	d := startMCP(t)
+	codexEnv := []string{"PATH=/bin", "CODEX_THREAD_ID=stale"}
+	_, res := mcpCalls(t, codexEnv,
+		`{"name":"send","arguments":{"to":"host2/bob","text":"hi"},"_meta":{"x-codex-turn-metadata":{"thread_id":"th-1","turn_id":"x"}}}`,
+		`{"name":"inbox","arguments":{},"_meta":{"x-codex-turn-metadata":{"thread_id":"th-2"}}}`,
+	)
+	for i, r := range res {
+		if r.isError {
+			// The fake daemon refuses a sender without SPAMMY_SESSION_ID; only the identity matters here.
+			if !strings.Contains(r.text, "isn't registered") {
+				t.Errorf("call %d = %+v", i, r)
+			}
+		}
+	}
+	if len(d.sends) != 1 || d.sends[0].From["CODEX_THREAD_ID"] != "th-1" {
+		t.Errorf("send's identity = %+v", d.sends)
+	}
+	if len(d.inboxes) != 1 || d.inboxes[0].From["CODEX_THREAD_ID"] != "th-2" {
+		t.Errorf("inbox's identity = %+v", d.inboxes)
+	}
+}
+
+// OpenCode runs many sessions in one process and doesn't tell an MCP server which one is calling, so
+// the server must not send as whichever session its environment happens to name.
+func TestMCPRefusesOpenCode(t *testing.T) {
+	d := startMCP(t)
+	_, res := mcpCalls(t, append(slices.Clone(env), "OPENCODE=1"), `{"name":"send","arguments":{"to":"host2/bob","text":"hi"}}`)
+	if !res[0].isError || !strings.Contains(res[0].text, "OpenCode") || len(d.sends) != 0 {
+		t.Fatalf("send from OpenCode = %+v; daemon got %+v", res[0], d.sends)
+	}
+	// A command OpenCode runs, which its plugin gives OPENCODE_SESSION_ID, knows its session.
+	_, res = mcpCalls(t, append(slices.Clone(env), "OPENCODE=1", "OPENCODE_SESSION_ID=ses_1"), `{"name":"list","arguments":{}}`)
+	if res[0].isError {
+		t.Fatalf("list with OPENCODE_SESSION_ID = %+v", res[0])
+	}
+}

@@ -52,6 +52,7 @@ Commands:
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
   opencode install         install the OpenCode plugin
+  mcp                      serve list, send, reply and inbox as MCP tools over stdio
   status                   whether this session can send and receive, and if not, what to fix
   version                  this build's version
 
@@ -97,6 +98,7 @@ var commands = map[string]func(*cli, []string) int{
 	"inbox":    (*cli).inbox,
 	"register": (*cli).register,
 	"opencode": (*cli).openCode,
+	"mcp":      (*cli).mcp,
 	"status":   (*cli).status,
 	"version":  (*cli).version,
 }
