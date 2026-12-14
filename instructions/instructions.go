@@ -1,0 +1,17 @@
+// Package instructions is the text a host places so its agents can use the agentbus CLI. It ships
+// with the CLI it describes, so a host that pins an agentbus release places text that matches the
+// CLI it installs. docs/embedding.md says where it goes.
+package instructions
+
+// Agent tells an agent how to list, message and reply to the other agent sessions. Hosts place it in
+// each agent's instructions as it stands.
+const Agent = "To message another agent session, on this or another of the owner's workstations: `agentbus list` " +
+	"shows the sessions you can message, and `agentbus send <title> \"<message>\"` sends one (use host/title " +
+	"when a title is on more than one host). A reply arrives later as a new message in this session; answer a " +
+	"message with `agentbus reply <thread> \"<message>\"`."
+
+// CodexRule is a Codex execpolicy rule that lets the commands an agent runs reach the daemon from
+// Codex's sandbox, which on Linux refuses every connect; every other command stays sandboxed. Hosts
+// write it to a file under Codex's rules folder, with any comment of their own before it.
+const CodexRule = `prefix_rule(pattern=["agentbus", ["list", "send", "reply", "inbox"]], decision="allow")
+`

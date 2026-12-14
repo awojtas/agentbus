@@ -73,19 +73,21 @@ func run(args, env []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "-h", "-help", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return exitOK
-	case "list":
-		return c.list(rest)
-	case "send":
-		return c.send(rest, false)
-	case "reply":
-		return c.send(rest, true)
-	case "inbox":
-		return c.inbox(rest)
-	case "register":
-		return c.register(rest)
+	}
+	if f, ok := commands[cmd]; ok {
+		return f(c, rest)
 	}
 	fmt.Fprintf(stderr, "agentbus: unknown command %q\n\n%s", cmd, usage)
 	return exitUsage
+}
+
+// commands is what the instructions package's text may name; a test holds it to that.
+var commands = map[string]func(*cli, []string) int{
+	"list":     (*cli).list,
+	"send":     func(c *cli, args []string) int { return c.send(args, false) },
+	"reply":    func(c *cli, args []string) int { return c.send(args, true) },
+	"inbox":    (*cli).inbox,
+	"register": (*cli).register,
 }
 
 // flags makes a command's FlagSet with the shared --json flag.

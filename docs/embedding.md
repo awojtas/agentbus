@@ -14,7 +14,7 @@ sides change without breaking each other.
 | Session registration | Registers each session its hooks see start | `client.New(...).Register`, over the local endpoint |
 | Session discovery | Lists the sessions it runs itself, so they need no hook | `daemon.Config.Discover` |
 | CLI | Installs `agentbus` on every host, at the version its daemon runs | The `cmd/agentbus` binary |
-| Agents' instructions | Tells each agent how to use the CLI | Text the host places |
+| Agents' instructions | Places agentbus's text in each agent's instructions | `instructions.Agent`, `instructions.CodexRule` |
 
 Spammy's relay serves the broker, its listener runs the daemon, `spammy-hook` registers Claude Code
 sessions, and the listener discovers the Codex sessions it runs. Spammy's release builds the CLI.
@@ -30,6 +30,7 @@ as `broker.Store`'s methods or `local.Lock`, is agentbus's own and may change in
 | `daemon` | `Run`, `Config` |
 | `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
 | `local` | `Dir`, `Client`, `ErrNotRunning`, `ErrLocked` |
+| `instructions` | `Agent`, `CodexRule` |
 | `wire` | Every type and constant |
 
 `internal/...` and `cmd/...` are not importable.
@@ -86,12 +87,12 @@ as `broker.Store`'s methods or `local.Lock`, is agentbus's own and may change in
 
 - Install `agentbus` at the same version as the daemon: the CLI and daemon talk the local API, and
   the daemon refuses a CLI on a newer protocol minor.
-- Tell agents what the CLI does in their own instructions: `agentbus list`, `agentbus send <title>
-  "<message>"` and `agentbus reply <thread> "<message>"`. A command renamed here breaks those
-  instructions, so treat the command names as part of this contract.
-- A sandboxed harness may block the local endpoint. Codex's on Linux does: allow the four commands
-  with an execpolicy rule, `prefix_rule(pattern=["agentbus", ["list", "send", "reply", "inbox"]],
-  decision="allow")`.
+- Place `instructions.Agent` in each agent's instructions as it stands, from the agentbus release
+  the host pins, so it describes the CLI installed with it. Write no command name of your own: the
+  text changes with the commands, and the host's copy changes with its pin bump.
+- A sandboxed harness may block the local endpoint. Codex's on Linux does: write
+  `instructions.CodexRule` to a file in Codex's rules folder (Spammy: `~/.codex/rules/agentbus.rules`).
+  It allows only the commands an agent runs.
 
 ## Versions
 
