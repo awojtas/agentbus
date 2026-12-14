@@ -1,7 +1,7 @@
 // Package endpoint is the daemon's endpoint on its own host: an HTTP server on a Unix socket in a
 // directory only the current user can open, and a loopback fallback guarded by a bearer token for
-// clients that can't open a Unix socket. docs/api.md ("Local endpoint") is the contract. Package
-// local exposes the part a host may use.
+// clients that can't open a Unix socket, which the daemon doesn't serve yet. docs/api.md ("Local
+// endpoint") is the contract. Package local exposes the part a host may use.
 package endpoint
 
 import (
@@ -65,6 +65,9 @@ type endpoint struct {
 // ListenLoopback listens on a random loopback port and records it, with a new random token, in
 // dir's endpoint.json. Serve the handler through RequireToken. Closing the listener removes
 // endpoint.json unless a later daemon has replaced it.
+//
+// No daemon calls it yet. It's kept, with its tests, for a client that can't open a Unix socket
+// (in practice an OpenCode plugin on Windows), so wiring it in is a daemon change, not a rewrite.
 func ListenLoopback(dir string) (net.Listener, string, error) {
 	if err := userOnlyDir(dir); err != nil {
 		return nil, "", err
@@ -143,7 +146,8 @@ func RequireToken(token string, h http.Handler) http.Handler {
 
 // Client returns an HTTP client for the daemon in dir and the base URL to put routes under. It
 // dials the socket, and falls back to the loopback endpoint in endpoint.json when the socket can't
-// be dialed. It returns an error wrapping ErrNotRunning when neither answers.
+// be dialed; no daemon writes that file yet (see ListenLoopback). It returns an error wrapping
+// ErrNotRunning when neither answers.
 func Client(dir string) (*http.Client, string, error) {
 	if err := checkDir(dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

@@ -40,7 +40,7 @@ Verify the package exists and exports what you think it does, prefer the standar
 
 - No hardcoded secrets.
 - Parameterised SQL only.
-- The local API trusts the operating system's user boundary: its socket directory is readable by the current user only (mode 0700, or a protected DACL on Windows). The loopback fallback adds a bearer token.
+- The local API trusts the operating system's user boundary: its socket directory is readable by the current user only (mode 0700, or a protected DACL on Windows). A loopback fallback with a bearer token exists in `internal/endpoint` but the daemon doesn't serve it yet; it's for a client that can't open a Unix socket.
 - A sender's identity is what its environment claims; the broker records it as claimed.
 - Bound everything a sender controls: message size, queue length, wait times.
 

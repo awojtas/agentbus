@@ -10,12 +10,15 @@ The daemon serves HTTP on its host's local endpoint (package `internal/endpoint`
 |---|---|---|
 | Directory | `$XDG_RUNTIME_DIR/agentbus`, or `agentbus-<uid>` in the temp directory when that's unset; mode 0700 | `%LOCALAPPDATA%\agentbus`, with a protected DACL granting the current user only |
 | Socket | `agentbus.sock` in that directory | The same, as `AF_UNIX` |
-| Loopback fallback | Not used | `127.0.0.1` on a random port; `endpoint.json` in the directory holds `{"url", "token"}`, and each request carries `Authorization: Bearer <token>` |
+| Loopback fallback | Not used | Not served yet. `127.0.0.1` on a random port; `endpoint.json` in the directory holds `{"url", "token"}`, and each request carries `Authorization: Bearer <token>` |
 
 A daemon takes `daemon.lock` in that directory before it listens, so two started together can't
-both claim the socket; the second exits. A loopback request without the right token is 401
-`unauthorized`. The fallback is for clients that can't open a Unix socket (the OpenCode plugin, if Bun can't on
-Windows). Only the daemon listens; every client dials.
+both claim the socket; the second exits. Only the daemon listens; every client dials.
+
+The daemon doesn't serve the loopback fallback yet; it's for a client that can't open a Unix socket
+(in practice an OpenCode plugin on Windows, if Bun can't) and gets wired in when one needs it.
+Clients already fall back to `endpoint.json` when the socket doesn't answer, but no daemon writes it.
+Once served, a loopback request without the right token is 401 `unauthorized`.
 
 ## Local API (CLI and plugins to the daemon)
 
