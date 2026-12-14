@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -55,12 +56,12 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 func validRegistration(r wire.Registration) error {
 	bad := func(msg string) error { return &wire.Error{Code: wire.ErrBadRequest, Message: msg} }
 	switch {
-	case r.ID == "" || len(r.ID) > maxTitle:
-		return bad("a session needs an id of at most 200 bytes")
-	case r.Title == "" || len(r.Title) > maxTitle:
-		return bad("a session needs a title of at most 200 bytes")
-	case len(r.Group) > maxTitle:
-		return bad("a group is at most 200 bytes")
+	case r.ID == "" || len(r.ID) > maxName:
+		return bad(fmt.Sprintf("a session needs an id of at most %d bytes", maxName))
+	case r.Title == "" || len(r.Title) > maxName:
+		return bad(fmt.Sprintf("a session needs a title of at most %d bytes", maxName))
+	case len(r.Group) > maxName:
+		return bad(fmt.Sprintf("a group is at most %d bytes", maxName))
 	}
 	switch r.Harness {
 	case wire.HarnessClaude:
