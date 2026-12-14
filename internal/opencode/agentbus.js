@@ -192,6 +192,9 @@ function register(id, s) {
       id,
       title: s.title,
       harness: "opencode",
+      // Set where OpenCode was started, as Claude Code's hook reads them (docs/api.md, Setup).
+      group: process.env.AGENTBUS_GROUP || undefined,
+      roles: (process.env.AGENTBUS_ROLES || "").split(",").map((r) => r.trim()).filter(Boolean),
       handle: { openCodeSession: id, pid: process.pid },
     });
     if (res.status !== 200) throw new Error(refusal("/v1/register", res));

@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,8 +67,8 @@ func startPlugin(t *testing.T) *plugin {
 	}
 	cmd := exec.Command("node", "driver.mjs")
 	cmd.Dir = dir
-	// The plugin's log goes under XDG_DATA_HOME.
-	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+t.TempDir())
+	// The plugin's log goes under XDG_DATA_HOME; the group and roles are OpenCode's to pass on.
+	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+t.TempDir(), "AGENTBUS_GROUP=agentbus", "AGENTBUS_ROLES=engineer, sre,")
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -165,6 +167,14 @@ func TestOpenCodePlugin(t *testing.T) {
 			t.Fatal("the plugin's session never reached the broker")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	sessions, err := h.store.Sessions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(sessions, func(s wire.Session) bool { return s.Title == "proj" }); sessions[i].Group != "agentbus" ||
+		!slices.Equal(sessions[i].Roles, []string{"engineer", "sre"}) {
+		t.Errorf("registered %+v, want group agentbus and roles engineer, sre", sessions[i])
 	}
 	for _, id := range []string{"ses_1", "ses_2"} {
 		got := p.do(map[string]any{"shell": id})
