@@ -18,6 +18,7 @@ sides change without breaking each other.
 | CLI | Installs `agentbus` on every host, at the version its daemon runs | The `cmd/agentbus` binary |
 | MCP server | Optionally installs it for each harness whose agents can't run the CLI | `agentbus mcp` ([api.md](api.md#mcp-server)) |
 | Agents' instructions | Places agentbus's text in each agent's instructions | `instructions.Agent`, `instructions.CodexRule` |
+| Measures | Optionally shows how agents' messages fared over a period: how many were sent, delivered or answered, and how fast | `Store.Stats`, or the broker's `stats` route ([`api.md`](api.md#stats)) |
 | A person's view | Optionally shows the threads between agents, and lets a person post into one or mute it, in its own interface | The broker's `threads`, `post` and `mute` routes ([`api.md`](api.md#a-persons-threads)) |
 
 Spammy's relay serves the broker, its listener runs the daemon, `spammy-hook` registers Claude Code
@@ -30,7 +31,7 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 | Package | Promised |
 |---|---|
-| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Limits` |
+| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Store.Stats`, `Limits` |
 | `daemon` | `Run`, `Config` |
 | `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
 | `local` | `Dir`, `Client`, `Listen`, `ErrNotRunning`, `ErrBlocked`, `ErrLocked` |
@@ -170,6 +171,7 @@ existing version's.
 
 #### Protocol history
 
+- **2.6**: the broker's and the daemon's `GET /v1/stats`, answering `wire.Stats`.
 - **2.5**: a person's routes: the broker's and the daemon's `GET /v1/threads`,
   `GET /v1/threads/{id}`, `POST /v1/threads/{id}/post` and `POST /v1/mute`. A send on a muted thread,
   or from or to a muted session, is refused with 409 `muted`, and a post or mute from a registered

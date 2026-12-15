@@ -1,0 +1,21 @@
+{
+  "since": "2026-01-02T03:04:05Z",
+  "until": "2026-01-02T03:04:05Z",
+  "messages": {
+    "sent": 1,
+    "delivered": 1,
+    "queued": 1,
+    "held": 1,
+    "unconfirmed": 1,
+    "failed": 1,
+    "muted": 1
+  },
+  "asks": {
+    "asked": 1,
+    "answered": 1,
+    "unanswered": 1,
+    "replyMedianSeconds": 1.5,
+    "replyP90Seconds": 1.5
+  },
+  "personMessages": 1
+}

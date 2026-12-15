@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/awojtas/agentbus/v2/wire"
 )
@@ -91,4 +92,9 @@ func (b *Broker) Post(ctx context.Context, thread string, p wire.PersonPost) ([]
 // Mute mutes or unmutes a thread or a session.
 func (b *Broker) Mute(ctx context.Context, m wire.Mute) error {
 	return b.c.do(ctx, http.MethodPost, "/v1/mute", m, nil)
+}
+
+// Stats reports how the messages sent in the last since fared; 0 is wire.DefaultStatsPeriod.
+func (b *Broker) Stats(ctx context.Context, since time.Duration) (wire.Stats, error) {
+	return b.c.Stats(ctx, since)
 }

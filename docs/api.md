@@ -47,6 +47,7 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 | `GET /v1/threads/{id}[?limit=N&since=V]` | | `wire.ThreadView`, from the broker's route |
 | `POST /v1/threads/{id}/post` | `wire.PersonPostRequest` | `[]wire.Message` |
 | `POST /v1/mute` | `wire.MuteRequest` | 204 |
+| `GET /v1/stats[?since=D]` | | `wire.Stats`, from the broker's route; 501 `unsupported` when the broker is too old to give it |
 
 `/v1/register`'s `id` is the session's identity: the first variable in `identityVars` that is set
 in the session's environment, so the host lists its own variable (Spammy's `SPAMMY_SESSION_ID`)
@@ -128,6 +129,7 @@ does on `/deliveries`, and the broker takes it as given.
 | `GET /v1/threads/{id}[?limit=N&since=V]` | | `wire.ThreadView`, with `Agentbus-Version: V` |
 | `POST /v1/threads/{id}/post` | `wire.PersonPost` | `[]wire.Message`, at once |
 | `POST /v1/mute` | `wire.Mute` | 204 |
+| `GET /v1/stats[?since=D]` | | `wire.Stats` ([Stats](#stats)) |
 
 `pending` without `since` answers at once. With `since`, the version the last answer carried, it
 waits up to `wire.PollWait` for a send or state change, then answers. The version is an in-memory
@@ -183,6 +185,26 @@ daemons hold, so there a person reaches them through the CLI and their workstati
   Muting fails the agents' messages still queued on it, with the reason that a person muted it; one
   a daemon has already taken may still arrive. A muted session's `muted` is set in `/v1/sessions`,
   and a thread's in `threads`.
+
+### Stats
+
+`stats` reports how the agents' messages sent over a period fared, the measures in
+[`vision.md`](vision.md#how-well-know). `since` is the period, ending now, as a Go duration such as
+`24h`; left out, it is `24h`, and one that doesn't parse or isn't positive is 400 `bad_request`. A
+host calls `Store.Stats` for the same report from any start time.
+
+- `messages` counts the agents' messages sent in the period by the state each is in now. `failed`
+  leaves out `muted`, the ones that failed because a person muted their thread or a session first.
+- `asks` counts the threads started in the period. A thread's first message is its ask; it is
+  answered once its recipient sends on the thread, and the reply time runs from the ask to that
+  first reply. A person's post on the thread doesn't answer it. `replyMedianSeconds` and
+  `replyP90Seconds` (nearest rank) are absent when nothing was answered.
+- `personMessages` counts the messages a person posted, apart from the agents': a post to both of a
+  thread's sessions is two.
+
+The report holds counts and times only: no message's text, and no session's or thread's name.
+Through the daemon, a broker that lacks the route, or refuses the daemon's protocol as newer than
+its own, is 501 `unsupported`, saying the broker is too old for stats.
 
 ## Daemon
 
@@ -269,6 +291,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |
 | `mute <thread>`, `mute --session S` | Mutes a thread, or a session by title, `host/title` or ID. Refused from inside an agent session |
 | `unmute <thread>`, `unmute --session S` | Undoes `mute` |
+| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: asks sent, answered and unanswered, the reply time's median and 90th percentile, messages by state, and a person's posts ([Stats](#stats)) |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without
