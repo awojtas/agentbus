@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -74,11 +75,30 @@ func TestHookClaude(t *testing.T) {
 	}
 }
 
-// Codex's hooks register the thread from what Codex passes on standard input, since a hook runs
-// in Codex's shared app-server, whose environment and process belong to no one session. So the
-// group and roles in that environment aren't the session's, and its end unregisters it.
+// stubProcs makes the hook's parent getppid's answer and the process table procs.
+func stubProcs(t *testing.T, ppid int, procs map[int]proc) {
+	t.Helper()
+	oldPPID, oldRead := getppid, readProc
+	getppid = func() int { return ppid }
+	readProc = func(pid int) (proc, error) {
+		if p, ok := procs[pid]; ok {
+			return p, nil
+		}
+		return proc{}, os.ErrNotExist
+	}
+	t.Cleanup(func() { getppid, readProc = oldPPID, oldRead })
+}
+
+// appServer is Codex's shared app-server, which runs every session's hooks in the environment of
+// whichever session started it.
+var appServer = proc{ppid: 1, name: "codex", args: []string{"codex", "app-server", "--listen", "unix://", "--managed-daemon"}}
+
+// Codex's hooks register the thread from what Codex passes on standard input, and its end
+// unregisters it. Run by the shared app-server, the hook's environment isn't the session's, so the
+// group and roles in it aren't either.
 func TestHookCodex(t *testing.T) {
 	d := startHookDaemon(t)
+	stubProcs(t, 300, map[int]proc{300: appServer})
 	e := []string{"CODEX_THREAD_ID=someone-else", "AGENTBUS_GROUP=agentbus", "AGENTBUS_ROLES=engineer"}
 	r := runCLI(hookStdin("SessionStart", "th-1", filepath.Join("work", "bob"), "/r/rollout-th-1.jsonl"), e, "hook", "codex")
 	if r.code != 0 || !strings.Contains(r.stdout, instructions.Agent) {
@@ -98,6 +118,116 @@ func TestHookCodex(t *testing.T) {
 	r = runCLI(hookStdin("SessionStart", "", "/w", ""), e, "hook", "codex")
 	if r.code != 0 || len(d.regs) != 1 || !strings.Contains(r.stderr, "session_id") {
 		t.Fatalf("hook codex without a thread = %d %q", r.code, r.stderr)
+	}
+}
+
+// A Codex TUI run embedded (any -c override) runs the hook as its own child, so the environment is
+// the session's: each session gets its own group and roles, and registers the TUI so the session
+// is gone when it exits, whether or not Codex sends SessionEnd. Sessions that share an app-server
+// get none, not each other's.
+func TestHookCodexRoles(t *testing.T) {
+	for _, s := range []struct {
+		thread, roles string
+		tui           int
+	}{{"th-a", "reviewer", 101}, {"th-b", "engineer", 102}} {
+		d := startHookDaemon(t)
+		stubProcs(t, s.tui, map[int]proc{s.tui: {ppid: 1, name: "codex", args: []string{"codex", "-c", `model="x"`}}})
+		e := []string{"AGENTBUS_GROUP=agentbus", "AGENTBUS_ROLES=" + s.roles}
+		if r := runCLI(hookStdin("SessionStart", s.thread, "/w/"+s.thread, "/r.jsonl"), e, "hook", "codex"); r.code != 0 {
+			t.Fatalf("hook codex = %d %q", r.code, r.stderr)
+		}
+		want := wire.Registration{ID: s.thread, Title: s.thread, Group: "agentbus", Roles: []string{s.roles}, Harness: wire.HarnessCodex,
+			Handle: wire.Handle{CodexThread: s.thread, CodexRollout: "/r.jsonl", PID: s.tui}}
+		if len(d.regs) != 1 || !reflect.DeepEqual(d.regs[0], want) {
+			t.Fatalf("daemon got %+v, want %+v", d.regs, want)
+		}
+	}
+
+	// Two sessions under one app-server, which the first one started: neither gets a role.
+	d := startHookDaemon(t)
+	stubProcs(t, 300, map[int]proc{300: appServer})
+	e := []string{"AGENTBUS_GROUP=agentbus", "AGENTBUS_ROLES=reviewer"}
+	for _, th := range []string{"th-c", "th-d"} {
+		if r := runCLI(hookStdin("SessionStart", th, "/w", "/r.jsonl"), e, "hook", "codex"); r.code != 0 {
+			t.Fatalf("hook codex = %d %q", r.code, r.stderr)
+		}
+	}
+	for _, r := range d.regs {
+		if r.Group != "" || len(r.Roles) != 0 || r.Handle.PID != 0 {
+			t.Fatalf("a session under the shared app-server got %+v", r)
+		}
+	}
+	if len(d.regs) != 2 {
+		t.Fatalf("%d registrations, want 2", len(d.regs))
+	}
+
+	// Embedded, with no group or roles set: none.
+	d = startHookDaemon(t)
+	stubProcs(t, 101, map[int]proc{101: {ppid: 1, name: "codex", args: []string{"codex", "-c", "x=1"}}})
+	if r := runCLI(hookStdin("SessionStart", "th-e", "/w", "/r.jsonl"), nil, "hook", "codex"); r.code != 0 {
+		t.Fatalf("hook codex = %d %q", r.code, r.stderr)
+	}
+	if len(d.regs) != 1 || d.regs[0].Group != "" || len(d.regs[0].Roles) != 0 {
+		t.Fatalf("daemon got %+v, want no group or roles", d.regs)
+	}
+}
+
+// codexTUI finds the TUI only when the hook's Codex is one, through any shell, and never when it
+// is an app-server or can't be read.
+func TestCodexTUI(t *testing.T) {
+	tui := proc{ppid: 1, name: "codex", args: []string{"codex", "-c", "x=1"}}
+	for _, c := range []struct {
+		name  string
+		procs map[int]proc
+		want  int
+	}{
+		{"TUI", map[int]proc{10: tui}, 10},
+		{"TUI on Windows", map[int]proc{10: {ppid: 1, name: "codex.exe", args: []string{`C:\bin\codex.exe`, "-c", "x=1"}}}, 10},
+		{"TUI from npm", map[int]proc{10: {ppid: 1, name: "codex-x86_64-unknown-linux-musl", args: []string{"codex"}}}, 10},
+		{"TUI through a shell", map[int]proc{10: {ppid: 9, name: "sh"}, 9: tui}, 9},
+		{"TUI through cmd", map[int]proc{10: {ppid: 9, name: "cmd.exe"}, 9: {ppid: 1, name: "codex.exe", args: []string{"codex"}}}, 9},
+		{"TUI through npm's launcher", map[int]proc{10: {ppid: 9, name: "node", args: []string{"node", "/usr/lib/node_modules/@grainboxlimited/agentbus/bin/agentbus.js", "hook", "codex"}}, 9: tui}, 9},
+		{"TUI through npm's launcher on Windows", map[int]proc{
+			10: {ppid: 9, name: "node.exe", args: []string{"node.exe", `C:\npm\node_modules\@grainboxlimited\agentbus\bin\agentbus.js`, "hook", "codex"}},
+			9:  {ppid: 8, name: "cmd.exe"},
+			8:  {ppid: 1, name: "codex.exe", args: []string{"codex.exe", "-c", "agentbus=true"}}}, 8},
+		{"app-server through npm's launcher", map[int]proc{10: {ppid: 9, name: "node", args: []string{"node", "/x/agentbus.js"}}, 9: appServer}, 0},
+		{"another Node program", map[int]proc{10: {ppid: 9, name: "node", args: []string{"node", "/x/other.js"}}, 9: tui}, 0},
+		{"app-server", map[int]proc{10: appServer}, 0},
+		{"app-server through a shell", map[int]proc{10: {ppid: 9, name: "bash"}, 9: appServer}, 0},
+		{"app-server started by a TUI", map[int]proc{10: {ppid: 9, name: "codex", args: appServer.args}, 9: tui}, 0},
+		{"not Codex", map[int]proc{10: {ppid: 1, name: "bash"}, 1: {name: "systemd"}}, 0},
+		{"unreadable", map[int]proc{}, 0},
+		{"unreadable through a shell", map[int]proc{10: {ppid: 9, name: "sh"}}, 0},
+		{"shells all the way", map[int]proc{10: {ppid: 9, name: "sh"}, 9: {ppid: 8, name: "sh"}, 8: {ppid: 7, name: "sh"}, 7: {ppid: 6, name: "sh"}, 6: {ppid: 5, name: "sh"}, 5: tui}, 0},
+	} {
+		read := func(pid int) (proc, error) {
+			if p, ok := c.procs[pid]; ok {
+				return p, nil
+			}
+			return proc{}, os.ErrNotExist
+		}
+		if got := codexTUI(10, read); got != c.want {
+			t.Errorf("%s: codexTUI = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// readProc reads a real process: this one.
+func TestReadProc(t *testing.T) {
+	p, err := readProc(os.Getpid())
+	if errors.Is(err, errors.ErrUnsupported) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ppid != os.Getppid() || p.name != filepath.Base(exe) || len(p.args) == 0 || p.args[len(p.args)-1] != os.Args[len(os.Args)-1] {
+		t.Fatalf("readProc(self) = %+v; want ppid %d, name %q, args ending %q", p, os.Getppid(), filepath.Base(exe), os.Args[len(os.Args)-1])
 	}
 }
 
