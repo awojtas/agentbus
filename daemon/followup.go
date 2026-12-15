@@ -124,14 +124,19 @@ func (d *daemon) notify(m wire.Message) {
 // notice is the notice of m's outcome for its sender.
 func notice(m wire.Message) wire.Message {
 	to := m.ToHost + "/" + m.ToTitle
-	what := fmt.Sprintf("Your message to %s on thread %s failed: %s.", to, m.Thread, m.Reason)
+	why := "."
+	if m.Reason != "" {
+		why = ": " + m.Reason + "."
+	}
+	what := fmt.Sprintf("Your message to %s on thread %s failed%s No reply will come from it.", to, m.Thread, why)
 	if m.State == wire.StateUnconfirmed {
-		what = fmt.Sprintf("agentbus couldn't confirm your message to %s on thread %s reached it: %s.", to, m.Thread, m.Reason)
+		what = fmt.Sprintf("agentbus couldn't confirm your message to %s on thread %s reached it%s "+
+			"A reply may still come; if one doesn't and you need it, resend.", to, m.Thread, why)
 	}
 	return wire.Message{
 		ID: noticePrefix + m.ID, Thread: m.Thread, To: m.From, Kind: kindNotice,
 		Text: "[agentbus notice about a message you sent · not from a session · don't reply to it]\n" + what +
-			" No reply will come from it. Send it to another session (`agentbus list`), or ask the person you work for.",
+			" You can send it to another session (`agentbus list`), or ask the person you work for.",
 	}
 }
 

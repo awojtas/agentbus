@@ -248,8 +248,14 @@ func TestNoticeIsFramedAsFromAgentbus(t *testing.T) {
 	}
 	u := failed
 	u.State, u.Reason = wire.StateUnconfirmed, "OpenCode's agentbus plugin didn't report the delivery"
-	if txt := notice(u).Text; !strings.Contains(txt, "couldn't confirm") || !strings.Contains(txt, u.Reason) {
+	if txt := notice(u).Text; !strings.Contains(txt, "couldn't confirm") || !strings.Contains(txt, u.Reason) ||
+		strings.Contains(txt, "No reply will come") {
 		t.Errorf("unconfirmed notice = %q", txt)
+	}
+	f := failed
+	f.Reason = ""
+	if txt := notice(f).Text; strings.Contains(txt, ": .") || !strings.Contains(txt, "failed. No reply will come") {
+		t.Errorf("notice without a reason = %q", txt)
 	}
 }
 
