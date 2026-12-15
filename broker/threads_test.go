@@ -348,3 +348,39 @@ func TestAPersonsPostFollowsARestartedParty(t *testing.T) {
 		}
 	}
 }
+
+// Named by title or host/title, a session that has restarted is every session it has been: their
+// threads together. Only another host's session of that title makes the name ambiguous.
+func TestThreadsByTitleFollowARestart(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	before := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "which database?"}).Thread
+	restart(t, s, "host2", "b1", "b2")
+	after := send(t, s, "b2", wire.SendRequest{ID: "m2", To: "alice", Text: "back"}).Thread
+
+	for _, name := range []string{"bob", "host2/bob"} {
+		page, err := s.threads(ctx, name, "", 0)
+		if err != nil {
+			t.Fatalf("threads of %s: %v", name, err)
+		}
+		if len(page.Threads) != 2 || page.Threads[0].ID != after || page.Threads[1].ID != before {
+			t.Errorf("threads of %s = %+v, want %s then %s", name, page.Threads, after, before)
+		}
+	}
+	// An ID is still the one session.
+	if page, err := s.threads(ctx, "b1", "", 0); err != nil || len(page.Threads) != 1 || page.Threads[0].ID != before {
+		t.Errorf("threads of b1 = %+v, %v, want only %s", page, err, before)
+	}
+
+	register(t, s, "host3", "b3", "bob")
+	_, err := s.threads(ctx, "bob", "", 0)
+	var e *wire.Error
+	if !errors.As(err, &e) || e.Code != wire.ErrAmbiguous || len(e.Candidates) != 3 {
+		t.Errorf("threads of bob on two hosts: %v, want ambiguous_title with every candidate", err)
+	}
+	if page, err := s.threads(ctx, "host2/bob", "", 0); err != nil || len(page.Threads) != 2 {
+		t.Errorf("threads of host2/bob beside host3's: %+v, %v", page, err)
+	}
+}

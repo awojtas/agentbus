@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -31,8 +32,52 @@ func (s *Store) named(ctx context.Context, q querier, name string) (wire.Session
 		`id = ? OR title = ? OR host || '/' || title = ?`, name, name, name)
 }
 
-// threads lists a page of threads, newest activity first: those session (an ID, title or
-// host/title) is in when it is set, and those older than before, a page's Next, when it is set.
+// lineage finds the sessions name stands for: the one whose ID it is, or else every session, live or
+// gone, whose title or host/title it is, so a session that restarted names its predecessors too. A
+// title on more than one host is ambiguous_title.
+func (s *Store) lineage(ctx context.Context, name string) ([]string, error) {
+	if name == "" {
+		return nil, refuse(wire.ErrBadRequest, "no session named")
+	}
+	var id string
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id = ?`, name).Scan(&id); err == nil {
+		return []string{id}, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
+		WHERE title = ? OR host || '/' || title = ? ORDER BY host, id`, name, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var found []wire.Session
+	var ids []string
+	hosts := map[string]bool{}
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		found, ids, hosts[sess.Host] = append(found, sess), append(ids, sess.ID), true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	switch {
+	case len(found) == 0:
+		return nil, refuse(wire.ErrUnknownTo, "no session is %q", name)
+	case len(hosts) > 1:
+		e := refuse(wire.ErrAmbiguous, "sessions on more than one host are %q; name one by host/title", name)
+		e.Candidates = found
+		return nil, e
+	}
+	return ids, nil
+}
+
+// threads lists a page of threads, newest activity first: those of the sessions session (an ID,
+// title or host/title) names, by lineage, when it is set, and those older than before, a page's
+// Next, when it is set.
 func (s *Store) threads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
 	var after int64
 	if before != "" {
@@ -41,19 +86,24 @@ func (s *Store) threads(ctx context.Context, session, before string, limit int) 
 			return wire.ThreadPage{}, refuse(wire.ErrBadRequest, "malformed before %q", before)
 		}
 	}
-	id := ""
+	of := "[]"
 	if session != "" {
-		sess, err := s.named(ctx, s.db, session)
+		named, err := s.lineage(ctx, session)
 		if err != nil {
 			return wire.ThreadPage{}, err
 		}
-		id = sess.ID
+		b, err := json.Marshal(named)
+		if err != nil {
+			return wire.ThreadPage{}, err
+		}
+		of = string(b)
 	}
 	limit = pageSize(limit, defaultThreadPage)
 	// One more than the page, to know whether there is a next.
 	rows, err := s.db.QueryContext(ctx, `SELECT id, last FROM threads
-		WHERE last > 0 AND (? = '' OR a = ? OR b = ?) AND (? = 0 OR last < ?)
-		ORDER BY last DESC LIMIT ?`, id, id, id, after, after, limit+1)
+		WHERE last > 0 AND (? = '' OR a IN (SELECT value FROM json_each(?)) OR b IN (SELECT value FROM json_each(?)))
+		AND (? = 0 OR last < ?)
+		ORDER BY last DESC LIMIT ?`, session, of, of, after, after, limit+1)
 	if err != nil {
 		return wire.ThreadPage{}, err
 	}
