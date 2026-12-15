@@ -668,13 +668,17 @@ func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report
 		if err != nil {
 			return err
 		}
+		// A new session starts as muted as the newest ended one of its host and title, the session it
+		// takes the place of after a restart or /clear, so a person's mute follows the session.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO sessions (id, host, title, grp, roles, harness, status, last_seen)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO sessions (id, host, title, grp, roles, harness, status, last_seen, muted)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT muted FROM sessions
+				WHERE host = ? AND title = ? AND status = ? AND id != ? ORDER BY last_seen DESC, rowid DESC LIMIT 1), 0))
 			ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
 				roles = excluded.roles, harness = excluded.harness, status = excluded.status,
 				last_seen = excluded.last_seen`,
-			r.ID, host, r.Title, r.Group, string(roles), string(r.Harness), string(r.Status), t)
+			r.ID, host, r.Title, r.Group, string(roles), string(r.Harness), string(r.Status), t,
+			host, r.Title, string(wire.StatusGone), r.ID)
 		if err != nil {
 			return err
 		}

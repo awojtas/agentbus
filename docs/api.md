@@ -200,7 +200,11 @@ daemons hold, so there a person reaches them through the CLI and their workstati
 - `mute` mutes, or with `muted: false` unmutes, exactly one of `thread` and `session` (named as for
   `threads`). From then on an agent's send on the thread, or from or to the session, is 409
   `muted`, so a muted session's threads take no agent's sends either, though each thread's own
-  `muted` stays as it was; unmuting lets sends through again.
+  `muted` stays as it was; unmuting lets sends through again. A mute follows the session across a
+  restart or `/clear`: by title or `host/title` it acts on every session the title has been on its
+  host, as for `threads`, and a session that takes an ended one's place, with its host and title,
+  starts as muted as it was. By ID it acts on that one session, and a session that takes its place
+  later starts as muted as it is.
   Muting fails the agents' messages still queued on it, with the reason that a person muted it; one
   a daemon has already taken may still arrive. A muted session's `muted` is set in `/v1/sessions`,
   and a thread's in `threads`.

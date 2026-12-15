@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 
 	"github.com/awojtas/agentbus/v2/wire"
@@ -23,29 +22,20 @@ func pageSize(limit, def int) int {
 	return min(limit, wire.MaxThreadPage)
 }
 
-// named finds the one session, live or gone, whose ID, title or host/title is name.
-func (s *Store) named(ctx context.Context, q querier, name string) (wire.Session, error) {
-	if name == "" {
-		return wire.Session{}, refuse(wire.ErrBadRequest, "no session named")
-	}
-	return s.one(ctx, q, fmt.Sprintf("session is %q", name), "name one by host/title",
-		`id = ? OR title = ? OR host || '/' || title = ?`, name, name, name)
-}
-
 // lineage finds the sessions name stands for: the one whose ID it is, or else every session, live or
 // gone, whose title or host/title it is, so a session that restarted names its predecessors too. A
 // title on more than one host is ambiguous_title.
-func (s *Store) lineage(ctx context.Context, name string) ([]string, error) {
+func (s *Store) lineage(ctx context.Context, q querier, name string) ([]string, error) {
 	if name == "" {
 		return nil, refuse(wire.ErrBadRequest, "no session named")
 	}
 	var id string
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id = ?`, name).Scan(&id); err == nil {
+	if err := q.QueryRowContext(ctx, `SELECT id FROM sessions WHERE id = ?`, name).Scan(&id); err == nil {
 		return []string{id}, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
+	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
 		WHERE title = ? OR host || '/' || title = ? ORDER BY host, id`, name, name)
 	if err != nil {
 		return nil, err
@@ -88,7 +78,7 @@ func (s *Store) threads(ctx context.Context, session, before string, limit int) 
 	}
 	of := "[]"
 	if session != "" {
-		named, err := s.lineage(ctx, session)
+		named, err := s.lineage(ctx, s.db, session)
 		if err != nil {
 			return wire.ThreadPage{}, err
 		}
@@ -283,8 +273,9 @@ func (s *Store) posted(ctx context.Context, tx *sql.Tx, ids []string) ([]wire.Me
 	return out, len(out) > 0, nil
 }
 
-// mute mutes or unmutes a thread or a session. Muting fails the agents' messages still waiting on
-// it, since they would otherwise be delivered after it.
+// mute mutes or unmutes a thread or a session, a session named by title or host/title being every
+// session of its lineage. Muting fails the agents' messages still waiting on it, since they would
+// otherwise be delivered after it.
 func (s *Store) mute(ctx context.Context, m wire.Mute) error {
 	if (m.Thread == "") == (m.Session == "") {
 		return refuse(wire.ErrBadRequest, "mute exactly one of a thread and a session")
@@ -314,16 +305,22 @@ func (s *Store) mute(ctx context.Context, m wire.Mute) error {
 		}
 		return tx.Commit()
 	}
-	sess, err := s.named(ctx, tx, m.Session)
+	ids, err := s.lineage(ctx, tx, m.Session)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET muted = ? WHERE id = ?`, m.Muted, sess.ID); err != nil {
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	named := string(b)
+	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET muted = ? WHERE id IN (SELECT value FROM json_each(?))`,
+		m.Muted, named); err != nil {
 		return err
 	}
 	if m.Muted {
-		if _, err := tx.ExecContext(ctx, waiting+`(from_id = ? OR to_id = ?)`, string(wire.StateFailed), muteReason, t,
-			string(wire.StateQueued), sess.ID, sess.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, waiting+`(from_id IN (SELECT value FROM json_each(?)) OR to_id IN (SELECT value FROM json_each(?)))`,
+			string(wire.StateFailed), muteReason, t, string(wire.StateQueued), named, named); err != nil {
 			return err
 		}
 	}
