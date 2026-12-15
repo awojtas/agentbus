@@ -171,6 +171,8 @@ existing version's.
 
 #### Protocol history
 
+- **2.7**: `wire.Stats`'s `unreached`, the sends refused as `unknown_recipient` or
+  `ambiguous_title`; a broker or daemon before 2.7 leaves it out.
 - **2.6**: the broker's and the daemon's `GET /v1/stats`, answering `wire.Stats`.
 - **2.5**: a person's routes: the broker's and the daemon's `GET /v1/threads`,
   `GET /v1/threads/{id}`, `POST /v1/threads/{id}/post` and `POST /v1/mute`. A send on a muted thread,

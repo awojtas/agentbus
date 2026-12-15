@@ -341,6 +341,8 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 			recipient, err = s.resolve(ctx, tx, req.To)
 		}
 		if err != nil {
+			tx.Rollback()
+			s.countUnreached(ctx, err, req.Role != "", t)
 			return wire.Message{}, err
 		}
 		if recipient.ID == sender.ID {
@@ -405,6 +407,19 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		return wire.Message{}, err
 	}
 	return m, tx.Commit()
+}
+
+// countUnreached counts a send refused because what it named, a title or a role, was no live
+// session or more than one. It adds to the hour's count rather than storing the send, so storage
+// grows by the hour, not by the send. A failure to count leaves the refusal as the sender's answer.
+func (s *Store) countUnreached(ctx context.Context, refusal error, byRole bool, t int64) {
+	var we *wire.Error
+	if !errors.As(refusal, &we) || (we.Code != wire.ErrUnknownTo && we.Code != wire.ErrAmbiguous) {
+		return
+	}
+	hour := t - t%int64(time.Hour)
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO unreached (hour, reason, by_role, n) VALUES (?, ?, ?, 1)
+		ON CONFLICT (hour, reason, by_role) DO UPDATE SET n = n + 1`, hour, string(we.Code), byRole)
 }
 
 // otherParty is the party of the thread between a and b that sender isn't, or "" when sender is in
