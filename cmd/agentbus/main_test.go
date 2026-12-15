@@ -317,6 +317,20 @@ func TestRegister(t *testing.T) {
 		t.Fatalf("register codex = %d %q; daemon got %+v", r.code, r.stderr, got)
 	}
 
+	// AGENTBUS_TITLE is the default title; --title still wins over it, and an empty one is unset.
+	r = runCLI("", append([]string{"AGENTBUS_TITLE=named"}, env...), "register", "--harness", "claude")
+	if r.code != 0 || d.regs[3].Title != "named" {
+		t.Fatalf("register with AGENTBUS_TITLE = %d %q; daemon got %+v", r.code, r.stderr, d.regs[3])
+	}
+	r = runCLI("", append([]string{"AGENTBUS_TITLE=named"}, env...), "register", "--harness", "claude", "--title", "given")
+	if r.code != 0 || d.regs[4].Title != "given" {
+		t.Fatalf("register --title beside AGENTBUS_TITLE = %d %q; daemon got %+v", r.code, r.stderr, d.regs[4])
+	}
+	r = runCLI("", append([]string{"AGENTBUS_TITLE="}, env...), "register", "--harness", "claude")
+	if r.code != 0 || d.regs[5].Title != filepath.Base(wd) {
+		t.Fatalf("register with an empty AGENTBUS_TITLE = %d %q; daemon got %+v", r.code, r.stderr, d.regs[5])
+	}
+
 	// Nothing reads --pane, so help doesn't offer it.
 	r = runCLI("", env, "register", "-h")
 	if r.code != 0 || !strings.Contains(r.stderr, "-codex-thread") || strings.Contains(r.stderr, "-pane") || !strings.Contains(r.stderr, "-opencode-session") {

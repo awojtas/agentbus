@@ -411,7 +411,7 @@ func (c *cli) register(args []string) int {
 	fs := c.flags("register", "--harness H [--title T] [--group G] [--role R]... [handle flags]")
 	var r wire.Registration
 	harness := fs.String("harness", "", "claude, codex, opencode or other (required)")
-	fs.StringVar(&r.Title, "title", "", "the session's title (default: the folder's name)")
+	fs.StringVar(&r.Title, "title", "", "the session's title (default: $AGENTBUS_TITLE, else the folder's name)")
 	fs.StringVar(&r.Group, "group", "", "the session's group")
 	fs.Func("role", "a role the session has, such as ci-engineer; repeat for more", func(v string) error {
 		r.Roles = append(r.Roles, v)
@@ -448,6 +448,9 @@ func (c *cli) register(args []string) int {
 	}
 	if r.Harness == wire.HarnessCodex && r.Handle.CodexThread == "" {
 		r.Handle.CodexThread = getenv(c.env, "CODEX_THREAD_ID")
+	}
+	if r.Title == "" {
+		r.Title = getenv(c.env, "AGENTBUS_TITLE")
 	}
 	if r.Title == "" {
 		if wd, err := os.Getwd(); err == nil {

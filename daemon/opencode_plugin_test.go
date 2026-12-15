@@ -53,7 +53,7 @@ type plugin struct {
 	out chan map[string]json.RawMessage
 }
 
-func startPlugin(t *testing.T) *plugin {
+func startPlugin(t *testing.T, env ...string) *plugin {
 	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
@@ -69,6 +69,7 @@ func startPlugin(t *testing.T) *plugin {
 	cmd.Dir = dir
 	// The plugin's log goes under XDG_DATA_HOME; the group and roles are OpenCode's to pass on.
 	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+t.TempDir(), "AGENTBUS_GROUP=agentbus", "AGENTBUS_ROLES=engineer, sre,")
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -216,6 +217,21 @@ func TestOpenCodePlugin(t *testing.T) {
 	for h.listed(t, "proj") {
 		if time.Now().After(deadline) {
 			t.Fatal("a deleted session is still listed")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A launcher that sets AGENTBUS_TITLE where OpenCode starts names its session; the folder's name
+// is the default.
+func TestOpenCodePluginTitle(t *testing.T) {
+	h := start(t)
+	p := startPlugin(t, "AGENTBUS_TITLE=reviewer-1")
+	p.do(event("session.created", map[string]any{"info": map[string]any{"id": "ses_1", "directory": "/work/proj"}}))
+	deadline := time.Now().Add(10 * time.Second)
+	for !h.listed(t, "reviewer-1") {
+		if time.Now().After(deadline) {
+			t.Fatal("the plugin's session was never listed under AGENTBUS_TITLE")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

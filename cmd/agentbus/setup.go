@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -119,17 +120,15 @@ func (c *cli) hook(args []string) int {
 
 func (c *cli) hookStart(harness string, in hookInput) {
 	reg := []string{"--harness", harness}
-	if in.Cwd != "" {
-		reg = append(reg, "--title", filepath.Base(in.Cwd))
-	}
+	var own []string // the session's own environment, if the hook has it
 	switch harness {
 	case "claude":
 		// The hook runs as Claude Code's child, so this is the session's own environment.
-		reg = append(reg, groupAndRoles(c.env)...)
+		own = c.env
 	case "codex":
 		// Codex's shared app-server runs the hook in the environment of whichever session started
-		// it, so the thread comes from the input, and the group and roles only from a TUI running
-		// embedded, which is the session's own (docs/api.md, Setup).
+		// it, so the thread comes from the input, and the title, group and roles only from a TUI
+		// running embedded, which is the session's own (docs/api.md, Setup).
 		if in.Session == "" {
 			fmt.Fprintln(c.stderr, "agentbus hook: Codex passed no session_id, so the session isn't registered")
 			return
@@ -137,9 +136,24 @@ func (c *cli) hookStart(harness string, in hookInput) {
 		reg = append(reg, "--codex-thread", in.Session, "--codex-rollout", in.Rollout)
 		if tui := codexTUI(getppid(), readProc); tui != 0 {
 			reg = append(reg, "--pid", strconv.Itoa(tui))
-			reg = append(reg, groupAndRoles(c.env)...)
+			own = c.env
 		}
 	}
+	title := getenv(own, "AGENTBUS_TITLE")
+	if title == "" && in.Cwd != "" {
+		title = filepath.Base(in.Cwd)
+	}
+	if title == "" {
+		// Left to register, the default would read AGENTBUS_TITLE from an environment that may be
+		// another session's.
+		if wd, err := os.Getwd(); err == nil {
+			title = filepath.Base(wd)
+		}
+	}
+	if title != "" {
+		reg = append(reg, "--title", title)
+	}
+	reg = append(reg, groupAndRoles(own)...)
 	c.register(reg)
 }
 
