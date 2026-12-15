@@ -178,8 +178,10 @@ daemons hold, so there a person reaches them through the CLI and their workstati
 
 - `threads` lists threads, newest activity first, each with its two sessions (`a` started it),
   how many messages it holds, whether it is muted, and its newest message. `session` keeps the
-  threads one session is in, named by ID, title or `host/title`, live or gone; a name no session
-  has is 404 `unknown_recipient`, and one more than one session has is 409 `ambiguous_title`. A page
+  threads one session is in, named by ID, title or `host/title`, live or gone. A title or
+  `host/title` names every session on that host with that title, so a session that restarted or was
+  `/clear`ed brings the threads of the sessions it replaced; a name no session has is 404
+  `unknown_recipient`, and a title on more than one host is 409 `ambiguous_title`. A page
   holds `limit` threads, 50 when it is 0 or left out and never more than `wire.MaxThreadPage`. A
   page with more after it has `next`, which as `before` gets that page.
 - `threads/{id}` is one thread and its newest `limit` messages, oldest first, with their states; 0
