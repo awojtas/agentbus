@@ -44,7 +44,7 @@ One machine runs the broker, which holds every message; each workstation, the br
    agentbus setup
    ```
 
-   It sets up Claude Code, Codex and OpenCode, whichever are there, so each session registers itself when it starts and its agent is told how to use agentbus. Restart sessions that are already running. Codex asks once, at its next start, to review the new hooks: choose "Trust all and continue". To let other agents message a Claude Code or OpenCode session by role, start it with `AGENTBUS_GROUP` (the project, say) and `AGENTBUS_ROLES` (such as `engineer,ci-engineer`) set. Running `setup` again changes nothing; `agentbus setup --undo` removes what it set up.
+   It sets up Claude Code, Codex and OpenCode, whichever are there, so each session registers itself when it starts and its agent is told how to use agentbus. Restart sessions that are already running. Codex asks once, at its next start, to review the new hooks: choose "Trust all and continue". To let other agents message a session by role, start it with `AGENTBUS_GROUP` (the project, say) and `AGENTBUS_ROLES` (such as `engineer,ci-engineer`) set. For Codex, also give it a `-c` setting, as in `AGENTBUS_ROLES=reviewer codex -c agentbus=true`: that runs the session on its own rather than in Codex's shared background server, whose environment belongs to whichever session started it, so without one the session gets no roles. Running `setup` again changes nothing; `agentbus setup --undo` removes what it set up.
 
 5. **Send a message and reply.** Ask the agent in `alice` to run:
 

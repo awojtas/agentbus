@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/awojtas/agentbus/v2/client"
@@ -124,22 +125,34 @@ func (c *cli) hookStart(harness string, in hookInput) {
 	switch harness {
 	case "claude":
 		// The hook runs as Claude Code's child, so this is the session's own environment.
-		if g := getenv(c.env, "AGENTBUS_GROUP"); g != "" {
-			reg = append(reg, "--group", g)
-		}
-		for _, r := range strings.Split(getenv(c.env, "AGENTBUS_ROLES"), ",") {
-			if r = strings.TrimSpace(r); r != "" {
-				reg = append(reg, "--role", r)
-			}
-		}
+		reg = append(reg, groupAndRoles(c.env)...)
 	case "codex":
-		// The hook runs in Codex's shared app-server, whose environment is whichever session
-		// started it, so the thread comes from the input and the group and roles from nowhere.
+		// Codex's shared app-server runs the hook in the environment of whichever session started
+		// it, so the thread comes from the input, and the group and roles only from a TUI running
+		// embedded, which is the session's own (docs/api.md, Setup).
 		if in.Session == "" {
 			fmt.Fprintln(c.stderr, "agentbus hook: Codex passed no session_id, so the session isn't registered")
 			return
 		}
 		reg = append(reg, "--codex-thread", in.Session, "--codex-rollout", in.Rollout)
+		if tui := codexTUI(getppid(), readProc); tui != 0 {
+			reg = append(reg, "--pid", strconv.Itoa(tui))
+			reg = append(reg, groupAndRoles(c.env)...)
+		}
 	}
 	c.register(reg)
+}
+
+// groupAndRoles are register's flags for AGENTBUS_GROUP and AGENTBUS_ROLES.
+func groupAndRoles(env []string) []string {
+	var f []string
+	if g := getenv(env, "AGENTBUS_GROUP"); g != "" {
+		f = append(f, "--group", g)
+	}
+	for _, r := range strings.Split(getenv(env, "AGENTBUS_ROLES"), ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			f = append(f, "--role", r)
+		}
+	}
+	return f
 }
