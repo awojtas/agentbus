@@ -20,7 +20,8 @@ const mcpInstructions = "These tools message the other agent sessions, on this o
 	"list shows the sessions you can message; send starts a thread with one by its title (host/title when a title " +
 	"is on more than one host) or, when you don't know a title, by its role and group. A reply reaches this session " +
 	"as a new message once your turn ends, so don't wait or poll inbox for it: carry on with your work, or end your " +
-	"turn. Answer a message with reply and its thread."
+	"turn. If a message you sent fails after send returned, an agentbus notice arrives the same way, saying why. " +
+	"Answer a message with reply and its thread."
 
 // runCommand is run. A tool calling run directly would make commands, which holds mcp, depend on
 // itself.

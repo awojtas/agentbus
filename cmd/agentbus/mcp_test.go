@@ -257,3 +257,17 @@ func TestMCPRefusesOpenCode(t *testing.T) {
 		t.Fatalf("list with OPENCODE_SESSION_ID = %+v", res[0])
 	}
 }
+
+// An agent told not to poll for a reply also needs to know a send that fails later comes back to it,
+// as instructions.Agent says.
+func TestMCPInstructionsSayAFailedSendComesBack(t *testing.T) {
+	startMCP(t)
+	r := runCLI(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`+"\n", env, "mcp")
+	var resp struct{ Result struct{ Instructions string } }
+	if err := json.Unmarshal([]byte(r.stdout), &resp); err != nil {
+		t.Fatalf("initialize = %q: %v", r.stdout, err)
+	}
+	if !strings.Contains(resp.Result.Instructions, "fails after send returned, an agentbus notice arrives the same way") {
+		t.Errorf("instructions = %q", resp.Result.Instructions)
+	}
+}
