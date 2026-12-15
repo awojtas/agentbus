@@ -33,11 +33,11 @@ func between(name string, p proc) bool {
 	})
 }
 
-// codexTUI is the process ID of the Codex TUI that ran this hook, through any shell or npm's
-// launcher, as its own child, so whose
-// environment is the session's, or 0. Codex's shared app-server runs every session's hooks in the
-// environment of whichever session started it, so a hook under one, or under a process that can't
-// be read or isn't Codex, gets 0: a wrong role is worse than none.
+// codexTUI is the process ID of the Codex TUI that ran this hook as its own child, through any
+// shell or npm's launcher, so whose environment is the session's; or 0. Codex's shared app-server
+// runs every session's hooks in the environment of whichever session started it, so a hook under
+// one, or under a process that can't be read or isn't Codex, gets 0: a wrong role is worse than
+// none.
 func codexTUI(ppid int, read func(int) (proc, error)) int {
 	pid := ppid
 	for range maxBetween + 1 {

@@ -30,13 +30,11 @@ func readProcess(pid int) (proc, error) {
 		return proc{}, err
 	}
 	defer windows.CloseHandle(h)
+	// Room for the longest command line Windows allows, 32767 UTF-16 characters, after the
+	// UNICODE_STRING header, so a short buffer's status, which varies, never needs handling.
+	buf := make([]byte, int(unsafe.Sizeof(windows.NTUnicodeString{}))+2*32768)
 	var n uint32
-	buf := make([]byte, 1024)
 	err = windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), uint32(len(buf)), &n)
-	if err == windows.STATUS_INFO_LENGTH_MISMATCH && n > uint32(len(buf)) {
-		buf = make([]byte, n)
-		err = windows.NtQueryInformationProcess(h, windows.ProcessCommandLineInformation, unsafe.Pointer(&buf[0]), uint32(len(buf)), &n)
-	}
 	if err != nil {
 		return proc{}, fmt.Errorf("process %d's command line: %w", pid, err)
 	}
