@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/awojtas/agentbus/v2/client"
 	"github.com/awojtas/agentbus/v2/wire"
 )
 
@@ -169,5 +174,313 @@ func TestMute(t *testing.T) {
 		if r := runCLI("", personEnv, args...); r.code != exitUsage {
 			t.Errorf("%v = %+v, want usage", args, r)
 		}
+	}
+}
+
+// liveDaemon is a daemon whose threads change while a follow runs.
+type liveDaemon struct {
+	mu      sync.Mutex
+	views   map[string]*wire.ThreadView
+	order   []string // thread IDs, newest activity first
+	down    bool
+	queries []string
+}
+
+func (d *liveDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.queries = append(d.queries, r.URL.RequestURI())
+	reply := func(code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	if r.URL.Path == "/v1/threads" {
+		var page wire.ThreadPage
+		for _, id := range d.order {
+			if s := r.URL.Query().Get("session"); s != "" && d.views[id].Thread.A.Title != s && d.views[id].Thread.B.Title != s {
+				continue
+			}
+			page.Threads = append(page.Threads, d.views[id].Thread)
+		}
+		reply(200, page)
+		return
+	}
+	v, ok := d.views[strings.TrimPrefix(r.URL.Path, "/v1/threads/")]
+	if !ok {
+		reply(404, wire.Error{Code: wire.ErrUnknownThread, Message: "no thread " + r.URL.Path})
+		return
+	}
+	out := *v
+	if n, _ := strconv.Atoi(r.URL.Query().Get("limit")); n > 0 && n < len(out.Messages) {
+		out.Messages = out.Messages[len(out.Messages)-n:]
+	}
+	w.Header().Set(wire.VersionHeader, "7")
+	reply(200, out)
+}
+
+// add puts m on its thread, starting the thread when it is new, and makes the thread the newest.
+func (d *liveDaemon) add(m wire.Message) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, ok := d.views[m.Thread]
+	if !ok {
+		a := wire.Party{Host: m.FromHost, Title: m.FromTitle}
+		b := wire.Party{Host: m.ToHost, Title: m.ToTitle}
+		v = &wire.ThreadView{Thread: wire.Thread{ID: m.Thread, A: a, B: b, Created: m.Sent}}
+		d.views[m.Thread] = v
+	}
+	v.Messages = append(v.Messages, m)
+	v.Thread.Messages, v.Thread.Last = len(v.Messages), m
+	d.order = append([]string{m.Thread}, slices.DeleteFunc(d.order, func(id string) bool { return id == m.Thread })...)
+}
+
+// set changes message id's state on its thread.
+func (d *liveDaemon) set(thread, id string, state wire.State, reason string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v := d.views[thread]
+	for i := range v.Messages {
+		if v.Messages[i].ID == id {
+			v.Messages[i].State, v.Messages[i].Reason, v.Messages[i].Updated = state, reason, v.Messages[i].Sent.Add(time.Minute)
+			if v.Thread.Last.ID == id {
+				v.Thread.Last = v.Messages[i]
+			}
+		}
+	}
+}
+
+// queried is the query of request i, from the end when i is negative.
+func (d *liveDaemon) queried(i int) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if i < 0 {
+		i += len(d.queries)
+	}
+	return d.queries[i]
+}
+
+func (d *liveDaemon) setDown(down bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.down = down
+}
+
+func msg(thread, id string, from, to wire.Party, text string, at time.Duration) wire.Message {
+	return wire.Message{ID: id, Thread: thread, FromHost: from.Host, FromTitle: from.Title, ToHost: to.Host, ToTitle: to.Title,
+		Text: text, State: wire.StateQueued, Sent: sent.Add(at), Updated: sent.Add(at)}
+}
+
+// syncBuffer is written by a running follow while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// following is a follow running in the background against a liveDaemon.
+type following struct {
+	t              *testing.T
+	d              *liveDaemon
+	stdout, stderr *syncBuffer
+	stop           context.CancelFunc
+	code           chan int
+}
+
+func startFollow(t *testing.T, d *liveDaemon, args ...string) *following {
+	t.Helper()
+	srv := httptest.NewServer(d)
+	t.Cleanup(srv.Close)
+	setConnect(t, func() (*http.Client, string, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.down {
+			return nil, "", fmt.Errorf("%w: dial: connection refused", client.ErrNotRunning)
+		}
+		return srv.Client(), srv.URL, nil
+	})
+	oldEvery, oldInt := followEvery, interrupted
+	t.Cleanup(func() { followEvery, interrupted = oldEvery, oldInt })
+	followEvery = 5 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	interrupted = func() (context.Context, context.CancelFunc) { return ctx, cancel }
+	f := &following{t: t, d: d, stdout: &syncBuffer{}, stderr: &syncBuffer{}, stop: cancel, code: make(chan int, 1)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.code <- run(args, personEnv, strings.NewReader(""), f.stdout, f.stderr)
+	}()
+	// Before the globals go back, even when the test failed before its Ctrl-C.
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return f
+}
+
+// wait waits for want to appear count times on out, then for a few more polls, so that a line
+// printed twice would show.
+func (f *following) wait(out *syncBuffer, want string, count int) {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for strings.Count(out.String(), want) < count {
+		if time.Now().After(deadline) {
+			f.t.Fatalf("waited for %d of %q; got stdout %q stderr %q", count, want, f.stdout.String(), f.stderr.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(10 * followEvery)
+	if n := strings.Count(out.String(), want); n != count {
+		f.t.Fatalf("%q printed %d times, want %d; stdout %q", want, n, count, out.String())
+	}
+}
+
+// settle waits for the follow's first few polls, so that what changes next is new to it.
+func (f *following) settle() {
+	f.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.d.mu.Lock()
+		n := len(f.d.queries)
+		f.d.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			f.t.Fatal("the follow never polled")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(10 * followEvery)
+}
+
+// interrupt is Ctrl-C: the follow exits 0.
+func (f *following) interrupt() {
+	f.t.Helper()
+	f.stop()
+	select {
+	case code := <-f.code:
+		if code != exitOK {
+			f.t.Fatalf("follow exited %d after Ctrl-C; stderr %q", code, f.stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		f.t.Fatal("follow didn't stop on Ctrl-C")
+	}
+}
+
+var carol = wire.Party{Host: "host1", Title: "carol"}
+
+func TestThreadsFollow(t *testing.T) {
+	d := &liveDaemon{views: map[string]*wire.ThreadView{}}
+	d.add(msg("t0", "old", alice, carol, "before the follow", 0))
+	f := startFollow(t, d, "threads", "--follow")
+	f.settle()
+	d.add(msg("t1", "m1", alice, bob, "can you look?\nsecond line", time.Minute))
+	when := sent.Add(time.Minute).Local().Format("2006-01-02 15:04")
+	f.wait(f.stdout, "t1  "+when+"  host1/alice ↔ host2/bob  1    queued  alice: can you look?…\n", 1)
+	d.add(msg("t1", "m2", bob, alice, "yes", 2*time.Minute))
+	d.add(msg("t1", "m3", bob, alice, "done", 2*time.Minute+time.Second))
+	f.wait(f.stdout, "bob: yes\n", 1)
+	f.wait(f.stdout, "bob: done\n", 1)
+	// A message already printed changes state, on a thread whose newest message is another.
+	d.set("t1", "m1", wire.StateFailed, "the session has ended")
+	f.wait(f.stdout, "failed: the session has ended  alice: can you look?…\n", 1)
+	d.set("t1", "m3", wire.StateDelivered, "")
+	f.wait(f.stdout, "delivered  bob: done\n", 1)
+	if strings.Contains(f.stdout.String(), "before the follow") {
+		t.Errorf("printed a message from before the follow: %q", f.stdout.String())
+	}
+	f.interrupt()
+}
+
+func TestThreadsFollowSession(t *testing.T) {
+	d := &liveDaemon{views: map[string]*wire.ThreadView{}}
+	f := startFollow(t, d, "threads", "--follow", "--session", "carol", "--json")
+	f.settle()
+	d.add(msg("t1", "m1", alice, bob, "not carol's", time.Minute))
+	d.add(msg("t2", "m2", alice, carol, "carol's", 2*time.Minute))
+	f.wait(f.stdout, `"text":"carol's"`, 1)
+	f.interrupt()
+	if strings.Contains(f.stdout.String(), "not carol's") {
+		t.Errorf("--session didn't narrow the follow: %q", f.stdout.String())
+	}
+	for _, line := range strings.Split(strings.TrimSpace(f.stdout.String()), "\n") {
+		var m wire.Message
+		if err := json.Unmarshal([]byte(line), &m); err != nil || m.Thread != "t2" {
+			t.Errorf("--json line %q: %+v, %v", line, m, err)
+		}
+	}
+	if q := d.queried(0); q != "/v1/threads?session=carol" {
+		t.Errorf("query = %q", q)
+	}
+}
+
+func TestThreadsFollowDaemonAway(t *testing.T) {
+	d := &liveDaemon{views: map[string]*wire.ThreadView{}}
+	f := startFollow(t, d, "threads", "--follow")
+	f.settle()
+	d.setDown(true)
+	f.wait(f.stderr, "daemon isn't running", 1)
+	d.add(msg("t1", "m1", alice, bob, "while it was away", time.Minute))
+	d.setDown(false)
+	f.wait(f.stderr, "the daemon is back", 1)
+	f.wait(f.stdout, "alice: while it was away\n", 1)
+	f.interrupt()
+}
+
+func TestThreadFollow(t *testing.T) {
+	d := &liveDaemon{views: map[string]*wire.ThreadView{}}
+	d.add(msg("t1", "m1", alice, bob, "first", 0))
+	d.add(msg("t1", "m2", bob, alice, "second", time.Minute))
+	f := startFollow(t, d, "thread", "t1", "--follow", "--limit", "1")
+	later := sent.Add(time.Minute).Local().Format("2006-01-02 15:04")
+	f.wait(f.stdout, "thread t1 · host1/alice ↔ host2/bob · 2 messages\n\n"+later+"  host2/bob → host1/alice  queued\n  second\n", 1)
+	d.add(msg("t1", "m3", alice, bob, "third\nline two", 2*time.Minute))
+	f.wait(f.stdout, "  third\n  line two\n", 1)
+	d.set("t1", "m2", wire.StateFailed, "the session has ended")
+	f.wait(f.stdout, "host2/bob → host1/alice  failed: the session has ended (was queued)\n  second\n", 1)
+	f.interrupt()
+	if strings.Contains(f.stdout.String(), "first") {
+		t.Errorf("printed a message --limit left out: %q", f.stdout.String())
+	}
+	if q := d.queried(-1); !strings.Contains(q, "since=7") {
+		t.Errorf("follow didn't wait with since: %q", q)
+	}
+}
+
+func TestThreadFollowJSONAndRefusal(t *testing.T) {
+	d := &liveDaemon{views: map[string]*wire.ThreadView{}}
+	d.add(msg("t1", "m1", alice, bob, "first", 0))
+	f := startFollow(t, d, "thread", "t1", "--follow", "--json")
+	f.wait(f.stdout, `"id":"m1"`, 1)
+	d.set("t1", "m1", wire.StateDelivered, "")
+	f.wait(f.stdout, `"state":"delivered"`, 1)
+	f.interrupt()
+	if n := strings.Count(f.stdout.String(), "\n"); n != 2 {
+		t.Errorf("want two JSON lines, got %q", f.stdout.String())
+	}
+	// A refusal other than the daemon being away ends the follow as the command would.
+	f = startFollow(t, d, "thread", "nope", "--follow")
+	select {
+	case code := <-f.code:
+		if code != exitRefused || !strings.Contains(f.stderr.String(), "no thread") {
+			t.Errorf("an unknown thread = %d %q", code, f.stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("following an unknown thread didn't stop")
+	}
+	if r := runCLI("", personEnv, "threads", "--follow", "--before", "4"); r.code != exitUsage {
+		t.Errorf("--follow with --before = %+v", r)
 	}
 }
