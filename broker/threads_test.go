@@ -384,3 +384,81 @@ func TestThreadsByTitleFollowARestart(t *testing.T) {
 		t.Errorf("threads of host2/bob beside host3's: %+v, %v", page, err)
 	}
 }
+
+// A mute follows a session across a restart or /clear: by title or host/title it acts on every
+// session the title has been on its host, and a session that takes an ended one's place starts as
+// muted as it was.
+func TestAMuteFollowsTheSession(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	if err := s.mute(ctx, wire.Mute{Session: "bob", Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	restart(t, s, "host2", "b1", "b2")
+	if !listed(t, s)["b2"].Muted {
+		t.Fatal("a mute didn't follow bob across a restart")
+	}
+	if _, err := s.send(ctx, "b2", wire.SendRequest{ID: "m1", To: "alice", Text: "x"}); code(t, err) != wire.ErrMuted {
+		t.Errorf("a send from bob's successor: %v, want muted", err)
+	}
+	if _, err := s.send(ctx, "a", wire.SendRequest{ID: "m2", To: "bob", Text: "x"}); code(t, err) != wire.ErrMuted {
+		t.Errorf("a send to bob's successor: %v, want muted", err)
+	}
+
+	for _, name := range []string{"bob", "host2/bob"} {
+		if err := s.mute(ctx, wire.Mute{Session: name, Muted: false}); err != nil {
+			t.Fatalf("unmute %s after a restart: %v", name, err)
+		}
+		if all := listed(t, s); all["b1"].Muted || all["b2"].Muted {
+			t.Errorf("unmute %s left bob muted: %+v", name, all)
+		}
+		send(t, s, "b2", wire.SendRequest{ID: "from-" + name, To: "alice", Text: "x"})
+		if err := s.mute(ctx, wire.Mute{Session: name, Muted: true}); err != nil {
+			t.Fatalf("mute %s after a restart: %v", name, err)
+		}
+		if all := listed(t, s); !all["b1"].Muted || !all["b2"].Muted {
+			t.Errorf("mute %s didn't mute all of bob: %+v", name, all)
+		}
+	}
+
+	// Unmuting the live session by ID lets it through, and its successor starts unmuted.
+	if err := s.mute(ctx, wire.Mute{Session: "b2", Muted: false}); err != nil {
+		t.Fatal(err)
+	}
+	send(t, s, "b2", wire.SendRequest{ID: "m3", To: "alice", Text: "x"})
+	restart(t, s, "host2", "b2", "b3")
+	send(t, s, "b3", wire.SendRequest{ID: "m4", To: "alice", Text: "x"})
+	// Muting one by ID mutes that session, and the session that takes its place.
+	if err := s.mute(ctx, wire.Mute{Session: "b3", Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if all := listed(t, s); all["b1"].Muted != true || all["b2"].Muted || !all["b3"].Muted {
+		t.Errorf("mute b3 by ID: %+v, want b3 muted and b2 not", all)
+	}
+	restart(t, s, "host2", "b3", "b4")
+	if !listed(t, s)["b4"].Muted {
+		t.Error("a mute by ID didn't follow the session across a restart")
+	}
+	// A new title on the host, or the same title on another, doesn't inherit it.
+	register(t, s, "host2", "d", "dave")
+	if listed(t, s)["d"].Muted {
+		t.Error("a session of another title started muted")
+	}
+
+	register(t, s, "host3", "x", "bob")
+	if listed(t, s)["x"].Muted {
+		t.Error("another host's bob started muted")
+	}
+	var e *wire.Error
+	if err := s.mute(ctx, wire.Mute{Session: "bob", Muted: false}); !errors.As(err, &e) || e.Code != wire.ErrAmbiguous {
+		t.Errorf("unmute bob on two hosts: %v, want ambiguous_title", err)
+	}
+	if err := s.mute(ctx, wire.Mute{Session: "host2/bob", Muted: false}); err != nil {
+		t.Errorf("unmute host2/bob beside host3's: %v", err)
+	}
+	if listed(t, s)["b4"].Muted || listed(t, s)["x"].Muted {
+		t.Error("unmute host2/bob: want b4 unmuted and host3's bob untouched")
+	}
+}
