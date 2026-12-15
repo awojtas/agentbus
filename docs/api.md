@@ -283,8 +283,9 @@ the end of its rollout: busy after a `task_started` event, idle after `task_comp
 OpenCode (V1): agentbus's plugin, installed by `agentbus opencode install`, delivers. OpenCode loads
 it once per process, and one process holds several sessions, so the plugin learns them from events:
 it registers each top-level session as OpenCode reports it, under `AGENTBUS_TITLE` when it is set
-where OpenCode was started, otherwise the name of the session's folder, and unregisters a deleted one. Its `shell.env` hook gives each command `OPENCODE_SESSION_ID`, the
-top-level session's ID even in a subagent's session. It long-polls `/v1/deliveries/next` with its
+where OpenCode was started, otherwise the name of the session's folder, and unregisters a deleted
+one. Its `shell.env` hook gives each command `OPENCODE_SESSION_ID`, the top-level session's ID even
+in a subagent's session. It long-polls `/v1/deliveries/next` with its
 process's ID and the sessions idle now, which also sets their status (a registered session it leaves
 out is busy). The daemon hands each message to one poll only, and only to one that lists its
 recipient as idle, as the text the other harnesses get. The plugin prompts the session with
