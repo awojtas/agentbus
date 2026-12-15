@@ -106,7 +106,10 @@ func (d *daemon) handleUnregister(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &body) {
 		return
 	}
+	// Under registering, so a retitle running now can't put the registration back.
+	d.registering.Lock()
 	found, err := d.reg.remove(body.ID)
+	d.registering.Unlock()
 	if err != nil {
 		httpx.Error(w, err)
 		return

@@ -205,8 +205,24 @@ func (d *daemon) status(r wire.Registration) wire.SessionStatus {
 func (d *daemon) retitle() {
 	d.registering.Lock()
 	defer d.registering.Unlock()
-	for _, e := range d.reg.entries() {
-		if d.status(e.Registration) == wire.StatusGone {
+	entries := d.reg.entries()
+	live := entries[:0]
+	holders := map[string]int{}
+	_, discovered := d.sessions()
+	for _, r := range discovered {
+		holders[r.Title]++
+	}
+	for _, e := range entries {
+		if d.status(e.Registration) != wire.StatusGone {
+			live = append(live, e)
+			holders[e.Title]++
+		}
+	}
+	for _, e := range live {
+		// uniqueTitle reads every session's status, so it runs only for a session that may change:
+		// one suffixed, or one sharing its title, as a registration kept from before titles were
+		// unique can, or one the host has since listed.
+		if e.Title == e.asked() && holders[e.Title] == 1 {
 			continue
 		}
 		r := e.Registration
