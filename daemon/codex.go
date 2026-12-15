@@ -42,8 +42,8 @@ var (
 var codexAppServer = []string{"app-server", "--disable", "hooks", "-c", "notify=[]"}
 
 // codex delivers through a Codex thread's queue (thread/queue/add), which Codex drains once the
-// thread's current turn ends, never during one. The protocol is in Spammy's
-// docs/inter-agent-messaging.md (Delivery, and Phase 0 findings).
+// thread's current turn ends, never during one. The harness behaviour it relies on is in Spammy's
+// docs/inter-agent-messaging.md#delivery.
 type codex struct {
 	log *slog.Logger
 	// poll is how often a delivery looks for its message in the rollout.

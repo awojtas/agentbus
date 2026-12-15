@@ -30,8 +30,8 @@ const (
 // message it delivers at once, and a hold receipt within a second. Tests shorten it.
 var claudeReceiptWait = 3 * time.Second
 
-// claude delivers through Claude Code's cross-session messaging socket. The protocol is in
-// Spammy's docs/inter-agent-messaging.md (Delivery, and Phase 0 findings).
+// claude delivers through Claude Code's cross-session messaging socket. The harness behaviour it
+// relies on is in Spammy's docs/inter-agent-messaging.md#delivery.
 type claude struct {
 	// dir is Claude Code's configuration directory, which holds sessions/<pid>.json.
 	dir string
