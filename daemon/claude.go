@@ -241,6 +241,9 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) error
 // with how to reply. A reply on a thread goes to its other agent, never to the person, who reads the
 // thread instead.
 func frame(m wire.Message) string {
+	if m.Kind == kindNotice {
+		return m.Text
+	}
 	if m.Person {
 		return fmt.Sprintf("[message from a person, who reads this thread · thread %s · agentbus reply %s \"…\" "+
 			"goes to the other agent in it]\n%s", m.Thread, m.Thread, m.Text)
@@ -251,6 +254,9 @@ func frame(m wire.Message) string {
 
 // sender is who a message is from, as its recipient is told.
 func sender(m wire.Message) string {
+	if m.Kind == kindNotice {
+		return "agentbus"
+	}
 	if m.Person {
 		return "a person"
 	}

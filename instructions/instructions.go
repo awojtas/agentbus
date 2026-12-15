@@ -10,7 +10,8 @@ const Agent = "To message another agent session, on this or another of the owner
 	"when a title is on more than one host). When you don't know a title, send by role instead: " +
 	"`agentbus send --role <role> --group <group> \"<message>\"`, where `agentbus list` shows each session's group " +
 	"and roles, such as the project and ci-engineer. A reply reaches this session as a new message once your turn ends, " +
-	"so don't wait or poll `agentbus inbox` for it: carry on with your work, or end your turn. Answer a message " +
+	"so don't wait or poll `agentbus inbox` for it: carry on with your work, or end your turn. If a message you sent " +
+	"fails after `agentbus send` returned, an agentbus notice arrives the same way, saying why. Answer a message " +
 	"with `agentbus reply <thread> \"<message>\"`."
 
 // CodexRule is a Codex execpolicy rule that lets the commands an agent runs reach the daemon from

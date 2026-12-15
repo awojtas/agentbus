@@ -146,9 +146,16 @@ func (d *daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
+	if isNotice(req.ID) {
+		httpx.Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "a message id can't start with " + noticePrefix})
+		return
+	}
 	m, err := d.cfg.Broker.Send(r.Context(), wire.Post{
 		ID: req.ID, From: from, To: req.To, Role: req.Role, Group: req.Group, Thread: req.Thread, Kind: req.Kind, Text: req.Text,
 	})
+	if err == nil {
+		d.follow(m)
+	}
 	answer(w, m, err)
 }
 
