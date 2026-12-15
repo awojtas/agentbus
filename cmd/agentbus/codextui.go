@@ -18,22 +18,35 @@ var readProc = readProcess
 // shells are what a harness may run a hook command through, so a hook's parent can be one.
 var shells = []string{"sh", "dash", "bash", "zsh", "fish", "cmd", "powershell", "pwsh"}
 
-// maxShells bounds the walk up through shells.
-const maxShells = 3
+// maxBetween bounds the walk up through shells and npm's launcher.
+const maxBetween = 4
 
-// codexTUI is the process ID of the Codex TUI that ran this hook as its own child, so whose
+// between reports whether p is a process that can stand between Codex and this one: a shell, or
+// Node running agentbus's npm launcher (npm/agentbus/bin/agentbus.js), which runs this binary as
+// its child.
+func between(name string, p proc) bool {
+	if slices.Contains(shells, name) {
+		return true
+	}
+	return name == "node" && slices.ContainsFunc(p.args, func(a string) bool {
+		return strings.HasSuffix(strings.ReplaceAll(a, `\`, "/"), "/agentbus.js")
+	})
+}
+
+// codexTUI is the process ID of the Codex TUI that ran this hook, through any shell or npm's
+// launcher, as its own child, so whose
 // environment is the session's, or 0. Codex's shared app-server runs every session's hooks in the
 // environment of whichever session started it, so a hook under one, or under a process that can't
 // be read or isn't Codex, gets 0: a wrong role is worse than none.
 func codexTUI(ppid int, read func(int) (proc, error)) int {
 	pid := ppid
-	for range maxShells + 1 {
+	for range maxBetween + 1 {
 		p, err := read(pid)
 		if err != nil {
 			return 0
 		}
 		name := strings.TrimSuffix(strings.ToLower(p.name), ".exe")
-		if slices.Contains(shells, name) {
+		if between(name, p) {
 			pid = p.ppid
 			continue
 		}

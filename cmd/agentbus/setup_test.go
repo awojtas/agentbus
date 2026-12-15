@@ -186,13 +186,20 @@ func TestCodexTUI(t *testing.T) {
 		{"TUI from npm", map[int]proc{10: {ppid: 1, name: "codex-x86_64-unknown-linux-musl", args: []string{"codex"}}}, 10},
 		{"TUI through a shell", map[int]proc{10: {ppid: 9, name: "sh"}, 9: tui}, 9},
 		{"TUI through cmd", map[int]proc{10: {ppid: 9, name: "cmd.exe"}, 9: {ppid: 1, name: "codex.exe", args: []string{"codex"}}}, 9},
+		{"TUI through npm's launcher", map[int]proc{10: {ppid: 9, name: "node", args: []string{"node", "/usr/lib/node_modules/@grainboxlimited/agentbus/bin/agentbus.js", "hook", "codex"}}, 9: tui}, 9},
+		{"TUI through npm's launcher on Windows", map[int]proc{
+			10: {ppid: 9, name: "node.exe", args: []string{"node.exe", `C:\npm\node_modules\@grainboxlimited\agentbus\bin\agentbus.js`, "hook", "codex"}},
+			9:  {ppid: 8, name: "cmd.exe"},
+			8:  {ppid: 1, name: "codex.exe", args: []string{"codex.exe", "-c", "agentbus=true"}}}, 8},
+		{"app-server through npm's launcher", map[int]proc{10: {ppid: 9, name: "node", args: []string{"node", "/x/agentbus.js"}}, 9: appServer}, 0},
+		{"another Node program", map[int]proc{10: {ppid: 9, name: "node", args: []string{"node", "/x/other.js"}}, 9: tui}, 0},
 		{"app-server", map[int]proc{10: appServer}, 0},
 		{"app-server through a shell", map[int]proc{10: {ppid: 9, name: "bash"}, 9: appServer}, 0},
 		{"app-server started by a TUI", map[int]proc{10: {ppid: 9, name: "codex", args: appServer.args}, 9: tui}, 0},
 		{"not Codex", map[int]proc{10: {ppid: 1, name: "bash"}, 1: {name: "systemd"}}, 0},
 		{"unreadable", map[int]proc{}, 0},
 		{"unreadable through a shell", map[int]proc{10: {ppid: 9, name: "sh"}}, 0},
-		{"shells all the way", map[int]proc{10: {ppid: 9, name: "sh"}, 9: {ppid: 8, name: "sh"}, 8: {ppid: 7, name: "sh"}, 7: {ppid: 6, name: "sh"}, 6: tui}, 0},
+		{"shells all the way", map[int]proc{10: {ppid: 9, name: "sh"}, 9: {ppid: 8, name: "sh"}, 8: {ppid: 7, name: "sh"}, 7: {ppid: 6, name: "sh"}, 6: {ppid: 5, name: "sh"}, 5: tui}, 0},
 	} {
 		read := func(pid int) (proc, error) {
 			if p, ok := c.procs[pid]; ok {

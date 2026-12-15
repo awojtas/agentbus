@@ -367,10 +367,10 @@ agent's context. It does so on a resume, `/clear` or compaction too, which is sa
   ignores), runs embedded, without the shared app-server: the TUI runs the hook as its own child, so
   the session's environment is the hook's. An override of a feature to the state it is already in,
   such as `--enable hooks`, doesn't count.
-  When the Codex process that ran the hook, through any shell, is a `codex` that isn't running
-  `app-server`, the session's group and roles come from `AGENTBUS_GROUP` and `AGENTBUS_ROLES` as
-  for Claude Code, and it registers the TUI's process, so it is gone when the TUI exits even without
-  `SessionEnd`. Otherwise, or when that process can't be read, it gets no group or roles: a wrong
+  When the Codex process that ran the hook, through any shell or agentbus's npm launcher, is a
+  `codex` that isn't running `app-server`, the session's group and roles come from
+  `AGENTBUS_GROUP` and `AGENTBUS_ROLES` as for Claude Code, and it registers the TUI's process, so
+  it is gone when the TUI exits even without `SessionEnd`. Otherwise, or when that process can't be read, it gets no group or roles: a wrong
   role is worse than none.
 
 A hook never fails the session's start: when the daemon isn't running, or the input can't be read,
