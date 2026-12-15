@@ -148,6 +148,7 @@ func TestMCPRefusals(t *testing.T) {
 		`{"name":"send","arguments":{"to":"host2/bob","txt":"hi"}}`,
 		`{"name":"inbox","arguments":{"limit":-1}}`,
 		`{"name":"reply","arguments":{"text":"ok"}}`,
+		`{"name":"send","arguments":{"to":"carl","text":"hi"}}`,
 	)
 	want := []string{
 		"more than one session is titled \"bob\"\n  host1/bob\n  host2/bob",
@@ -157,6 +158,8 @@ func TestMCPRefusals(t *testing.T) {
 		`json: unknown field "txt"`,
 		"agentbus inbox: --limit can't be negative",
 		"thread is required",
+		// A near miss is refused with the closest live sessions, as the CLI shows them.
+		"no session is \"carl\"\nthe closest live sessions:\n  host2/carol",
 	}
 	for i, w := range want {
 		if !res[i].isError || !strings.Contains(res[i].text, w) {
@@ -167,8 +170,8 @@ func TestMCPRefusals(t *testing.T) {
 			t.Errorf("call %d's error carries the CLI's usage: %q", i, res[i].text)
 		}
 	}
-	if len(d.sends) != 2 {
-		t.Errorf("a refused call reached the daemon: %+v", d.sends[2:])
+	if len(d.sends) != 3 {
+		t.Errorf("a refused call reached the daemon: %+v", d.sends[3:])
 	}
 
 	setConnect(t, func() (*http.Client, string, error) { return nil, "", fmt.Errorf("dial: %w", client.ErrNotRunning) })
