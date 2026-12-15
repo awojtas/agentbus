@@ -48,6 +48,7 @@ var answers = map[string]any{
 	"Delivery":   wire.Delivery{},
 	"ThreadPage": wire.ThreadPage{},
 	"ThreadView": wire.ThreadView{},
+	"Stats":      wire.Stats{},
 }
 
 // The rules in docs/embedding.md, under Wire protocol.
@@ -168,6 +169,8 @@ func sample(typ reflect.Type) reflect.Value {
 		v.SetString(strings.ToLower(typ.Name()))
 	case reflect.Int, reflect.Int64:
 		v.SetInt(1)
+	case reflect.Float64:
+		v.SetFloat(1.5)
 	case reflect.Bool:
 		v.SetBool(true)
 	case reflect.Struct:

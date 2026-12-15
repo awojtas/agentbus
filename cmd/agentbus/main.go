@@ -56,6 +56,7 @@ Commands:
   opencode install         install the OpenCode plugin
   mcp                      serve list, send, reply and inbox as MCP tools over stdio
   status                   whether this session can send and receive, and if not, what to fix
+  stats [--since 24h]      how many messages were sent, delivered and answered, and how fast
   broker [--listen ADDR]   run the broker every workstation's daemon joins
   broker token [--url URL] the token a workstation joins the broker with
   broker install|uninstall keep the broker running for this user, or stop it
@@ -126,6 +127,7 @@ var commands = map[string]func(*cli, []string) int{
 	"post":     (*cli).post,
 	"mute":     func(c *cli, args []string) int { return c.mute(args, true) },
 	"unmute":   func(c *cli, args []string) int { return c.mute(args, false) },
+	"stats":    (*cli).stats,
 }
 
 // flags makes a command's FlagSet with the shared --json flag. Help leaves out a flag with no

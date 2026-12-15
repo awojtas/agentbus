@@ -11,7 +11,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.5"
+const ProtocolVersion = "2.6"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -399,4 +399,43 @@ func splitVersion(v string) (int, int, bool) {
 	maj, err1 := strconv.Atoi(a)
 	min, err2 := strconv.Atoi(b)
 	return maj, min, err1 == nil && err2 == nil && maj >= 0 && min >= 0
+}
+
+// DefaultStatsPeriod is the period a stats request without one covers.
+const DefaultStatsPeriod = 24 * time.Hour
+
+// Stats is how the agents' messages sent from Since to Until fared. It holds counts and times only:
+// no message's text, and no session's or thread's name.
+type Stats struct {
+	Since    time.Time    `json:"since"`
+	Until    time.Time    `json:"until"`
+	Messages MessageStats `json:"messages"`
+	Asks     AskStats     `json:"asks"`
+	// PersonMessages is how many messages a person posted; a post to both of a thread's sessions is
+	// two. They count in neither Messages nor Asks.
+	PersonMessages int `json:"personMessages"`
+}
+
+// MessageStats counts the agents' messages sent in the period by the state each is in now.
+type MessageStats struct {
+	Sent        int `json:"sent"`
+	Delivered   int `json:"delivered"`
+	Queued      int `json:"queued"`
+	Held        int `json:"held"`
+	Unconfirmed int `json:"unconfirmed"`
+	// Failed leaves out Muted: the messages that failed because a person muted their thread or a
+	// session before they were delivered.
+	Failed int `json:"failed"`
+	Muted  int `json:"muted"`
+}
+
+// AskStats counts the threads started in the period. A thread's first message is its ask, answered
+// once its recipient sends on the thread; the reply time runs from the ask to that first reply.
+type AskStats struct {
+	Asked      int `json:"asked"`
+	Answered   int `json:"answered"`
+	Unanswered int `json:"unanswered"`
+	// The reply times' median and 90th percentile, in seconds; absent when nothing was answered.
+	ReplyMedianSeconds float64 `json:"replyMedianSeconds,omitempty"`
+	ReplyP90Seconds    float64 `json:"replyP90Seconds,omitempty"`
 }

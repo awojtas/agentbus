@@ -1,0 +1,61 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/wire"
+)
+
+// stats prints how the agents' messages over a period fared: the measures in docs/vision.md.
+func (c *cli) stats(args []string) int {
+	fs := c.flags("stats", "[--since 24h]")
+	since := fs.Duration("since", wire.DefaultStatsPeriod, "the period to report on, ending now")
+	if _, code := c.parse(fs, args, 0); code >= 0 {
+		return code
+	}
+	if *since <= 0 {
+		return c.usage(fs, "--since is a period such as 24h or 168h")
+	}
+	return c.call(func(ctx context.Context, cl *client.Client) error {
+		st, err := cl.Stats(ctx, *since)
+		if err != nil {
+			return err
+		}
+		if c.json {
+			return c.printJSON(st)
+		}
+		const when = "2006-01-02 15:04"
+		a, m := st.Asks, st.Messages
+		replies := "no replies"
+		if a.Answered > 0 {
+			replies = fmt.Sprintf("median %s, 90th percentile %s", seconds(a.ReplyMedianSeconds), seconds(a.ReplyP90Seconds))
+		}
+		fmt.Fprintf(c.stdout, "%s to %s\n", st.Since.Local().Format(when), st.Until.Local().Format(when))
+		fmt.Fprintf(c.stdout, "asks:        %d sent, %d answered, %d unanswered\n", a.Asked, a.Answered, a.Unanswered)
+		fmt.Fprintf(c.stdout, "reply time:  %s\n", replies)
+		fmt.Fprintf(c.stdout, "messages:    %d sent: %d delivered, %d queued, %d held, %d unconfirmed, %d failed, %d muted\n",
+			m.Sent, m.Delivered, m.Queued, m.Held, m.Unconfirmed, m.Failed, m.Muted)
+		fmt.Fprintf(c.stdout, "a person:    %d messages posted\n", st.PersonMessages)
+		return nil
+	})
+}
+
+// seconds is a reply time as a person reads it: 20s, 1m30s, 2h, or 350ms under a second.
+func seconds(s float64) string {
+	d := time.Duration(s * float64(time.Second))
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	out := d.Round(time.Second).String()
+	if strings.HasSuffix(out, "m0s") {
+		out = strings.TrimSuffix(out, "0s")
+	}
+	if strings.HasSuffix(out, "h0m") {
+		out = strings.TrimSuffix(out, "0m")
+	}
+	return out
+}

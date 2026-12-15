@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/awojtas/agentbus/v2/internal/endpoint"
 	"github.com/awojtas/agentbus/v2/wire"
@@ -120,6 +121,17 @@ func (c *Client) Mute(ctx context.Context, r wire.MuteRequest) error {
 	return c.do(ctx, http.MethodPost, "/v1/mute", r, nil)
 }
 
+// Stats reports how the messages sent in the last since fared; 0 is wire.DefaultStatsPeriod.
+func (c *Client) Stats(ctx context.Context, since time.Duration) (wire.Stats, error) {
+	path := "/v1/stats"
+	if since != 0 {
+		path += "?since=" + url.QueryEscape(since.String())
+	}
+	var out wire.Stats
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
 func threadsQuery(session, before string, limit int) string {
 	v := url.Values{}
 	if session != "" {
@@ -208,6 +220,11 @@ func (c *Client) exchange(ctx context.Context, method, path string, in, out any)
 				msg = resp.Status
 			}
 			e = &wire.Error{Code: e.Code, Message: msg}
+			// A server from before a route answers it 404 with no wire.Error (docs/embedding.md,
+			// Wire protocol).
+			if resp.StatusCode == http.StatusNotFound && e.Code == "" {
+				e = &wire.Error{Code: wire.ErrUnsupported, Message: method + " " + path + " isn't served there: " + msg}
+			}
 		}
 		return resp.Header, e
 	}

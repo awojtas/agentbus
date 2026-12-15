@@ -636,3 +636,52 @@ func TestConfigAnswersAnyProtocol(t *testing.T) {
 		}
 	}
 }
+
+func TestStatsThroughTheDaemon(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	if m, err := h.send("m1", "recv", "hello"); err != nil || m.State != wire.StateDelivered {
+		t.Fatalf("send = %+v, %v", m, err)
+	}
+	<-h.claude.got
+	st, err := h.cl.Stats(ctx, time.Hour)
+	if err != nil || st.Asks.Asked != 1 || st.Asks.Unanswered != 1 || st.Messages.Delivered != 1 {
+		t.Fatalf("stats = %+v, %v", st, err)
+	}
+	var we *wire.Error
+	if _, err := h.cl.Stats(ctx, -time.Hour); !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
+		t.Errorf("a negative period: %v, want bad_request", err)
+	}
+}
+
+// A broker from before stats lacks the route, or, a protocol minor behind, refuses the daemon's: the
+// CLI should hear which, not a bare 404 or a protocol number.
+func TestStatsFromABrokerTooOld(t *testing.T) {
+	older := "2.5"
+	if maj, min, ok := strings.Cut(wire.ProtocolVersion, "."); ok {
+		n, _ := strconv.Atoi(min)
+		older = maj + "." + strconv.Itoa(n-1)
+	}
+	for name, broker := range map[string]http.HandlerFunc{
+		"lacks the route": http.NotFound,
+		"older protocol": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrProtocol,
+				Message: "protocol " + wire.ProtocolVersion + " isn't supported; this end speaks " + older})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bs := httptest.NewServer(broker)
+			t.Cleanup(bs.Close)
+			d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}}
+			ds := httptest.NewServer(d.handler())
+			t.Cleanup(ds.Close)
+			_, err := client.New(ds.Client(), ds.URL).Stats(context.Background(), 0)
+			var we *wire.Error
+			if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "broker is too old for stats") {
+				t.Fatalf("stats from a broker that %s: %v, want unsupported, too old", name, err)
+			}
+		})
+	}
+}

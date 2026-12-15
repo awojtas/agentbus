@@ -22,7 +22,7 @@ Someone running many agent sessions at once, across harnesses (Claude Code, Code
 - How many messages are delivered, held, failed or never answered.
 - How often a person still carries a message by hand.
 
-Nothing reports these yet; [#45](https://github.com/awojtas/agentbus/issues/45) adds them.
+`agentbus stats [--since 24h]` reports them ([`api.md`](api.md#stats)).
 
 ## Principles
 

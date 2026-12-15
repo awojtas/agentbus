@@ -45,6 +45,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/threads/{id}", s.handleThread)
 	mux.HandleFunc("POST /v1/threads/{id}/post", s.handlePost)
 	mux.HandleFunc("POST /v1/mute", s.handleMute)
+	mux.HandleFunc("GET /v1/stats", s.handleStats)
 	return httpx.Protocol(mux)
 }
 
@@ -276,6 +277,19 @@ func (s *Server) handleMute(w http.ResponseWriter, r *http.Request) {
 	}
 	s.changes.bump()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	d, ok := httpx.Since(w, r)
+	if !ok {
+		return
+	}
+	st, err := s.store.Stats(r.Context(), fromNanos(now()).Add(-d))
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, st)
 }
 
 // changes is a counter that moves on every send and state change, with a channel closed when it

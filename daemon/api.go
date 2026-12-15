@@ -26,6 +26,7 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc("GET /v1/threads/{id}", d.handleThread)
 	mux.HandleFunc("POST /v1/threads/{id}/post", d.handlePost)
 	mux.HandleFunc("POST /v1/mute", d.handleMute)
+	mux.HandleFunc("GET /v1/stats", d.handleStats)
 	checked := httpx.Protocol(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Config answers any protocol, so a CLI this daemon refuses can still learn what it speaks
@@ -214,6 +215,36 @@ func (d *daemon) handleResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleStats passes on the broker's report, saying so when the broker is too old to give one: it
+// lacks the route, or refuses this daemon's protocol as newer than its own.
+func (d *daemon) handleStats(w http.ResponseWriter, r *http.Request) {
+	since, ok := httpx.Since(w, r)
+	if !ok {
+		return
+	}
+	out, err := d.cfg.Broker.Stats(r.Context(), since)
+	var we *wire.Error
+	if errors.As(err, &we) && (we.Code == wire.ErrUnsupported || we.Code == wire.ErrProtocol && olderPeer(we.Message)) {
+		err = &wire.Error{Code: wire.ErrUnsupported, Message: "the broker is too old for stats: update it to a release " +
+			"that speaks protocol " + wire.ProtocolVersion + " (it answered: " + we.Message + ")"}
+	}
+	answer(w, out, err)
+}
+
+// olderPeer reports whether msg, httpx.Protocol's refusal, names a protocol of this major older than
+// this end's.
+func olderPeer(msg string) bool {
+	_, theirs, ok := strings.Cut(msg, "this end speaks ")
+	if !ok {
+		return false
+	}
+	tMaj, tMin, ok1 := strings.Cut(theirs, ".")
+	oMaj, oMin, ok2 := strings.Cut(wire.ProtocolVersion, ".")
+	t, err1 := strconv.Atoi(tMin)
+	o, err2 := strconv.Atoi(oMin)
+	return ok1 && ok2 && err1 == nil && err2 == nil && tMaj == oMaj && t < o
 }
 
 // answer passes on the broker's answer: its refusal as it gave it, and a failure to reach it as the

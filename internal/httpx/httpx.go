@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/awojtas/agentbus/v2/wire"
 )
@@ -86,4 +88,19 @@ func Status(c wire.ErrorCode) int {
 		return http.StatusNotImplemented
 	}
 	return http.StatusInternalServerError
+}
+
+// Since reads the since query parameter of a stats request, a Go duration, answering a malformed or
+// non-positive one itself. It is wire.DefaultStatsPeriod when left out.
+func Since(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+	v := r.URL.Query().Get("since")
+	if v == "" {
+		return wire.DefaultStatsPeriod, true
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "since is a period such as 24h, not " + strconv.Quote(v)})
+		return 0, false
+	}
+	return d, true
 }
