@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/awojtas/agentbus/v2/client"
@@ -356,6 +357,9 @@ func (c *cli) send(args []string, reply bool) int {
 			req.To = pos[0]
 		}
 		m, err := cl.Send(ctx, req)
+		if we := (*wire.Error)(nil); req.To != "" && errors.As(err, &we) && we.Code == wire.ErrUnknownTo {
+			we.Candidates = suggest(ctx, cl, c.env, req.To)
+		}
 		if err != nil {
 			return err
 		}
@@ -369,6 +373,86 @@ func (c *cli) send(args []string, reply bool) int {
 		fmt.Fprintln(c.stdout, line)
 		return nil
 	})
+}
+
+// suggest is the live sessions closest to to, a name no session has, or none when they can't be
+// listed: a refusal is still a refusal without them.
+func suggest(ctx context.Context, cl *client.Client, env []string, to string) []wire.Session {
+	cfg, err := cl.Config(ctx)
+	if err != nil {
+		return nil
+	}
+	sessions, err := cl.Sessions(ctx)
+	if err != nil {
+		return nil
+	}
+	return closest(to, sessions, cfg.Host, caller(cfg, env))
+}
+
+// closest is up to three live sessions, other than the caller's (me on host), whose names are near
+// to. A name is near when it has every word of to, since a half-remembered title usually drops or
+// reorders words (a seat launcher's cultureshock-ci-engineer for cultureshock-seat-ci-engineer), or
+// is within one edit per five characters of it, for a typo; so a short name like bob matches only a
+// title with the word bob in it, not every three-letter title. The nearest by edit distance come
+// first. A to with a slash is compared with host/title, so a wrong host still finds the session.
+func closest(to string, sessions []wire.Session, host, me string) []wire.Session {
+	to = strings.ToLower(to)
+	n := utf8.RuneCountInString(to)
+	if n > wire.MaxName*2 {
+		return nil
+	}
+	words := strings.FieldsFunc(to, notWordRune)
+	type near struct {
+		s    wire.Session
+		name string
+		dist int
+	}
+	var found []near
+	for _, s := range sessions {
+		if s.Status == wire.StatusGone || (s.Host == host && s.ID == me) {
+			continue
+		}
+		name := strings.ToLower(s.Title)
+		if strings.Contains(to, "/") {
+			name = strings.ToLower(s.Host) + "/" + name
+		}
+		has := strings.FieldsFunc(name, notWordRune)
+		all := len(words) > 0 && !slices.ContainsFunc(words, func(w string) bool { return !slices.Contains(has, w) })
+		d := editDistance(to, name)
+		if all || d <= (n+1)/5 {
+			found = append(found, near{s, s.Host + "/" + s.Title, d})
+		}
+	}
+	slices.SortFunc(found, func(a, b near) int {
+		if a.dist != b.dist {
+			return a.dist - b.dist
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	var out []wire.Session
+	for _, f := range found[:min(3, len(found))] {
+		out = append(out, f.s)
+	}
+	return out
+}
+
+func notWordRune(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+
+// editDistance is the Levenshtein distance between a and b, in runes.
+func editDistance(a, b string) int {
+	ra, rb := []rune(a), []rune(b)
+	prev, cur := make([]int, len(rb)+1), make([]int, len(rb)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		cur[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+btoi(ra[i-1] != rb[j-1]))
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(rb)]
 }
 
 func (c *cli) inbox(args []string) int {
@@ -525,7 +609,10 @@ func (c *cli) report(ctx context.Context, cl *client.Client, err error) int {
 			return exitRefused
 		}
 		fmt.Fprintln(c.stderr, we.Message)
-		if we.Code == wire.ErrAmbiguous {
+		if we.Code == wire.ErrUnknownTo && len(we.Candidates) > 0 {
+			fmt.Fprintln(c.stderr, "the closest live sessions:")
+		}
+		if we.Code == wire.ErrAmbiguous || we.Code == wire.ErrUnknownTo {
 			for _, s := range we.Candidates {
 				fmt.Fprintf(c.stderr, "  %s/%s\n", s.Host, s.Title)
 			}

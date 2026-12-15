@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -29,6 +30,8 @@ type fakeDaemon struct {
 	sends   []wire.SendRequest
 	regs    []wire.Registration
 	inboxes []wire.InboxRequest
+	// sessions, when set, replaces the canned sessions.
+	sessions []wire.Session
 }
 
 var sent = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
@@ -46,13 +49,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/config":
 		reply(200, wire.Config{Protocol: wire.ProtocolVersion, Host: "host1", IdentityVars: []string{"SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
 	case "/v1/sessions":
-		reply(200, []wire.Session{
-			{ID: "spammy-1", Host: "host1", Title: "alice", Group: "agentbus", Roles: []string{"engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusIdle},
-			{ID: "s2", Host: "host2", Title: "bob", Group: "agentbus", Roles: []string{"ci-engineer", "sre"}, Harness: wire.HarnessCodex, Status: wire.StatusBusy},
-			// Another host's session with the caller's ID isn't the caller.
-			{ID: "spammy-1", Host: "host2", Title: "carol", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
-			{ID: "s4", Host: "host2", Title: "dave", Harness: wire.HarnessClaude, Status: wire.StatusGone},
-		})
+		reply(200, d.live())
 	case "/v1/send":
 		var req wire.SendRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -63,6 +60,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case req.To == "bob" || req.Role == "sre":
 			reply(409, wire.Error{Code: wire.ErrAmbiguous, Message: `more than one session is titled "bob"`,
 				Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
+		case req.To != "" && !slices.ContainsFunc(d.live(), func(s wire.Session) bool { return s.Title == req.To || s.Host+"/"+s.Title == req.To }):
+			reply(404, wire.Error{Code: wire.ErrUnknownTo, Message: fmt.Sprintf("no session is %q", req.To)})
 		case req.Thread == "nope":
 			reply(404, wire.Error{Code: wire.ErrUnknownThread, Message: "no thread nope"})
 		case req.Thread == "capped":
@@ -91,6 +90,20 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, wire.Session{ID: req.ID, Host: "host1", Title: req.Title, Group: req.Group, Roles: req.Roles, Harness: req.Harness, Status: wire.StatusIdle})
 	default:
 		reply(404, wire.Error{Code: wire.ErrBadRequest, Message: "no route"})
+	}
+}
+
+// live is the sessions the daemon lists: d.sessions, or the canned ones.
+func (d *fakeDaemon) live() []wire.Session {
+	if d.sessions != nil {
+		return d.sessions
+	}
+	return []wire.Session{
+		{ID: "spammy-1", Host: "host1", Title: "alice", Group: "agentbus", Roles: []string{"engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+		{ID: "s2", Host: "host2", Title: "bob", Group: "agentbus", Roles: []string{"ci-engineer", "sre"}, Harness: wire.HarnessCodex, Status: wire.StatusBusy},
+		// Another host's session with the caller's ID isn't the caller.
+		{ID: "spammy-1", Host: "host2", Title: "carol", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+		{ID: "s4", Host: "host2", Title: "dave", Harness: wire.HarnessClaude, Status: wire.StatusGone},
 	}
 }
 
@@ -442,5 +455,101 @@ func TestOpenCodeInstall(t *testing.T) {
 		if r := runCLI("", nil, args...); r.code != 2 {
 			t.Errorf("%v: exit %d", args, r.code)
 		}
+	}
+}
+
+// dev01 is titles from a workstation's live sessions, which a seat launcher names <repo>-<seat> but
+// agentbus registered by working folder.
+var dev01 = []string{
+	"agentbus-85-a-session-gets-its-own-title-back-once-n", "agentbus-90-prove-the-relay-s-v0-15-database-upgrade",
+	"agentbus-91-suggest-the-closest-live-sessions-when-a", "agentbus-seat-ci-engineer-2", "aidan_local", "aidan_local-4",
+	"cultureshock-pr-472-fix-2", "cultureshock-seat-ci-engineer", "cultureshock-seat-ci-engineer-health-2",
+	"cultureshock-seat-engineer-light-light-mode-2", "cultureshock-seat-skill-engineer-broken-skill-2",
+	"cultureshock-seat-technical-writer", "cultureshock-seat-technical-writer-2-2", "cultureshock-seat-ux-designer-admin-ui-2",
+	"cultureshock-work-high-page-views", "evals-lab-seat-ci-engineer-ask-the-owner-any-assumption-or-decision-2",
+	"grainboxdotcom-seat-ci-engineer-2", "homelab-seat-engineer-2", "homelab-seat-infra-engineer-dev01-disk", "memory",
+	"mobile-dev-browser-seat-ci-engineer", "plansies-seat-ci-engineer", "spammy-agent-820-bump-agentbus-to-v2-and-give-sessions-th",
+	"spammy-agent-seat-ux-designer", "spammy-agent-ux-designer-favs", "tagsies", "tagsies-seat-ci-engineer",
+	"turnsies-seat-ci-engineer", "turnsies-seat-ci-engineer-prod-updated-2", "tmp",
+}
+
+func TestClosest(t *testing.T) {
+	var sessions []wire.Session
+	for i, title := range dev01 {
+		sessions = append(sessions, wire.Session{ID: fmt.Sprint("s", i), Host: "dev01", Title: title, Status: wire.StatusIdle})
+	}
+	sessions = append(sessions,
+		wire.Session{ID: "me", Host: "dev01", Title: "cultureshock-seat-ci-engineer-me", Status: wire.StatusIdle},
+		wire.Session{ID: "old", Host: "dev01", Title: "cultureshock-seat-ci-engineers", Status: wire.StatusGone},
+		wire.Session{ID: "s9", Host: "dev04", Title: "spammy-agent-seat-ci-engineer-npm", Status: wire.StatusIdle},
+	)
+	names := func(ss []wire.Session) []string {
+		var out []string
+		for _, s := range ss {
+			out = append(out, s.Host+"/"+s.Title)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		to    string
+		first string
+		among string
+	}{
+		{to: "cultureshock-ci-engineer", first: "dev01/cultureshock-seat-ci-engineer"},
+		{to: "agentbus-ci-engineer", among: "dev01/agentbus-seat-ci-engineer-2"},
+		{to: "Turnsies-CI-Engineer", first: "dev01/turnsies-seat-ci-engineer"},
+		// A typo.
+		{to: "plansies-seat-ci-enginer", first: "dev01/plansies-seat-ci-engineer"},
+		// host/title: the wrong host, and a title near one on the right host.
+		{to: "dev04/plansies-seat-ci-engineer", first: "dev01/plansies-seat-ci-engineer"},
+		{to: "dev04/spammy-agent-ci-engineer", first: "dev04/spammy-agent-seat-ci-engineer-npm"},
+	} {
+		got := names(closest(tc.to, sessions, "dev01", "me"))
+		if len(got) == 0 || len(got) > 3 || (tc.first != "" && got[0] != tc.first) || (tc.among != "" && !slices.Contains(got, tc.among)) {
+			t.Errorf("closest(%q) = %q", tc.to, got)
+		}
+		// Never the asking session, nor one that has ended.
+		if slices.Contains(got, "dev01/cultureshock-seat-ci-engineer-me") || slices.Contains(got, "dev01/cultureshock-seat-ci-engineers") {
+			t.Errorf("closest(%q) = %q, suggesting the caller or a gone session", tc.to, got)
+		}
+	}
+	for _, to := range []string{"bob", "tom", "mem", "dev01/bob", "x", "zzzzzzzzzzzzzzzzzzzzzzzz", strings.Repeat("a", wire.MaxName*4)} {
+		if got := closest(to, sessions, "dev01", "me"); len(got) != 0 {
+			t.Errorf("closest(%q) = %q, want none", to, names(got))
+		}
+	}
+}
+
+func TestSendToAnUnknownTitle(t *testing.T) {
+	d := start(t)
+	d.sessions = []wire.Session{
+		{ID: "spammy-1", Host: "host1", Title: "cultureshock-seat-ci-engineer-2", Status: wire.StatusIdle},
+		{ID: "s2", Host: "host1", Title: "cultureshock-seat-ci-engineer", Status: wire.StatusIdle},
+		{ID: "s3", Host: "host2", Title: "cultureshock-seat-technical-writer", Status: wire.StatusIdle},
+		{ID: "s4", Host: "host2", Title: "bobby-tables", Status: wire.StatusIdle},
+	}
+	r := runCLI("", env, "send", "cultureshock-ci-engineer", "hi")
+	want := "no session is \"cultureshock-ci-engineer\"\nthe closest live sessions:\n  host1/cultureshock-seat-ci-engineer\n"
+	if r.code != 1 || r.stderr != want || r.stdout != "" {
+		t.Fatalf("unknown title = %d %q, want %q", r.code, r.stderr, want)
+	}
+	r = runCLI("", env, "send", "cultureshock-ci-engineer", "hi", "--json")
+	var we wire.Error
+	if r.code != 1 || json.Unmarshal([]byte(r.stderr), &we) != nil || we.Code != wire.ErrUnknownTo ||
+		len(we.Candidates) != 1 || we.Candidates[0].ID != "s2" {
+		t.Fatalf("unknown title --json = %d %q", r.code, r.stderr)
+	}
+	// A miss by host/title.
+	r = runCLI("", env, "send", "host2/cultureshock-technical-writer", "hi")
+	if r.code != 1 || !strings.HasSuffix(r.stderr, "\n  host2/cultureshock-seat-technical-writer\n") {
+		t.Fatalf("unknown host/title = %d %q", r.code, r.stderr)
+	}
+	// Nothing close: the refusal as it was.
+	r = runCLI("", env, "send", "bobb", "hi")
+	if r.code != 1 || r.stderr != "no session is \"bobb\"\n" {
+		t.Fatalf("nothing close = %d %q", r.code, r.stderr)
+	}
+	if r = runCLI("", env, "send", "bobb", "hi", "--json"); r.code != 1 || strings.Contains(r.stderr, "candidates") {
+		t.Fatalf("nothing close --json = %d %q", r.code, r.stderr)
 	}
 }

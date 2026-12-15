@@ -309,7 +309,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | Command | Does |
 |---|---|
 | `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
-| `send <to> <text>` | Starts a thread. Text `-` reads standard input |
+| `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title |
 | `send --role R [--group G] <text>` | Starts a thread with the session that has role R, in group G when given |
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
@@ -345,7 +345,8 @@ is always `message`; it stays on the wire because earlier senders always send it
 `agentbus mcp` is an MCP server over stdio, for an agent that can't run the CLI or needs an approval
 for each command it runs. Its tools run the CLI's own commands, without `--json`, and answer with
 what the command prints; a command that fails answers with `isError` and what it printed on standard
-error.
+error. So `send` to a name no session has answers with the closest live sessions, as the CLI prints
+them.
 
 | Tool | Arguments | Runs |
 |---|---|---|
