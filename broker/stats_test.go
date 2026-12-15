@@ -183,3 +183,18 @@ func TestStatsRoute(t *testing.T) {
 
 // about reports whether d is want, give or take the moment between the route's clock reads.
 func about(d, want time.Duration) bool { return d >= want && d < want+time.Second }
+
+func TestStatsCountsASuccessorsReplyAsAnAnswer(t *testing.T) {
+	s := open(t)
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	ask := sendAt(t, s, start, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "which database?"})
+	restart(t, s, "host2", "b1", "b2")
+	sendAt(t, s, start.Add(10*time.Second), "b2", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "postgres"})
+
+	st := stats(t, s, start.Add(time.Minute), time.Hour)
+	if st.Asks.Asked != 1 || st.Asks.Answered != 1 {
+		t.Fatalf("asks: %+v", st.Asks)
+	}
+}

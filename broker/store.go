@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/awojtas/agentbus/v2/wire"
 	_ "modernc.org/sqlite"
@@ -352,20 +353,29 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		var a, b string
 		var muted bool
 		err := tx.QueryRowContext(ctx, `SELECT a, b, muted FROM threads WHERE id = ?`, thread).Scan(&a, &b, &muted)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && from != a && from != b) {
+		if errors.Is(err, sql.ErrNoRows) {
 			return wire.Message{}, refuse(wire.ErrUnknownThread, "no thread %q of yours", thread)
 		} else if err != nil {
 			return wire.Message{}, err
 		}
+		other, err := s.otherParty(ctx, tx, sender, a, b)
+		if err != nil {
+			return wire.Message{}, err
+		}
+		if other == "" {
+			return wire.Message{}, refuse(wire.ErrUnknownThread, "no thread %q of yours", thread)
+		}
 		if muted {
 			return wire.Message{}, refuse(wire.ErrMuted, "a person has muted thread %s; send nothing more on it", thread)
 		}
-		other := a
-		if from == a {
-			other = b
-		}
 		if recipient, err = s.session(ctx, tx, other, wire.ErrUnknownTo); err != nil {
 			return wire.Message{}, err
+		}
+		if recipient, err = s.successor(ctx, tx, recipient); err != nil {
+			return wire.Message{}, err
+		}
+		if recipient.ID == sender.ID {
+			return wire.Message{}, refuse(wire.ErrSelf, "a session can't message itself")
 		}
 	}
 
@@ -395,6 +405,46 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		return wire.Message{}, err
 	}
 	return m, tx.Commit()
+}
+
+// otherParty is the party of the thread between a and b that sender isn't, or "" when sender is in
+// neither. A party is matched by ID, or, once it has ended, by the host and title of the session that
+// took its place after a restart or a Claude Code /clear.
+func (s *Store) otherParty(ctx context.Context, q querier, sender wire.Session, a, b string) (string, error) {
+	switch sender.ID {
+	case a:
+		return b, nil
+	case b:
+		return a, nil
+	}
+	for _, p := range [][2]string{{a, b}, {b, a}} {
+		party, err := s.session(ctx, q, p[0], wire.ErrUnknownThread)
+		var we *wire.Error
+		if errors.As(err, &we) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
+		if party.Status == wire.StatusGone && party.Host == sender.Host && party.Title == sender.Title {
+			return p[1], nil
+		}
+	}
+	return "", nil
+}
+
+// successor is the live session with party's host and title when party has ended, or party itself
+// when it hasn't or nothing has taken its place.
+func (s *Store) successor(ctx context.Context, q querier, party wire.Session) (wire.Session, error) {
+	if party.Status != wire.StatusGone {
+		return party, nil
+	}
+	next, err := s.one(ctx, q, fmt.Sprintf("live session is %s/%s", party.Host, party.Title), "end all but one",
+		`status != ? AND host = ? AND title = ?`, string(wire.StatusGone), party.Host, party.Title)
+	var we *wire.Error
+	if errors.As(err, &we) && we.Code == wire.ErrUnknownTo {
+		return party, nil
+	}
+	return next, err
 }
 
 // checkQueue refuses a message to recipient when it already has wire.MaxQueued waiting.
@@ -516,8 +566,54 @@ func (s *Store) setState(ctx context.Context, id string, st wire.State, reason s
 }
 
 // pending lists the queued messages for sessions on host, oldest first.
+// A successor's first message on a thread starts with what came before it.
 func (s *Store) pending(ctx context.Context, host string) ([]wire.Message, error) {
-	return s.queryMessages(ctx, `WHERE state = ? AND to_host = ? ORDER BY seq`, string(wire.StateQueued), host)
+	msgs, err := s.queryMessages(ctx, `WHERE state = ? AND to_host = ? ORDER BY seq`, string(wire.StateQueued), host)
+	if err != nil {
+		return nil, err
+	}
+	for i := range msgs {
+		if msgs[i].Text, err = s.withContext(ctx, msgs[i]); err != nil {
+			return nil, err
+		}
+	}
+	return msgs, nil
+}
+
+// maxQuoted bounds how much of the message before a successor's first one it is shown.
+const maxQuoted = 1000
+
+// withContext is m's text, led, when m is the first its recipient has on a thread that was with an
+// earlier session of the same host and title, by the thread's message before it: that session's
+// context, which the recipient would have needed, went with it.
+func (s *Store) withContext(ctx context.Context, m wire.Message) (string, error) {
+	// The newest message before m on its thread, when m's recipient isn't one of the thread's parties
+	// and isn't in any message before m.
+	before, err := scanMessage(s.db.QueryRowContext(ctx, `WITH m AS (SELECT seq FROM messages WHERE id = ?)
+		SELECT `+messageCols+` FROM messages
+		WHERE thread = ? AND seq < (SELECT seq FROM m)
+			AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ? AND ? IN (a, b))
+			AND NOT EXISTS (SELECT 1 FROM messages e WHERE e.thread = ? AND e.seq < (SELECT seq FROM m) AND ? IN (e.from_id, e.to_id))
+		ORDER BY seq DESC LIMIT 1`, m.ID, m.Thread, m.Thread, m.To, m.Thread, m.To))
+	if errors.Is(err, sql.ErrNoRows) {
+		return m.Text, nil
+	} else if err != nil {
+		return "", err
+	}
+	who := "from a person"
+	if !before.Person {
+		who = "from " + before.FromHost + "/" + before.FromTitle
+	}
+	quoted := before.Text
+	if len(quoted) > maxQuoted {
+		cut := maxQuoted
+		for cut > 0 && !utf8.RuneStart(quoted[cut]) {
+			cut--
+		}
+		quoted = quoted[:cut] + "…"
+	}
+	return fmt.Sprintf("[this thread was with an earlier session titled %s/%s, which has ended; "+
+		"the thread's message before this one, %s: %q]\n%s", m.ToHost, m.ToTitle, who, quoted, m.Text), nil
 }
 
 // maxInboxLimit means defaultInboxLimit or maxInboxLimit.
