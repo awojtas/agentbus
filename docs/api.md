@@ -225,6 +225,22 @@ from something in front of the broker is retried, not taken as a refusal. A mess
 landed doesn't deliver it twice. It delivers to Claude Code, Codex and OpenCode; a message to any
 other harness fails with the reason.
 
+Follow-up: a send by one of the host's sessions that answers `queued` or `held` is followed, so its
+sender hears if it then fails. Every 15 seconds the daemon reads each followed send's thread from the
+broker. One that ends `delivered` is dropped quietly; one that ends `failed` or `unconfirmed` gives
+its sender a notice, put on the sender's delivery queue like a message and framed as from agentbus
+rather than a session (`[agentbus notice …]`, and `from-name="agentbus"` in Claude Code): to whom,
+on which thread, the reason, and that it can resend to another session or ask its person. A `held`
+send is followed because its recipient's owner may still deny it, which ends `failed`; one still
+held when following ends gets no notice, since it hasn't failed. A notice isn't a message: the
+broker never sees it, it is in no thread and counts toward no limit, it never leaves the host, and
+one that can't be delivered, as to a sender that has ended, is dropped with a debug log and no
+notice of its own. A notice's ID starts with `agentbus-notice:`, so the daemon refuses a send whose
+ID does. The daemon follows at most 100 sends at once, each for an hour; past either it
+stops following without a notice. Followed sends are held in memory, so a restarted daemon stops
+following them: the outcome stays in the sender's `inbox`, and rebuilding them would mean reading
+every session's inbox for sends whose answer the daemon can no longer tell.
+
 Claude Code: the daemon reads the session's status from `sessions/<pid>.json` in Claude Code's
 configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`), and writes to its messaging
 socket as Spammy's [Delivery](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md#delivery)

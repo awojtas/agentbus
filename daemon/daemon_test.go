@@ -88,6 +88,14 @@ func (f *fakeClaude) setStatus(st string) {
 	}
 }
 
+// end makes the session's record name another socket, as when its process has gone to another session.
+func (f *fakeClaude) end() {
+	data, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "status": "idle", "messagingSocketPath": f.sock + ".other"})
+	if err := os.WriteFile(f.record, data, 0o600); err != nil {
+		f.t.Error(err)
+	}
+}
+
 func (f *fakeClaude) answerWith(statuses ...string) {
 	f.mu.Lock()
 	f.receipts = statuses
@@ -146,6 +154,12 @@ func start(t *testing.T) *harness {
 // startWith starts a daemon whose config discover, when not nil, lists the host's own sessions.
 func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration, error)) *harness {
 	t.Helper()
+	return startFronted(t, discover, nil)
+}
+
+// startFronted starts a daemon as startWith does, with front, when not nil, in front of the broker.
+func startFronted(t *testing.T, discover func(context.Context) ([]wire.Registration, error), front func(http.Handler) http.Handler) *harness {
+	t.Helper()
 	claudeReceiptWait = 300 * time.Millisecond
 	// The daemon's directory is where endpoint.Dir finds it, so a client that finds it the same way,
 	// as the OpenCode plugin does, reaches it.
@@ -161,7 +175,11 @@ func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	bs := httptest.NewServer(broker.NewServer(store).Handler())
+	var bh http.Handler = broker.NewServer(store).Handler()
+	if front != nil {
+		bh = front(bh)
+	}
+	bs := httptest.NewServer(bh)
 	t.Cleanup(bs.Close)
 
 	bus := client.NewBroker(bs.Client(), bs.URL, "")
@@ -475,15 +493,21 @@ func (h *harness) listed(t *testing.T, title string) bool {
 // waitState waits for the broker to record message id, sent by s1, in state want.
 func (h *harness) waitState(t *testing.T, id string, want wire.State) wire.Message {
 	t.Helper()
+	return h.waitStateOf(t, "s1", id, want)
+}
+
+// waitStateOf waits for the broker to record message id, sent by from, in state want.
+func (h *harness) waitStateOf(t *testing.T, from, id string, want wire.State) wire.Message {
+	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: "s1"})
+		msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: from})
 		if err != nil {
 			t.Fatal(err)
 		}
 		i := slices.IndexFunc(msgs, func(m wire.Message) bool { return m.ID == id })
 		if i < 0 {
-			t.Fatalf("message %s isn't in s1's inbox", id)
+			t.Fatalf("message %s isn't in %s's inbox", id, from)
 		}
 		m := msgs[i]
 		if m.State == want {

@@ -92,7 +92,9 @@ type daemon struct {
 	seen       map[string]time.Time
 	queues     map[string][]wire.Message
 	running    map[string]bool
-	wg         sync.WaitGroup
+	// followed is the sends of this host's sessions being followed for their outcome, by ID.
+	followed map[string]followedSend
+	wg       sync.WaitGroup
 	// reportBackoff is the first wait between report's attempts, doubling up to reportBackoffMax.
 	reportBackoff, reportBackoffMax time.Duration
 }
@@ -121,6 +123,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		codex:      &codex{log: log, poll: codexPoll},
 		discovered: map[string]wire.Registration{},
 		seen:       map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
+		followed:      map[string]followedSend{},
 		reportBackoff: time.Second, reportBackoffMax: time.Minute,
 	}
 	d.openCode = newOpenCode(d.requestSync)
@@ -158,6 +161,8 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	}
 	go d.syncLoop(ctx)
 	go d.pollLoop(ctx)
+	d.wg.Add(1)
+	go d.followLoop(ctx)
 	log.Info("agentbus: daemon running", "dir", dir, "host", cfg.Host)
 
 	select {
@@ -373,12 +378,17 @@ func (d *daemon) enqueue(ctx context.Context, msgs []wire.Message) {
 		}
 		// The zero time marks a delivery in progress; deliverAll stamps it with the result.
 		d.seen[m.ID] = time.Time{}
-		d.queues[m.To] = append(d.queues[m.To], m)
-		if !d.running[m.To] {
-			d.running[m.To] = true
-			d.wg.Add(1)
-			go d.deliverAll(ctx, m.To)
-		}
+		d.queueLocked(ctx, m)
+	}
+}
+
+// queueLocked adds m to its recipient's queue, starting the queue's delivery if it isn't running.
+func (d *daemon) queueLocked(ctx context.Context, m wire.Message) {
+	d.queues[m.To] = append(d.queues[m.To], m)
+	if !d.running[m.To] {
+		d.running[m.To] = true
+		d.wg.Add(1)
+		go d.deliverAll(ctx, m.To)
 	}
 }
 
@@ -399,6 +409,13 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 		d.mu.Unlock()
 
 		st, reason := d.deliver(ctx, m)
+		if m.Kind == kindNotice {
+			// A notice isn't the broker's, and one that fails gets no notice of its own.
+			if st != wire.StateDelivered {
+				d.log.Debug("agentbus: a notice wasn't delivered", "to", m.To, "state", st, "reason", reason)
+			}
+			continue
+		}
 		if ctx.Err() != nil && st == wire.StateQueued {
 			// Stopping: leave it queued at the broker for the next daemon, and let it deliver again.
 			d.mu.Lock()
@@ -453,6 +470,10 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, strin
 // report records a delivery result at the broker, retrying until the broker takes or refuses it, or
 // the daemon stops: the result is what keeps the broker from handing the message out again.
 func (d *daemon) report(id string, st wire.State, reason string) {
+	if isNotice(id) {
+		// A late Claude Code receipt for a notice, which the broker never had.
+		return
+	}
 	go func() {
 		backoff := d.reportBackoff
 		for {
