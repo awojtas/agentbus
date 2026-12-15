@@ -131,10 +131,25 @@ does on `/deliveries`, and the broker takes it as given.
 | `POST /v1/mute` | `wire.Mute` | 204 |
 | `GET /v1/stats[?since=D]` | | `wire.Stats` ([Stats](#stats)) |
 
+A thread is between two sessions, `a` and `b`, by ID, but it follows a session across a restart
+or a Claude Code `/clear`, which gives the session a new ID on the same host with the same title.
+The live session with the host and title of a party that has ended is that party's successor. A
+`send` on a thread whose other party has ended goes to its successor, or, with none, to the ended
+session, whose daemon fails it as `the session has ended`; more than one successor is 409
+`ambiguous_title`. A successor may `send` on the thread as the party could; a session with only the
+title, on another host, is 404 `unknown_thread`. The thread stays one thread, its `a` and `b`
+unchanged. This matches on what a session claims, as a sender's identity always is
+([Security](../AGENTS.md#security)), so a thread isn't pinned to one process.
+
 `pending` without `since` answers at once. With `since`, the version the last answer carried, it
 waits up to `wire.PollWait` for a send or state change, then answers. The version is an in-memory
 counter, so after a broker restart a daemon's `since` doesn't match and the next poll answers at
 once.
+
+The first message a successor gets on a thread starts, in `pending`'s answer only, with a line
+naming the earlier session and quoting the thread's message before it, up to 1000 bytes: the
+earlier session's context went with it, and the successor can't read the thread. The thread holds
+the text as sent.
 
 ### Standalone broker
 
@@ -171,7 +186,9 @@ daemons hold, so there a person reaches them through the CLI and their workstati
   or none is `wire.MaxThreadPage`. `since` holds it as on `pending`, so a page can wait for the
   thread to change without polling. An unknown thread is 404 `unknown_thread`.
 - `post` is a person's message into the thread, to the session `to` names (its ID, title or
-  `host/title`, which must be one of the thread's two) or, without `to`, one to each. Each is
+  `host/title`, which must be one of the thread's two, or the ID of the session that took one's
+  place) or, without `to`, one to each. A party that has ended is replaced by its successor, as on
+  `send`. Each is
   queued and delivered like an agent's, with `person: true`, no `from` and `fromTitle` `person`;
   with both, their IDs are the post's `id` with `-1` and `-2`, in the order of `a` and `b`. A
   repeated `id` is the same post. The recipient reads it marked as from a person, and its reply on
@@ -196,7 +213,7 @@ host calls `Store.Stats` for the same report from any start time.
 - `messages` counts the agents' messages sent in the period by the state each is in now. `failed`
   leaves out `muted`, the ones that failed because a person muted their thread or a session first.
 - `asks` counts the threads started in the period. A thread's first message is its ask; it is
-  answered once its recipient sends on the thread, and the reply time runs from the ask to that
+  answered once its recipient, or its successor, sends on the thread, and the reply time runs from the ask to that
   first reply. A person's post on the thread doesn't answer it. `replyMedianSeconds` and
   `replyP90Seconds` (nearest rank) are absent when nothing was answered.
 - `personMessages` counts the messages a person posted, apart from the agents': a post to both of a

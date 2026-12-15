@@ -589,3 +589,94 @@ func TestSyncHostBoundsRoles(t *testing.T) {
 		t.Fatalf("roles at the limit: %v", err)
 	}
 }
+
+// restart ends the session old on host and registers next with the same title, as a restart or a
+// Claude Code /clear does.
+func restart(t *testing.T, s *Store, host, old, next string) {
+	t.Helper()
+	all := listed(t, s)
+	reports := []wire.Report{{ID: next, Title: all[old].Title, Harness: wire.HarnessClaude, Status: wire.StatusIdle}}
+	for _, sess := range all {
+		if sess.Host == host && sess.ID != old && sess.Status != wire.StatusGone {
+			reports = append(reports, wire.Report{ID: sess.ID, Title: sess.Title, Harness: sess.Harness, Status: sess.Status})
+		}
+	}
+	if err := s.syncHost(context.Background(), host, reports); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAThreadFollowsARestartedParty(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	ask := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "which database?"})
+	restart(t, s, "host2", "b1", "b2")
+
+	r := send(t, s, "a", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "still there?"})
+	if r.To != "b2" || r.ToHost != "host2" || r.ToTitle != "bob" {
+		t.Fatalf("reply to a restarted party: %+v", r)
+	}
+	back := send(t, s, "b2", wire.SendRequest{ID: "m3", Thread: ask.Thread, Text: "postgres"})
+	if back.To != "a" || back.From != "b2" {
+		t.Fatalf("the successor's reply: %+v", back)
+	}
+
+	page, err := s.threads(ctx, "", "", 0)
+	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != ask.Thread || page.Threads[0].Messages != 3 {
+		t.Fatalf("threads: %+v, %v", page, err)
+	}
+}
+
+func TestAThreadWithNoLiveSuccessorFailsAsBefore(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	ask := send(t, s, "a", wire.SendRequest{ID: "m1", To: "host2/bob", Text: "which database?"})
+	if err := s.syncHost(ctx, "host2", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Another host's bob isn't the bob the thread is with.
+	register(t, s, "host3", "b3", "bob")
+
+	r := send(t, s, "a", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "still there?"})
+	if r.To != "b1" {
+		t.Fatalf("reply with no live successor went to %s, want the ended b1", r.To)
+	}
+	if _, err := s.send(ctx, "b3", wire.SendRequest{ID: "m3", Thread: ask.Thread, Text: "x"}); code(t, err) != wire.ErrUnknownThread {
+		t.Fatalf("another host's bob replied on the thread: %v", err)
+	}
+}
+
+// A successor's first message on a thread says what came before it, since its context went with the
+// earlier session; what the thread stores is the text as sent.
+func TestASuccessorIsToldWhatCameBefore(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	ask := send(t, s, "b1", wire.SendRequest{ID: "m1", To: "alice", Text: "which database?"})
+	deliver(t, s, "m1")
+	restart(t, s, "host2", "b1", "b2")
+	send(t, s, "a", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "postgres"})
+	send(t, s, "a", wire.SendRequest{ID: "m3", Thread: ask.Thread, Text: "version 17"})
+
+	p, err := s.pending(ctx, "host2")
+	if err != nil || len(p) != 2 {
+		t.Fatalf("pending: %v, %v", p, err)
+	}
+	first := p[0].Text
+	for _, want := range []string{"earlier session", "host2/bob", "which database?", "\npostgres"} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("the successor's first message lacks %q:\n%s", want, first)
+		}
+	}
+	if p[1].Text != "version 17" {
+		t.Fatalf("a later message was annotated too: %q", p[1].Text)
+	}
+	if m, _ := s.message(ctx, "m2"); m.Text != "postgres" {
+		t.Fatalf("stored text changed: %q", m.Text)
+	}
+}

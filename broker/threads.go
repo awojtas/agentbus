@@ -167,11 +167,15 @@ func (s *Store) post(ctx context.Context, thread string, p wire.PersonPost) ([]w
 	}
 	var parties []wire.Session
 	for _, id := range []string{a, b} {
-		sess, err := s.session(ctx, tx, id, wire.ErrUnknownTo)
+		party, err := s.session(ctx, tx, id, wire.ErrUnknownTo)
 		if err != nil {
 			return nil, err
 		}
-		if p.To == "" || p.To == sess.ID || p.To == sess.Title || p.To == sess.Host+"/"+sess.Title {
+		sess, err := s.successor(ctx, tx, party)
+		if err != nil {
+			return nil, err
+		}
+		if p.To == "" || p.To == party.ID || p.To == sess.ID || p.To == sess.Title || p.To == sess.Host+"/"+sess.Title {
 			parties = append(parties, sess)
 		}
 	}

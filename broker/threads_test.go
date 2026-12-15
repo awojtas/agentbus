@@ -332,3 +332,19 @@ func TestThreadRoutes(t *testing.T) {
 		t.Errorf("a malformed before: %v, want bad_request", err)
 	}
 }
+
+func TestAPersonsPostFollowsARestartedParty(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	th := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "which database?"}).Thread
+	restart(t, s, "host2", "b1", "b2")
+
+	for _, to := range []string{"bob", "b2"} {
+		msgs, err := s.post(ctx, th, wire.PersonPost{ID: "p-" + to, To: to, Text: "use postgres"})
+		if err != nil || len(msgs) != 1 || msgs[0].To != "b2" {
+			t.Fatalf("post to %s: %+v, %v", to, msgs, err)
+		}
+	}
+}
