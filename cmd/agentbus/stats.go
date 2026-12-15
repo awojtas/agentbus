@@ -39,6 +39,12 @@ func (c *cli) stats(args []string) int {
 		fmt.Fprintf(c.stdout, "reply time:  %s\n", replies)
 		fmt.Fprintf(c.stdout, "messages:    %d sent: %d delivered, %d queued, %d held, %d unconfirmed, %d failed, %d muted\n",
 			m.Sent, m.Delivered, m.Queued, m.Held, m.Unconfirmed, m.Failed, m.Muted)
+		unreached := "not reported: the broker or daemon is older than protocol 2.7"
+		if u := st.Unreached; u != nil {
+			unreached = fmt.Sprintf("%d sends reached no one: %d unknown title, %d ambiguous title, %d unknown role, %d ambiguous role",
+				u.UnknownTitle+u.AmbiguousTitle+u.UnknownRole+u.AmbiguousRole, u.UnknownTitle, u.AmbiguousTitle, u.UnknownRole, u.AmbiguousRole)
+		}
+		fmt.Fprintf(c.stdout, "unreached:   %s\n", unreached)
 		fmt.Fprintf(c.stdout, "a person:    %d messages posted\n", st.PersonMessages)
 		return nil
 	})

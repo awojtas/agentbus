@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -196,5 +197,120 @@ func TestStatsCountsASuccessorsReplyAsAnAnswer(t *testing.T) {
 	st := stats(t, s, start.Add(time.Minute), time.Hour)
 	if st.Asks.Asked != 1 || st.Asks.Answered != 1 {
 		t.Fatalf("asks: %+v", st.Asks)
+	}
+}
+
+// A send that names no live session, or more than one, is refused and stores no message; the report
+// still counts it, by reason and by whether it named a title or a role.
+func TestStatsCountsSendsThatReachedNoOne(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	r := func(id, title string, roles ...string) wire.Report {
+		return wire.Report{ID: id, Title: title, Roles: roles, Harness: wire.HarnessClaude, Status: wire.StatusIdle}
+	}
+	if err := s.syncHost(ctx, "host1", []wire.Report{r("a", "alpha"), r("b", "beta", "ci-engineer")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncHost(ctx, "host2", []wire.Report{r("c", "beta", "ci-engineer")}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	refused := func(when time.Time, req wire.SendRequest, want wire.ErrorCode) {
+		t.Helper()
+		at(t, when)
+		if _, err := s.send(ctx, "a", req); code(t, err) != want {
+			t.Fatalf("send %+v: %v, want %s", req, err, want)
+		}
+	}
+
+	refused(base, wire.SendRequest{ID: "1", To: "secret-missing", Text: "x"}, wire.ErrUnknownTo)
+	refused(base.Add(time.Minute), wire.SendRequest{ID: "2", To: "beta", Text: "x"}, wire.ErrAmbiguous)
+	refused(base.Add(2*time.Minute), wire.SendRequest{ID: "3", Role: "ci-engineer", Text: "x"}, wire.ErrAmbiguous)
+	refused(base.Add(3*time.Minute), wire.SendRequest{ID: "4", Role: "secret-role", Text: "x"}, wire.ErrUnknownTo)
+	refused(base.Add(4*time.Minute), wire.SendRequest{ID: "5", Role: "secret-role", Group: "g", Text: "x"}, wire.ErrUnknownTo)
+	// Refused for another reason: not counted.
+	refused(base.Add(5*time.Minute), wire.SendRequest{ID: "6", To: "alpha", Text: "x"}, wire.ErrSelf)
+	refused(base.Add(5*time.Minute), wire.SendRequest{ID: "7", Thread: "nope", Text: "x"}, wire.ErrUnknownThread)
+
+	st := stats(t, s, base.Add(10*time.Minute), time.Hour)
+	want := wire.UnreachedStats{UnknownTitle: 1, AmbiguousTitle: 1, UnknownRole: 2, AmbiguousRole: 1}
+	if st.Unreached == nil || *st.Unreached != want {
+		t.Fatalf("unreached = %+v, want %+v", st.Unreached, want)
+	}
+	if st.Messages.Sent != 0 || st.Asks.Asked != 0 {
+		t.Errorf("a refused send counted as sent: %+v", st)
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"secret", "beta", "ci-engineer", "host1"} {
+		if strings.Contains(string(b), leak) {
+			t.Errorf("the report holds %q: %s", leak, b)
+		}
+	}
+
+	// A broker with nothing refused still reports the counts, as zeros.
+	if st := stats(t, open(t), base, time.Hour); st.Unreached == nil || *st.Unreached != (wire.UnreachedStats{}) {
+		t.Errorf("nothing refused: unreached = %+v, want zeros", st.Unreached)
+	}
+}
+
+// Refused sends are counted by the hour: a period counts the whole of each hour it overlaps.
+func TestStatsUnreachedPeriodBoundary(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alpha")
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for i, when := range []time.Time{base.Add(-61 * time.Minute), base.Add(-time.Minute), base.Add(30 * time.Minute)} {
+		at(t, when)
+		if _, err := s.send(ctx, "a", wire.SendRequest{ID: fmt.Sprint(i), To: "nobody", Text: "x"}); code(t, err) != wire.ErrUnknownTo {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		since time.Time
+		want  int
+	}{
+		{base.Add(-2 * time.Hour), 3},
+		{base.Add(-time.Hour), 2},   // 10:59 is in 10:00-11:00, before the period
+		{base.Add(-time.Second), 2}, // 11:59:59 overlaps 11:00-12:00
+		{base, 1},
+		{base.Add(45 * time.Minute), 1},
+		{base.Add(time.Hour), 0},
+	} {
+		at(t, base.Add(2*time.Hour))
+		st, err := s.Stats(ctx, c.since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Unreached.UnknownTitle != c.want {
+			t.Errorf("since %s: %d unreached, want %d", c.since.Format(time.TimeOnly), st.Unreached.UnknownTitle, c.want)
+		}
+	}
+}
+
+// However many sends an agent makes to a missing title, the store keeps at most a row per hour for
+// each reason and kind of name.
+func TestStatsUnreachedStaysBounded(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alpha")
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for i := range 200 {
+		at(t, base.Add(time.Duration(i)*time.Minute))
+		if _, err := s.send(ctx, "a", wire.SendRequest{ID: fmt.Sprint(i), To: "nobody", Text: "x"}); code(t, err) != wire.ErrUnknownTo {
+			t.Fatal(err)
+		}
+	}
+	var rows int
+	if err := s.db.QueryRow(`SELECT count(*) FROM unreached`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 4 { // 200 minutes from 12:00 touch the hours 12 to 15
+		t.Errorf("%d rows for 200 refused sends over four hours, want 4", rows)
+	}
+	if st := stats(t, s, base.Add(4*time.Hour), 24*time.Hour); st.Unreached.UnknownTitle != 200 {
+		t.Errorf("unreached = %+v, want 200 by title", st.Unreached)
 	}
 }
