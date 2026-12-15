@@ -357,7 +357,7 @@ func TestRegistrationSurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := wire.Registration{ID: "a", Title: "t", Harness: wire.HarnessClaude, Handle: wire.Handle{ClaudeSocket: "/s", PID: 7}}
-	if err := r.put(reg); err != nil {
+	if err := r.put(reg, reg.Title); err != nil {
 		t.Fatal(err)
 	}
 	again, err := loadRegistry(filepath.Join(dir, "registry.json"))
@@ -481,6 +481,25 @@ func TestReportStopsWithTheDaemon(t *testing.T) {
 }
 
 // listed reports whether the broker lists a live session titled title.
+// waitListedAs waits for the broker to list session id, live, as title.
+func (h *harness) waitListedAs(t *testing.T, id, title string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sessions, err := h.store.Sessions(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(sessions, func(s wire.Session) bool { return s.ID == id && s.Title == title && s.Status != wire.StatusGone }) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s is never listed as %s", id, title)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func (h *harness) listed(t *testing.T, title string) bool {
 	t.Helper()
 	sessions, err := h.store.Sessions(context.Background())
@@ -574,7 +593,7 @@ func TestKeptDuplicateTitlesAreMadeUnique(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b", "c"} {
-		if err := reg.put(wire.Registration{ID: id, Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}); err != nil {
+		if err := reg.put(wire.Registration{ID: id, Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}, "home"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -586,6 +605,97 @@ func TestKeptDuplicateTitlesAreMadeUnique(t *testing.T) {
 	}
 	if len(titles) != 3 || !titles["home"] {
 		t.Fatalf("titles = %v, want three, one of them home", titles)
+	}
+}
+
+// liveProcess is a process that runs until the returned func ends it: the fake Codex app-server,
+// which lives while its input is open.
+func liveProcess(t *testing.T) (pid int, end func()) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), fakeCodexEnv+"="+t.TempDir())
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	end = func() {
+		in.Close()
+		cmd.Wait()
+	}
+	t.Cleanup(end)
+	return cmd.Process.Pid, end
+}
+
+// A session that registers while its predecessor still counts as live, as a restart or /clear
+// does, gets a suffix, and its own title back once the predecessor has gone: a thread it was in
+// still reaches it.
+func TestASessionGetsItsOwnTitleBack(t *testing.T) {
+	old := syncEvery
+	syncEvery = 50 * time.Millisecond
+	t.Cleanup(func() { syncEvery = old })
+	h := start(t)
+	pid, end := liveProcess(t)
+	h.register(t, wire.Registration{ID: "b1", Title: "bob", Harness: wire.HarnessOther, Handle: wire.Handle{PID: pid}})
+	s, err := h.cl.Register(context.Background(), wire.Registration{ID: "b2", Title: "bob", Harness: wire.HarnessClaude,
+		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
+	if err != nil || s.Title != "bob-2" {
+		t.Fatalf("the successor registered as %q, %v; want bob-2", s.Title, err)
+	}
+	h.waitListedAs(t, "b2", "bob-2")
+	ask, err := h.send("m1", "bob-2", "which database?")
+	if err != nil || ask.To != "b2" {
+		t.Fatalf("send to bob-2 = %+v, %v", ask, err)
+	}
+	<-h.claude.got
+
+	end()
+	h.waitListedAs(t, "b2", "bob")
+	m, err := h.cl.Send(context.Background(), wire.SendRequest{ID: "m2", From: wire.Identity{idVar: "s1"}, Thread: ask.Thread, Text: "still there?"})
+	if err != nil || m.To != "b2" || m.ToTitle != "bob" || m.State != wire.StateDelivered {
+		t.Fatalf("a reply on the thread = %+v, %v", m, err)
+	}
+	<-h.claude.got
+	if m, err := h.send("m3", "bob", "hi"); err != nil || m.To != "b2" {
+		t.Fatalf("send to bob = %+v, %v", m, err)
+	}
+}
+
+// A kept registration is suffixed from its own title, not from the suffixed one it was given.
+func TestRetitleStartsFromTheSessionsOwnTitle(t *testing.T) {
+	reg, err := loadRegistry(filepath.Join(t.TempDir(), "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, end := liveProcess(t)
+	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]wire.Registration{}}
+	d.registering.Lock()
+	for _, r := range []wire.Registration{
+		{ID: "a", Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: pid}},
+		{ID: "b", Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}},
+	} {
+		asked := r.Title
+		r.Title = d.uniqueTitle(r)
+		if err := reg.put(r, asked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.registering.Unlock()
+	d.retitle()
+	if b, _ := reg.get("b"); b.Title != "home-2" {
+		t.Fatalf("b = %q while a holds home, want home-2", b.Title)
+	}
+	end()
+	b, _ := reg.get("b")
+	b.Title = "home"
+	if got := d.uniqueTitle(b); got != "home" {
+		t.Fatalf("b registering again once a has gone = %q, want home", got)
+	}
+	d.retitle()
+	if b, _ := reg.get("b"); b.Title != "home" {
+		t.Fatalf("b = %q once a has gone, want home", b.Title)
 	}
 }
 

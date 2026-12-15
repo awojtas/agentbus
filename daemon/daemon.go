@@ -199,13 +199,21 @@ func (d *daemon) status(r wire.Registration) wire.SessionStatus {
 	return wire.StatusIdle
 }
 
-// retitle gives each registration whose title an earlier live one on this host has a free suffix,
-// as registering now does, for registrations kept from before it did.
+// retitle gives each live registration the title registering would give it now: its own once no
+// other live session on the host holds it, which a session suffixed because its predecessor was
+// still live at a restart or /clear needs to be messaged by its own name again.
 func (d *daemon) retitle() {
-	for _, r := range d.reg.all() {
-		if t := d.uniqueTitle(r); t != r.Title {
+	d.registering.Lock()
+	defer d.registering.Unlock()
+	for _, e := range d.reg.entries() {
+		if d.status(e.Registration) == wire.StatusGone {
+			continue
+		}
+		r := e.Registration
+		r.Title = e.asked()
+		if t := d.uniqueTitle(r); t != e.Title {
 			r.Title = t
-			if err := d.reg.put(r); err != nil {
+			if err := d.reg.put(r, e.asked()); err != nil {
 				d.log.Warn("agentbus: saving the registry", "err", err)
 				return
 			}
@@ -271,6 +279,7 @@ func (d *daemon) sync(ctx context.Context) error {
 	d.syncMu.Lock()
 	defer d.syncMu.Unlock()
 	d.discover(ctx)
+	d.retitle()
 	registered, discovered := d.sessions()
 	var reports []wire.Report
 	var gone []string
