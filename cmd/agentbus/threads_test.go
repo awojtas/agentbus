@@ -184,6 +184,8 @@ type liveDaemon struct {
 	order   []string // thread IDs, newest activity first
 	down    bool
 	queries []string
+	// broken is a thread whose reads fail as when the broker can't be reached.
+	broken string
 }
 
 func (d *liveDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +208,12 @@ func (d *liveDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, page)
 		return
 	}
-	v, ok := d.views[strings.TrimPrefix(r.URL.Path, "/v1/threads/")]
+	id := strings.TrimPrefix(r.URL.Path, "/v1/threads/")
+	if id == d.broken {
+		reply(502, wire.Error{Code: wire.ErrInternal, Message: "the broker didn't answer"})
+		return
+	}
+	v, ok := d.views[id]
 	if !ok {
 		reply(404, wire.Error{Code: wire.ErrUnknownThread, Message: "no thread " + r.URL.Path})
 		return
@@ -258,6 +265,12 @@ func (d *liveDaemon) queried(i int) string {
 		i += len(d.queries)
 	}
 	return d.queries[i]
+}
+
+func (d *liveDaemon) setBroken(thread string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.broken = thread
 }
 
 func (d *liveDaemon) setDown(down bool) {
@@ -436,6 +449,22 @@ func TestThreadsFollowDaemonAway(t *testing.T) {
 	d.setDown(false)
 	f.wait(f.stderr, "the daemon is back", 1)
 	f.wait(f.stdout, "alice: while it was away\n", 1)
+	f.interrupt()
+}
+
+// A poll that fails partway, after reading one thread, still prints what that thread had.
+func TestThreadsFollowFailsPartway(t *testing.T) {
+	d := &liveDaemon{views: map[string]*wire.ThreadView{}}
+	f := startFollow(t, d, "threads", "--follow")
+	f.settle()
+	d.setDown(true)
+	d.setBroken("t2")
+	d.add(msg("t2", "m2", bob, carol, "unread", time.Minute))
+	d.add(msg("t1", "m1", alice, bob, "read first", 2*time.Minute))
+	d.setDown(false)
+	f.wait(f.stdout, "alice: read first\n", 1)
+	d.setBroken("")
+	f.wait(f.stdout, "bob: unread\n", 1)
 	f.interrupt()
 }
 

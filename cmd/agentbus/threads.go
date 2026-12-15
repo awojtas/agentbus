@@ -242,11 +242,6 @@ func (c *cli) followThread(id string, limit int) int {
 // threads, and each later change to a printed message's state while it is queued or held. The first
 // poll only notes where each thread is.
 func (c *cli) followThreads(session string) int {
-	type event struct {
-		at time.Time
-		th wire.Thread
-		m  wire.Message
-	}
 	var (
 		started bool
 		// newest is each thread's newest message when it was last read.
@@ -258,7 +253,7 @@ func (c *cli) followThreads(session string) int {
 		// page was all of them.
 		since time.Time
 	)
-	return c.follow("threads", func(ctx context.Context, cl *client.Client) error {
+	return c.follow("threads", func(ctx context.Context, cl *client.Client) (err error) {
 		page, err := cl.Threads(ctx, session, "", 0)
 		if err != nil {
 			return err
@@ -267,7 +262,7 @@ func (c *cli) followThreads(session string) int {
 			for _, th := range page.Threads {
 				newest[th.ID] = th.Last.ID
 			}
-			if page.Next != "" {
+			if page.Next != "" && len(page.Threads) > 0 {
 				since = page.Threads[len(page.Threads)-1].Last.Sent
 			}
 			started = true
@@ -286,9 +281,15 @@ func (c *cli) followThreads(session string) int {
 			}
 		}
 		var events []event
+		// What was read before a read fails is printed, since newest and open have moved past it.
+		defer func() {
+			if perr := c.printEvents(events); err == nil {
+				err = perr
+			}
+		}()
 		for _, id := range read {
-			v, _, err := cl.Thread(ctx, id, 0, "")
-			if err != nil {
+			var v wire.ThreadView
+			if v, _, err = cl.Thread(ctx, id, 0, ""); err != nil {
 				return err
 			}
 			last, known := newest[id]
@@ -319,24 +320,35 @@ func (c *cli) followThreads(session string) int {
 				newest[id] = v.Messages[len(v.Messages)-1].ID
 			}
 		}
-		slices.SortStableFunc(events, func(a, b event) int { return a.at.Compare(b.at) })
-		if c.json {
-			for _, e := range events {
-				c.printLine(e.m)
-			}
-			return nil
-		}
-		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
-		for _, e := range events {
-			muted := ""
-			if e.th.Muted {
-				muted = "muted"
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s ↔ %s\t%d\t%s\t%s\t%s: %s\n", e.th.ID, e.at.Local().Format("2006-01-02 15:04"),
-				party(e.th.A), party(e.th.B), e.th.Messages, muted, state(e.m), from(e.m, false), preview(e.m.Text))
-		}
-		return tw.Flush()
+		return nil
 	})
+}
+
+// event is a message followThreads prints: new, at its sending, or changed, at its update.
+type event struct {
+	at time.Time
+	th wire.Thread
+	m  wire.Message
+}
+
+func (c *cli) printEvents(events []event) error {
+	slices.SortStableFunc(events, func(a, b event) int { return a.at.Compare(b.at) })
+	if c.json {
+		for _, e := range events {
+			c.printLine(e.m)
+		}
+		return nil
+	}
+	tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	for _, e := range events {
+		muted := ""
+		if e.th.Muted {
+			muted = "muted"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s ↔ %s\t%d\t%s\t%s\t%s: %s\n", e.th.ID, e.at.Local().Format("2006-01-02 15:04"),
+			party(e.th.A), party(e.th.B), e.th.Messages, muted, state(e.m), from(e.m, false), preview(e.m.Text))
+	}
+	return tw.Flush()
 }
 
 func (c *cli) post(args []string) int {
