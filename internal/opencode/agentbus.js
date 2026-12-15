@@ -154,7 +154,9 @@ function add(id, info, client, fallbackDir) {
   let s = state.sessions.get(id);
   if (!s) {
     const dir = (info && info.directory) || fallbackDir || "";
-    s = { client, title: path.basename(dir) || "opencode", idle: true, registered: false, registering: null };
+    // Set where OpenCode was started, as Claude Code's hook reads it (docs/api.md, Setup).
+    const title = process.env.AGENTBUS_TITLE || path.basename(dir) || "opencode";
+    s = { client, title, idle: true, registered: false, registering: null };
     state.sessions.set(id, s);
     // A failure is retried by run.
     register(id, s).catch(() => {});

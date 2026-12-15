@@ -281,3 +281,43 @@ func TestSetupCommand(t *testing.T) {
 		t.Errorf("setup extra: exit %d", r.code)
 	}
 }
+
+// A launcher names a session with AGENTBUS_TITLE; empty or unset, the folder's name stays the title.
+func TestHookTitle(t *testing.T) {
+	old := getppid
+	getppid = func() int { return 4242 }
+	t.Cleanup(func() { getppid = old })
+	for _, s := range []struct{ env, want string }{
+		{"AGENTBUS_TITLE=session-manager-dev01", "session-manager-dev01"},
+		{"AGENTBUS_TITLE=", "alice"},
+		{"", "alice"},
+	} {
+		d := startHookDaemon(t)
+		e := append([]string{s.env}, env...)
+		if r := runCLI(hookStdin("SessionStart", "cc", filepath.Join("work", "alice"), ""), e, "hook", "claude"); r.code != 0 {
+			t.Fatalf("hook claude = %d %q", r.code, r.stderr)
+		}
+		if len(d.regs) != 1 || d.regs[0].Title != s.want {
+			t.Fatalf("%q: daemon got %+v, want title %q", s.env, d.regs, s.want)
+		}
+	}
+
+	// Codex: only a TUI run embedded has its own environment, so only it takes the title; the
+	// shared app-server's environment belongs to another session.
+	e := []string{"AGENTBUS_TITLE=reviewer-1"}
+	d := startHookDaemon(t)
+	stubProcs(t, 101, map[int]proc{101: {ppid: 1, name: "codex", args: []string{"codex", "-c", "agentbus=true"}}})
+	if r := runCLI(hookStdin("SessionStart", "th-a", "/w/bob", "/r.jsonl"), e, "hook", "codex"); r.code != 0 || len(d.regs) != 1 || d.regs[0].Title != "reviewer-1" {
+		t.Fatalf("embedded codex = %d %q; daemon got %+v", r.code, r.stderr, d.regs)
+	}
+	d = startHookDaemon(t)
+	stubProcs(t, 300, map[int]proc{300: appServer})
+	if r := runCLI(hookStdin("SessionStart", "th-b", "/w/bob", "/r.jsonl"), e, "hook", "codex"); r.code != 0 || len(d.regs) != 1 || d.regs[0].Title != "bob" {
+		t.Fatalf("shared app-server codex = %d %q; daemon got %+v", r.code, r.stderr, d.regs)
+	}
+	// With no cwd from Codex, the shared app-server's AGENTBUS_TITLE still isn't taken.
+	d = startHookDaemon(t)
+	if r := runCLI(hookStdin("SessionStart", "th-c", "", "/r.jsonl"), e, "hook", "codex"); r.code != 0 || len(d.regs) != 1 || d.regs[0].Title == "reviewer-1" {
+		t.Fatalf("shared app-server codex without cwd = %d %q; daemon got %+v", r.code, r.stderr, d.regs)
+	}
+}

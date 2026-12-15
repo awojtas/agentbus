@@ -282,9 +282,10 @@ the end of its rollout: busy after a `task_started` event, idle after `task_comp
 
 OpenCode (V1): agentbus's plugin, installed by `agentbus opencode install`, delivers. OpenCode loads
 it once per process, and one process holds several sessions, so the plugin learns them from events:
-it registers each top-level session as OpenCode reports it, under the name of the session's folder,
-and unregisters a deleted one. Its `shell.env` hook gives each command `OPENCODE_SESSION_ID`, the
-top-level session's ID even in a subagent's session. It long-polls `/v1/deliveries/next` with its
+it registers each top-level session as OpenCode reports it, under `AGENTBUS_TITLE` when it is set
+where OpenCode was started, otherwise the name of the session's folder, and unregisters a deleted
+one. Its `shell.env` hook gives each command `OPENCODE_SESSION_ID`, the top-level session's ID even
+in a subagent's session. It long-polls `/v1/deliveries/next` with its
 process's ID and the sessions idle now, which also sets their status (a registered session it leaves
 out is busy). The daemon hands each message to one poll only, and only to one that lists its
 recipient as idle, as the text the other harnesses get. The plugin prompts the session with
@@ -308,7 +309,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `send --role R [--group G] <text>` | Starts a thread with the session that has role R, in group G when given |
 | `reply <thread> <text>` | Replies on a thread |
 | `inbox [--limit N]` | The caller's recent messages and their states |
-| `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. `--role` repeats for each role |
+| `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
 | `mcp` | Serves `list`, `send`, `reply` and `inbox` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `setup [--undo]` | Sets up every harness on this workstation to register its sessions and give its agents the instructions, or with `--undo` removes what it set up ([Setup](#setup)). Doesn't need the daemon |
@@ -386,14 +387,15 @@ Codex runs a hook only once someone trusts it: at its next start it shows "Hooks
 "Trust all and continue" trusts them. Trusted hooks run outside Codex's sandbox.
 
 `agentbus hook` reads the harness's hook input, `hook_event_name`, `session_id`, `transcript_path`
-and `cwd`. At `SessionStart` it registers the session as `register` does, titled with the name of
+and `cwd`. At `SessionStart` it registers the session as `register` does, titled with
+`AGENTBUS_TITLE` when the session's environment sets it and not empty, otherwise the name of
 `cwd`'s folder, and prints its answer and `instructions.Agent`, which the harness adds to the
 agent's context. It does so on a resume, `/clear` or compaction too, which is safe.
 
 - Claude Code runs the hook as its own child, so the session's environment is the hook's. The
-  session's group is `AGENTBUS_GROUP` and its roles are `AGENTBUS_ROLES`, separated by commas, when
-  set where Claude Code was started. The OpenCode plugin reads the same two from OpenCode's
-  environment.
+  session's title is `AGENTBUS_TITLE`, its group `AGENTBUS_GROUP` and its roles `AGENTBUS_ROLES`,
+  separated by commas, when set where Claude Code was started, so a launcher can name the session
+  it starts. The OpenCode plugin reads the same three from OpenCode's environment.
 - Codex runs it in its shared app-server, whose environment and process are those of whichever
   session started the app-server. So a Codex session's thread is `session_id` and its rollout
   `transcript_path`, and `SessionEnd` unregisters it. Closing Codex's TUI doesn't end the session,
@@ -403,10 +405,11 @@ agent's context. It does so on a resume, `/clear` or compaction too, which is sa
   the session's environment is the hook's. An override of a feature to the state it is already in,
   such as `--enable hooks`, doesn't count.
   When the Codex process that ran the hook, through any shell or agentbus's npm launcher, is a
-  `codex` that isn't running `app-server`, the session's group and roles come from
-  `AGENTBUS_GROUP` and `AGENTBUS_ROLES` as for Claude Code, and it registers the TUI's process, so
-  it is gone when the TUI exits even without `SessionEnd`. Otherwise, or when that process can't be read, it gets no group or roles: a wrong
-  role is worse than none.
+  `codex` that isn't running `app-server`, the session's title, group and roles come from
+  `AGENTBUS_TITLE`, `AGENTBUS_GROUP` and `AGENTBUS_ROLES` as for Claude Code, and it registers the
+  TUI's process, so it is gone when the TUI exits even without `SessionEnd`. Otherwise, or when that
+  process can't be read, it is titled after `cwd`'s folder and gets no group or roles: a wrong
+  name or role is worse than none.
 
 A hook never fails the session's start: when the daemon isn't running, or the input can't be read,
 it says so on standard error and exits 0, still printing the instructions at `SessionStart`.
