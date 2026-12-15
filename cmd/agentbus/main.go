@@ -66,8 +66,11 @@ Commands:
   version                  this build's version and protocol
 
 A person's commands, refused from inside an agent session except threads and thread:
-  threads [--session S]    the threads between sessions, newest activity first
-  thread <thread>          one thread's messages and their states
+  threads [--session S] [--follow]
+                           the threads between sessions, newest activity first;
+                           --follow prints each new message until Ctrl-C
+  thread <thread> [--follow]
+                           one thread's messages and their states
   post <thread> [--to S] <text|->
                            post into a thread, to one of its sessions or both
   mute <thread>, mute --session S, unmute ...
@@ -488,6 +491,12 @@ func (c *cli) call(f func(context.Context, *client.Client) error) int {
 		cl = client.New(hc, base)
 		err = f(ctx, cl)
 	}
+	return c.report(ctx, cl, err)
+}
+
+// report prints err as the command's refusal and returns its exit code; cl is nil when the daemon
+// was never reached.
+func (c *cli) report(ctx context.Context, cl *client.Client, err error) int {
 	if err == nil {
 		return exitOK
 	}

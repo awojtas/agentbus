@@ -2,13 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/awojtas/agentbus/v2/client"
+	"github.com/awojtas/agentbus/v2/internal/endpoint"
+	"github.com/awojtas/agentbus/v2/local"
 	"github.com/awojtas/agentbus/v2/wire"
 )
 
@@ -16,15 +24,22 @@ import (
 // session. The daemon refuses a post or a mute run from inside an agent session.
 
 func (c *cli) threads(args []string) int {
-	fs := c.flags("threads", "[--session S] [--limit N] [--before C]")
+	fs := c.flags("threads", "[--session S] [--limit N] [--before C]\n       agentbus threads --follow [--session S]")
 	session := fs.String("session", "", "only the threads this session (title, host/title or ID) is in")
 	limit := fs.Int("limit", 0, "most threads to show (0: the broker's default)")
 	before := fs.String("before", "", "the page after the one that printed this cursor")
+	follow := fs.Bool("follow", false, "print each new message, and each change to one's state, until Ctrl-C")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
 	if *limit < 0 {
 		return c.usage(fs, "--limit can't be negative")
+	}
+	if *follow {
+		if *limit != 0 || *before != "" {
+			return c.usage(fs, "--follow takes no --limit or --before")
+		}
+		return c.followThreads(*session)
 	}
 	return c.call(func(ctx context.Context, cl *client.Client) error {
 		page, err := cl.Threads(ctx, *session, *before, *limit)
@@ -66,14 +81,18 @@ func (c *cli) threads(args []string) int {
 }
 
 func (c *cli) thread(args []string) int {
-	fs := c.flags("thread", "<thread> [--limit N]")
+	fs := c.flags("thread", "<thread> [--limit N] [--follow]")
 	limit := fs.Int("limit", 0, "show only the newest N messages (0: all, up to the broker's most)")
+	follow := fs.Bool("follow", false, "then print each new message, and each change to one's state, until Ctrl-C")
 	pos, code := c.parse(fs, args, 1)
 	if code >= 0 {
 		return code
 	}
 	if *limit < 0 {
 		return c.usage(fs, "--limit can't be negative")
+	}
+	if *follow {
+		return c.followThread(pos[0], *limit)
 	}
 	return c.call(func(ctx context.Context, cl *client.Client) error {
 		v, _, err := cl.Thread(ctx, pos[0], *limit, "")
@@ -84,24 +103,252 @@ func (c *cli) thread(args []string) int {
 			v.Messages = nonNil(v.Messages)
 			return c.printJSON(v)
 		}
-		head := fmt.Sprintf("thread %s · %s ↔ %s · %d messages", v.Thread.ID, party(v.Thread.A), party(v.Thread.B), v.Thread.Messages)
-		if v.Thread.Muted {
-			head += " · muted"
-		}
-		fmt.Fprintln(c.stdout, head)
+		c.printHead(v.Thread)
 		for _, m := range v.Messages {
-			state := string(m.State)
-			if m.Reason != "" {
-				state += ": " + m.Reason
+			c.printMessage(m)
+		}
+		return nil
+	})
+}
+
+func (c *cli) printHead(th wire.Thread) {
+	head := fmt.Sprintf("thread %s · %s ↔ %s · %d messages", th.ID, party(th.A), party(th.B), th.Messages)
+	if th.Muted {
+		head += " · muted"
+	}
+	fmt.Fprintln(c.stdout, head)
+}
+
+func (c *cli) printMessage(m wire.Message) {
+	fmt.Fprintf(c.stdout, "\n%s  %s → %s/%s  %s\n", m.Sent.Local().Format("2006-01-02 15:04"), from(m, true),
+		m.ToHost, m.ToTitle, state(m))
+	for _, line := range strings.Split(m.Text, "\n") {
+		fmt.Fprintln(c.stdout, "  "+line)
+	}
+}
+
+func state(m wire.Message) string {
+	if m.Reason != "" {
+		return string(m.State) + ": " + m.Reason
+	}
+	return string(m.State)
+}
+
+// followEvery is how long a follow waits between polls; a test shortens it.
+var followEvery = 3 * time.Second
+
+// interrupted ends when the person presses Ctrl-C, which on Windows too arrives as os.Interrupt; a
+// test replaces it.
+var interrupted = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+// follow calls poll every followEvery until Ctrl-C, which exits 0. While the daemon can't be
+// reached it says so once and keeps trying, connecting afresh each time since a restarted daemon on
+// Windows has a new token; any other refusal ends it as the command without --follow would end.
+func (c *cli) follow(name string, poll func(context.Context, *client.Client) error) int {
+	ctx, stop := interrupted()
+	defer stop()
+	away := false
+	for {
+		var cl *client.Client
+		hc, base, err := connect()
+		if err == nil {
+			cl = client.New(hc, base)
+			pctx, cancel := context.WithTimeout(ctx, endpoint.RequestTimeout)
+			err = poll(pctx, cl)
+			cancel()
+		}
+		if ctx.Err() != nil {
+			return exitOK
+		}
+		switch {
+		case err == nil && away:
+			fmt.Fprintf(c.stderr, "agentbus %s: the daemon is back\n", name)
+			away = false
+		case err == nil:
+		case !unavailable(err):
+			return c.report(ctx, cl, err)
+		case !away:
+			fmt.Fprintf(c.stderr, "agentbus %s: %v; trying again every %s\n", name, err, followEvery)
+			away = true
+		}
+		select {
+		case <-ctx.Done():
+			return exitOK
+		case <-time.After(followEvery):
+		}
+	}
+}
+
+// unavailable reports whether err means the daemon, or the broker behind it, can't be reached right
+// now, rather than refusing the request.
+func unavailable(err error) bool {
+	var we *wire.Error
+	if errors.As(err, &we) {
+		return we.Code == wire.ErrInternal
+	}
+	return !errors.Is(err, local.ErrBlocked)
+}
+
+// printLine prints m as one JSON object on a line.
+func (c *cli) printLine(m wire.Message) {
+	_ = json.NewEncoder(c.stdout).Encode(m)
+}
+
+// followThread prints the thread as thread does, then each message after the newest it printed and
+// each change to a printed message's state. Between polls it waits on the route's since, which
+// answers at once when anything on the broker changed.
+func (c *cli) followThread(id string, limit int) int {
+	printed := map[string]wire.State{}
+	newest, ver, started := "", "", false
+	return c.follow("thread", func(ctx context.Context, cl *client.Client) error {
+		n := 0
+		if !started {
+			n = limit
+		}
+		v, next, err := cl.Thread(ctx, id, n, ver)
+		if err != nil {
+			return err
+		}
+		if !started && !c.json {
+			c.printHead(v.Thread)
+		}
+		started, ver = true, next
+		after := slices.IndexFunc(v.Messages, func(m wire.Message) bool { return m.ID == newest })
+		for i, m := range v.Messages {
+			was, ok := printed[m.ID]
+			switch {
+			case c.json && (!ok && i > after || ok && was != m.State):
+				c.printLine(m)
+			case !ok && i > after:
+				c.printMessage(m)
+			case ok && was != m.State:
+				fmt.Fprintf(c.stdout, "\n%s  %s → %s/%s  %s (was %s)\n  %s\n", m.Updated.Local().Format("2006-01-02 15:04"),
+					from(m, true), m.ToHost, m.ToTitle, state(m), was, preview(m.Text))
+			default:
+				continue
 			}
-			fmt.Fprintf(c.stdout, "\n%s  %s → %s/%s  %s\n", m.Sent.Local().Format("2006-01-02 15:04"), from(m, true),
-				m.ToHost, m.ToTitle, state)
-			for _, line := range strings.Split(m.Text, "\n") {
-				fmt.Fprintln(c.stdout, "  "+line)
+			printed[m.ID] = m.State
+		}
+		if len(v.Messages) > 0 {
+			newest = v.Messages[len(v.Messages)-1].ID
+		}
+		return nil
+	})
+}
+
+// followThreads prints each message sent after it starts, on any thread in the first page of
+// threads, and each later change to a printed message's state while it is queued or held. The first
+// poll only notes where each thread is.
+func (c *cli) followThreads(session string) int {
+	var (
+		started bool
+		// newest is each thread's newest message when it was last read.
+		newest = map[string]string{}
+		// open holds the printed messages still queued or held, by thread, with the state printed.
+		open = map[string]map[string]wire.State{}
+		// since bounds a thread first seen after the first poll: its messages sent later are new.
+		// The first page held every thread whose newest message was later, so it is zero when that
+		// page was all of them.
+		since time.Time
+	)
+	return c.follow("threads", func(ctx context.Context, cl *client.Client) (err error) {
+		page, err := cl.Threads(ctx, session, "", 0)
+		if err != nil {
+			return err
+		}
+		if !started {
+			for _, th := range page.Threads {
+				newest[th.ID] = th.Last.ID
+			}
+			if page.Next != "" && len(page.Threads) > 0 {
+				since = page.Threads[len(page.Threads)-1].Last.Sent
+			}
+			started = true
+			return nil
+		}
+		var read []string
+		for _, th := range page.Threads {
+			last, known := newest[th.ID]
+			if known && last != th.Last.ID || !known && th.Last.Sent.After(since) {
+				read = append(read, th.ID)
+			}
+		}
+		for id := range open {
+			if !slices.Contains(read, id) {
+				read = append(read, id)
+			}
+		}
+		var events []event
+		// What was read before a read fails is printed, since newest and open have moved past it.
+		defer func() {
+			if perr := c.printEvents(events); err == nil {
+				err = perr
+			}
+		}()
+		for _, id := range read {
+			var v wire.ThreadView
+			if v, _, err = cl.Thread(ctx, id, 0, ""); err != nil {
+				return err
+			}
+			last, known := newest[id]
+			after := slices.IndexFunc(v.Messages, func(m wire.Message) bool { return m.ID == last })
+			for i, m := range v.Messages {
+				was, printed := open[id][m.ID]
+				switch {
+				case printed && was != m.State:
+					events = append(events, event{m.Updated, v.Thread, m})
+				case !printed && (known && i > after || !known && m.Sent.After(since)):
+					events = append(events, event{m.Sent, v.Thread, m})
+				default:
+					continue
+				}
+				if m.State == wire.StateQueued || m.State == wire.StateHeld {
+					if open[id] == nil {
+						open[id] = map[string]wire.State{}
+					}
+					open[id][m.ID] = m.State
+				} else {
+					delete(open[id], m.ID)
+				}
+			}
+			if len(open[id]) == 0 {
+				delete(open, id)
+			}
+			if len(v.Messages) > 0 {
+				newest[id] = v.Messages[len(v.Messages)-1].ID
 			}
 		}
 		return nil
 	})
+}
+
+// event is a message followThreads prints: new, at its sending, or changed, at its update.
+type event struct {
+	at time.Time
+	th wire.Thread
+	m  wire.Message
+}
+
+func (c *cli) printEvents(events []event) error {
+	slices.SortStableFunc(events, func(a, b event) int { return a.at.Compare(b.at) })
+	if c.json {
+		for _, e := range events {
+			c.printLine(e.m)
+		}
+		return nil
+	}
+	tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	for _, e := range events {
+		muted := ""
+		if e.th.Muted {
+			muted = "muted"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s ↔ %s\t%d\t%s\t%s\t%s: %s\n", e.th.ID, e.at.Local().Format("2006-01-02 15:04"),
+			party(e.th.A), party(e.th.B), e.th.Messages, muted, state(e.m), from(e.m, false), preview(e.m.Text))
+	}
+	return tw.Flush()
 }
 
 func (c *cli) post(args []string) int {
