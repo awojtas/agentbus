@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -263,22 +264,41 @@ func TestSetupCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	setConnect(t, func() (*http.Client, string, error) { return nil, "", client.ErrNotRunning })
+	if r := runCLI("", nil, "setup"); r.code != exitUsage || !strings.Contains(r.stderr, "setup broker") {
+		t.Fatalf("setup with no daemon, no join and no terminal = %d %q", r.code, r.stderr)
+	}
+
+	// Where a host runs the daemon, setup sets up only the harnesses.
+	startHookDaemon(t)
 	r := runCLI("", nil, "setup")
 	if r.code != 0 || !strings.Contains(r.stdout, "Codex hooks") || !strings.Contains(r.stdout, "added") ||
-		!strings.Contains(r.stdout, "Trust all and continue") || !strings.Contains(r.stdout, "agentbus daemon join") {
+		!strings.Contains(r.stdout, "Trust all and continue") || strings.Contains(r.stdout, "daemon:") {
 		t.Fatalf("setup = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	r = runCLI("", nil, "setup", "--json")
-	var steps []struct{ Harness, Item, Result string }
-	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &steps) != nil || len(steps) != 3 || steps[0].Result != "unchanged" {
+	var rep struct {
+		Harnesses []struct{ Harness, Item, Result string }
+	}
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &rep) != nil || len(rep.Harnesses) != 3 || rep.Harnesses[0].Result != "unchanged" {
 		t.Fatalf("setup --json = %d %q %q", r.code, r.stdout, r.stderr)
 	}
+	var uninstalled []string
+	old := uninstallService
+	uninstallService = func(command string) error { uninstalled = append(uninstalled, command); return nil }
+	t.Cleanup(func() { uninstallService = old })
 	r = runCLI("", nil, "setup", "--undo")
 	if r.code != 0 || !strings.Contains(r.stdout, "removed") {
 		t.Fatalf("setup --undo = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	if r := runCLI("", nil, "setup", "extra"); r.code != exitUsage {
-		t.Errorf("setup extra: exit %d", r.code)
+	if !slices.Equal(uninstalled, []string{"daemon", "broker"}) {
+		t.Errorf("setup --undo uninstalled %q", uninstalled)
+	}
+	for _, args := range [][]string{{"setup", "extra"}, {"setup", "broker", "x"}, {"setup", "workstation", "a", "b"},
+		{"setup", "workstation", "--url", "https://x", "t"}, {"setup", "--undo", "broker"}} {
+		if r := runCLI("", nil, args...); r.code != exitUsage {
+			t.Errorf("%q: exit %d", args, r.code)
+		}
 	}
 }
 

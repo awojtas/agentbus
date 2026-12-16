@@ -19,9 +19,18 @@ func TestInstallServiceSystemd(t *testing.T) {
 	}
 	t.Cleanup(func() { run = runCommand })
 
+	if ServiceCurrent("broker", []string{"--listen", ":7400"}) {
+		t.Fatal("a service nobody installed is current")
+	}
 	path, err := InstallService("broker", []string{"--listen", ":7400"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !ServiceCurrent("broker", []string{"--listen", ":7400"}) {
+		t.Error("the service just installed isn't current")
+	}
+	if ServiceCurrent("broker", nil) {
+		t.Error("the service is current for flags it wasn't installed with")
 	}
 	if want := filepath.Join(home, "systemd", "user", "agentbus-broker.service"); path != want {
 		t.Fatalf("unit at %s, want %s", path, want)
@@ -49,6 +58,9 @@ func TestInstallServiceSystemd(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("unit still there: %v", err)
+	}
+	if ServiceCurrent("broker", []string{"--listen", ":7400"}) {
+		t.Error("an uninstalled service is current")
 	}
 	want = []string{"systemctl --user disable --now agentbus-broker.service", "systemctl --user daemon-reload"}
 	if !reflect.DeepEqual(calls, want) {

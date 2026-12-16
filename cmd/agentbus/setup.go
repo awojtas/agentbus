@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/awojtas/agentbus/v2/broker"
 	"github.com/awojtas/agentbus/v2/client"
 	"github.com/awojtas/agentbus/v2/instructions"
 	"github.com/awojtas/agentbus/v2/internal/setup"
@@ -20,29 +21,49 @@ import (
 // maxHookInput bounds what a hook reads from its harness: a few paths and IDs.
 const maxHookInput = 64 << 10
 
-// setupCmd installs, or with --undo removes, what each harness on this workstation needs.
+// setupCmd sets this machine up as the broker or as a workstation, or with --undo takes that
+// away. It does only what isn't done yet, so running it again changes nothing and interrupts
+// nothing ([Setup](docs/api.md#setup)).
 func (c *cli) setupCmd(args []string) int {
-	fs := c.flags("setup", "[--undo]")
-	undo := fs.Bool("undo", false, "remove what setup installed")
-	if _, code := c.parse(fs, args, 0); code >= 0 {
+	fs := c.flags("setup", "[broker [--keep 90d] [--url URL] | workstation <token>] [--host NAME] [--undo]")
+	undo := fs.Bool("undo", false, "remove everything setup installed")
+	pubURL := fs.String("url", "", fmt.Sprintf("for a broker, the URL workstations reach it at (default https://<this machine's name>:%d)", standalone.Port))
+	keep := keepFlag(broker.DefaultRetention)
+	fs.Var(&keep, "keep", "for a broker, "+keepUsage)
+	host := fs.String("host", "", "the name this workstation's sessions are listed under (default: this machine's name)")
+	pos, code := c.parse(fs, args, -1)
+	if code >= 0 {
 		return code
 	}
-	do := setup.Install
-	if *undo {
-		do = setup.Undo
-	}
-	steps, err := do()
-	if c.json {
-		if perr := c.printJSON(nonNil(steps)); perr != nil {
-			return c.refuse("setup", perr)
+	var keepSet *keepFlag
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "keep" {
+			keepSet = &keep
 		}
-	} else {
-		c.printSteps(steps, *undo)
+	})
+	if *undo {
+		if len(pos) > 0 {
+			return c.usage(fs, "--undo takes no arguments")
+		}
+		return c.setupUndo()
 	}
-	if err != nil {
-		return c.refuse("setup", err)
+	var role, token string
+	switch {
+	case len(pos) == 0:
+	case pos[0] == "broker" && len(pos) == 1:
+		role = "broker"
+	case pos[0] == "workstation" && len(pos) <= 2:
+		role = "workstation"
+		if len(pos) == 2 {
+			token = pos[1]
+		}
+	default:
+		return c.usage(fs, "want `setup`, `setup broker` or `setup workstation <token>`")
 	}
-	return exitOK
+	if (*pubURL != "" || keepSet != nil) && role == "workstation" {
+		return c.usage(fs, "--url and --keep are for a broker")
+	}
+	return c.setupMachine(role, token, *host, brokerChoices{URL: *pubURL, Keep: keepSet})
 }
 
 func (c *cli) printSteps(steps []setup.Step, undo bool) {
@@ -69,9 +90,6 @@ func (c *cli) printSteps(steps []setup.Step, undo bool) {
 	fmt.Fprintln(c.stdout, "\nSessions started from now on register themselves; restart the ones running now.")
 	if codexHooks {
 		fmt.Fprintln(c.stdout, `Codex asks you to review the new hooks when it next starts: choose "Trust all and continue".`)
-	}
-	if _, err := standalone.LoadDaemon(); errors.Is(err, standalone.ErrNotJoined) {
-		fmt.Fprintln(c.stdout, "This workstation hasn't joined a broker: run `agentbus daemon join <token>`, then `agentbus daemon install`.")
 	}
 }
 

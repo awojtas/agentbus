@@ -42,7 +42,7 @@ func protocolMismatch(daemon string) string {
 	cMaj, cMin, _ := splitProtocol(wire.ProtocolVersion)
 	if dMaj < cMaj || dMaj == cMaj && dMin < cMin {
 		return fmt.Sprintf("the daemon speaks protocol %s, older than this CLI's %s: update what runs the daemon "+
-			"(its host, or run agentbus daemon install again with a newer agentbus), or use a CLI that speaks %s",
+			"(its host, or run agentbus setup again with a newer agentbus), or use a CLI that speaks %s",
 			daemon, wire.ProtocolVersion, daemon)
 	}
 	return fmt.Sprintf("this CLI speaks protocol %s, older than the daemon's %s: update this CLI to the daemon's release",

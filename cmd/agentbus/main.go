@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -43,6 +44,14 @@ var getppid = os.Getppid
 
 const usage = `usage: agentbus <command> [flags]
 
+Set up (it asks which, does only what isn't done yet, and is safe to run again):
+  setup broker [--keep 90d]
+                           on the one machine every workstation reaches; prints their token.
+                           Threads quiet for --keep are removed; 0 keeps everything
+  setup workstation <token>
+                           on each other workstation
+  setup --undo             remove what setup installed
+
 Commands:
   list [--all] [--role R] [--group G]
                            the sessions you can message: host/title, harness, status, group, roles
@@ -52,18 +61,13 @@ Commands:
   reply <thread> <text|->  reply on a thread
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
-  setup [--undo]           set up every harness on this workstation to register its sessions, or undo it
   hook claude|codex        what setup's hooks run: register the session and print the instructions
   opencode install         install the OpenCode plugin
   mcp                      serve list, send, reply and inbox as MCP tools over stdio
   status                   whether this session can send and receive, and if not, what to fix
   stats [--since 24h]      how many messages were sent, delivered and answered, and how fast
-  broker [--listen ADDR]   run the broker every workstation's daemon joins
-  broker token [--url URL] the token a workstation joins the broker with
-  broker install|uninstall keep the broker running for this user, or stop it
-  daemon join <token>      join this workstation to a broker
-  daemon                   run this workstation's daemon
-  daemon install|uninstall keep the daemon running for this user, or stop it
+  broker [--keep 90d]      run the broker in the foreground (setup keeps it running)
+  daemon                   run the daemon in the foreground (setup keeps it running)
   version                  this build's version and protocol
 
 A person's commands, refused from inside an agent session except threads and thread:
@@ -85,6 +89,7 @@ func main() {
 }
 
 type cli struct {
+	lines  *bufio.Scanner // standard input's lines, once setup asks a question
 	env    []string
 	stdin  io.Reader
 	stdout io.Writer

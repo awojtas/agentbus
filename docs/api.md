@@ -176,7 +176,7 @@ use. It serves the routes above at `/v1/` over TLS 1.3, and refuses a request wi
 A daemon joins it with a join token: `agentbus1.` and the unpadded base64url of
 `{"url", "token", "cert"}`, the broker's `https` URL, the secret in hex, and the SHA-256 of the
 certificate's DER in hex. The daemon pins that certificate instead of checking it against a CA, so
-its name and expiry don't matter. `agentbus daemon join` saves the token with the host name in
+its name and expiry don't matter. `agentbus setup` saves the token with the host name in
 `daemon.json` in the configuration folder; `agentbus daemon` reads it and runs `daemon.Run` with
 `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` as its identity
 variables. No other command reads the token.
@@ -335,15 +335,11 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
 | `mcp` | Serves `list`, `send`, `reply` and `inbox` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
-| `setup [--undo]` | Sets up every harness on this workstation to register its sessions and give its agents the instructions, or with `--undo` removes what it set up ([Setup](#setup)). Doesn't need the daemon |
+| `setup`, `setup broker [--keep 90d] [--url URL]`, `setup workstation <token>`, `setup --undo` | Sets this machine up as the broker or a workstation, doing only what isn't done yet, or with `--undo` removes everything it set up ([Setup](#setup)) |
 | `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host and protocol next to the CLI's, the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. `--json` prints one object, `{ok, host, daemonProtocol, cliProtocol, broker, session, problem}`, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
-| `broker [--listen ADDR] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
-| `broker token [--url URL]` | Prints the join token for this user's broker, making its keys if they don't exist yet. The URL defaults to `https://<this machine's name>:7300` |
-| `broker install [--listen ADDR]`, `broker uninstall` | Installs and starts, or stops and removes, a service running `agentbus broker` for this user: a systemd user unit (`agentbus-broker.service`), or on Windows a task at logon (`agentbus-broker`) logging to `agentbus-broker.log` in the configuration folder. Installing again replaces and restarts it |
-| `daemon join [--host NAME] <token>` | Checks the broker in the token takes it, then saves it with this workstation's host name (default: the machine's name) for `agentbus daemon` |
-| `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted |
-| `daemon install`, `daemon uninstall` | As `broker install`, for `agentbus daemon` (`agentbus-daemon`). Refused before `daemon join` |
+| `broker [--listen ADDR] [--keep 90d] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default; the service setup installs runs it. `--keep` is how long it keeps a thread after the thread's last message, in days (`90d`, the default) or as a Go duration (`720h`); a thread quiet that long is removed, and `0` keeps everything. A host embedding the broker sets the period with `Store.SetRetention`. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
+| `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted; the service setup installs runs it |
 | `version` | This build's version, the release's tag or `dev`, and the protocol it speaks: `v2.3.0 (protocol 2.4)`. `--json` prints `{version, protocol}`. Doesn't need the daemon |
 | `threads [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted`, and the newest message's sender and first line. A page with more after it ends with the command that gets it. `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line |
 | `thread <thread> [--limit N] [--follow]` | One thread's messages, oldest first: each one's time, sender and recipient, state (and reason), and text. `--follow` then prints each new message as it arrives, and each change to a printed message's state once, with what it was, until Ctrl-C (exit 0), waiting on the route's `since` and at least a few seconds between polls; the daemon being away is handled as for `threads --follow`. With `--json` every message, and every change, is one `wire.Message` on a line |
@@ -396,7 +392,31 @@ Installing it for a harness:
 
 ## Setup
 
-`agentbus setup` is what a host's hooks and listener do, for a workstation without a host. It sets
+`agentbus setup` makes this machine the broker or a workstation. With no argument it works out
+which: a machine that has joined a broker keeps its role, one whose daemon a host runs (a daemon
+answers but nothing has joined) only has its harnesses set up, and otherwise it asks at a terminal,
+and refuses with usage (exit 2) without one. `setup broker` and `setup workstation <token>` say
+which. Each step is skipped when it is already done:
+
+1. For a broker: the `agentbus-broker` service (a systemd user unit, or on Windows a task at logon
+   logging to `agentbus-broker.log` in the configuration folder) is left alone when the installed
+   definition is the one this binary would write and the broker answers on `127.0.0.1:7300`;
+   otherwise it is installed, or replaced, and started. The definition names the binary's build, so
+   an upgrade replaces it. The broker's own daemon joins it on loopback.
+2. The join: refused, saving nothing, when the broker doesn't take the token. A workstation already
+   joined with the same token and host name is left alone. The host name is `--host`, else the one
+   joined with, else the machine's name.
+3. The `agentbus-daemon` service, as the broker's, checked by the daemon answering as that host;
+   restarted when the join changed. Then the daemon must reach the broker.
+4. The harnesses, as below.
+
+A broker's setup runs the broker with `--keep` when it is given one, and ends with the token for
+workstations, `https://<this machine's name>:7300` unless `--url` says otherwise. It keeps `--keep`
+and `--url` in `broker-setup.json` in the configuration folder, so a later setup without them uses
+them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses}`.
+`--undo` removes the harnesses' set-up, both services and the join, and keeps the broker's keys.
+
+For the harnesses, setup sets
 up each harness whose configuration folder exists or whose CLI is on `PATH`, leaves alone what is
 already set up, and prints what it did to each item: `added`, `unchanged`, `skipped` (with why) or
 `failed`. `--undo` removes only what setup wrote. Both exit 1 when an item failed, after doing the rest.

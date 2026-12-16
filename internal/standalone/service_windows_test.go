@@ -30,9 +30,15 @@ func TestInstallServiceTask(t *testing.T) {
 	}
 	t.Cleanup(func() { run = runCommand })
 
+	if ServiceCurrent("daemon", nil) {
+		t.Fatal("a service nobody installed is current")
+	}
 	name, err := InstallService("daemon", nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !ServiceCurrent("daemon", nil) || ServiceCurrent("daemon", []string{"--log", "x"}) {
+		t.Error("ServiceCurrent doesn't match the task just installed")
 	}
 	if name != "agentbus-daemon" {
 		t.Fatalf("task %q", name)
@@ -52,6 +58,9 @@ func TestInstallServiceTask(t *testing.T) {
 	want := []string{"schtasks /Query /TN agentbus-daemon", "schtasks /End /TN agentbus-daemon", "schtasks /Delete /TN agentbus-daemon /F"}
 	if !reflect.DeepEqual(calls, want) {
 		t.Fatalf("uninstall ran %q, want %q", calls, want)
+	}
+	if ServiceCurrent("daemon", nil) {
+		t.Error("an uninstalled task is current")
 	}
 
 	calls = nil

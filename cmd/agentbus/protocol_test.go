@@ -57,7 +57,7 @@ func TestProtocolMismatch(t *testing.T) {
 		oldConfig bool
 		want      []string
 	}{
-		{"daemon older", older, false, []string{"daemon speaks protocol " + older, "older than this CLI's " + wire.ProtocolVersion, "host", "agentbus daemon install", "a CLI that speaks " + older}},
+		{"daemon older", older, false, []string{"daemon speaks protocol " + older, "older than this CLI's " + wire.ProtocolVersion, "host", "agentbus setup again", "a CLI that speaks " + older}},
 		{"old daemon refuses config", older, true, []string{"daemon speaks protocol " + older, "older than this CLI's " + wire.ProtocolVersion}},
 		{"daemon a minor behind", shifted(0, -1), false, []string{"daemon speaks protocol " + shifted(0, -1), "older than this CLI's"}},
 		{"CLI older", newer, false, []string{"this CLI speaks protocol " + wire.ProtocolVersion, "older than the daemon's " + newer, "update this CLI"}},

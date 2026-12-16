@@ -11,7 +11,7 @@ import (
 )
 
 func TestSystemdUnitQuotes(t *testing.T) {
-	unit := systemdUnit("daemon", `/home/a b/bin/agent"bus`, []string{"broker", "--listen", "100%:$PORT"})
+	unit := systemdUnit("daemon", `/home/a b/bin/agent"bus`, "0123abcd", []string{"broker", "--listen", "100%:$PORT"})
 	want := `ExecStart="/home/a b/bin/agent\"bus" "broker" "--listen" "100%%:$$PORT"`
 	if !strings.Contains(unit, want+"\n") {
 		t.Fatalf("unit lacks %q:\n%s", want, unit)
@@ -24,7 +24,7 @@ func TestSystemdUnitQuotes(t *testing.T) {
 }
 
 func TestTaskXML(t *testing.T) {
-	data := taskXML("daemon", `DESK\a&b`, `C:\Program Files\agentbus.exe`,
+	data := taskXML("daemon", `DESK\a&b`, `C:\Program Files\agentbus.exe`, "0123abcd",
 		[]string{"daemon", "--log", `C:\Users\a b\AppData\Roaming\agentbus\agentbus-daemon.log`})
 	var task struct {
 		User    string `xml:"Principals>Principal>UserId"`

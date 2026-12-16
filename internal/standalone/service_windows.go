@@ -4,47 +4,45 @@ import (
 	"encoding/binary"
 	"os"
 	"os/user"
+	"path/filepath"
 	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 )
 
+// serviceFile is the Task Scheduler task running exe, whose build is b, as `agentbus <command>
+// <flags> --log <LogPath>`, and where InstallService keeps it, so ServiceCurrent can compare it.
+func serviceFile(command, exe, b string, flags []string) (string, []byte, error) {
+	u, err := user.Current()
+	if err != nil {
+		return "", nil, err
+	}
+	logPath, err := LogPath(command)
+	if err != nil {
+		return "", nil, err
+	}
+	dir, err := Dir()
+	if err != nil {
+		return "", nil, err
+	}
+	args := append(append([]string{command}, flags...), "--log", logPath)
+	return filepath.Join(dir, ServiceName(command)+".xml"), utf16LE(taskXML(command, u.Username, exe, b, args)), nil
+}
+
 // InstallService registers and starts a Task Scheduler task running `agentbus <command> <flags>
 // --log <LogPath>` at this user's logon, and returns its name. Installing again replaces the task
 // and restarts it.
 func InstallService(command string, flags []string) (string, error) {
-	exe, err := executable()
+	path, task, err := definition(command, flags)
 	if err != nil {
 		return "", err
 	}
-	u, err := user.Current()
-	if err != nil {
-		return "", err
-	}
-	logPath, err := LogPath(command)
-	if err != nil {
-		return "", err
-	}
-	dir, err := Dir()
-	if err != nil {
-		return "", err
-	}
-	args := append(append([]string{command}, flags...), "--log", logPath)
-	f, err := os.CreateTemp(dir, ".task-*.xml")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(utf16LE(taskXML(command, u.Username, exe, args)))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
+	if err := os.WriteFile(path, task, 0o600); err != nil {
 		return "", err
 	}
 	name := ServiceName(command)
 	_ = run("schtasks", "/End", "/TN", name) // a task that isn't installed or running has nothing to end
-	if err := run("schtasks", "/Create", "/TN", name, "/XML", f.Name(), "/F"); err != nil {
+	if err := run("schtasks", "/Create", "/TN", name, "/XML", path, "/F"); err != nil {
 		return "", err
 	}
 	if err := run("schtasks", "/Run", "/TN", name); err != nil {
@@ -61,7 +59,13 @@ func UninstallService(command string) error {
 		return nil
 	}
 	_ = run("schtasks", "/End", "/TN", name) // ending a task that isn't running fails harmlessly
-	return run("schtasks", "/Delete", "/TN", name, "/F")
+	if err := run("schtasks", "/Delete", "/TN", name, "/F"); err != nil {
+		return err
+	}
+	if dir, err := Dir(); err == nil {
+		os.Remove(filepath.Join(dir, name+".xml"))
+	}
+	return nil
 }
 
 // utf16LE is s as UTF-16 with a byte-order mark, the encoding schtasks reads a task's XML in.

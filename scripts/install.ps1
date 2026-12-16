@@ -75,12 +75,11 @@
         if ($LASTEXITCODE -ne 0) { throw "agentbus install: $bin doesn't run" }
         if ($old) {
             Write-Output "Installed ${bin}: $now, replacing $old."
-            Write-Output "If this machine runs the agentbus broker or daemon, run 'agentbus broker install' or"
-            Write-Output "'agentbus daemon install' again so it restarts on the new binary; across machines, the broker"
-            Write-Output "goes first (https://github.com/awojtas/agentbus/blob/main/docs/upgrading.md)."
+            Write-Output "If this machine runs the agentbus broker or daemon, run 'agentbus setup' again so it"
+            Write-Output "restarts on the new binary; across machines, the broker goes first (https://github.com/awojtas/agentbus/blob/main/docs/upgrading.md)."
         }
         else {
-            Write-Output "Installed ${bin}: $now"
+            Write-Output "Installed ${bin}: $now. Next, run 'agentbus setup'."
         }
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         $onPath = @(($env:Path, $userPath) -join ';' -split ';' | Where-Object { $_.TrimEnd('\') -eq $dir.TrimEnd('\') })
