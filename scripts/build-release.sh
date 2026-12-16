@@ -26,7 +26,9 @@ for target in "${targets[@]}"; do
   node_os=${goos/windows/win32}
   exe=agentbus
   [ "$goos" = windows ] && exe=agentbus.exe
-  CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath \
+  # -buildvcs=false: Go stamps the commit's tag, if any, into the binary, and a re-run finds the tag
+  # its first run pushed, so it would build different bytes from the Release it is checking against.
+  CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch go build -trimpath -buildvcs=false \
     -ldflags="-s -X main.version=$version" -o "$pkg/$node_os-${goarch/amd64/x64}/$exe" ./cmd/agentbus
 done
 (cd "$pkg" && npm pkg set "version=${version#v}")
