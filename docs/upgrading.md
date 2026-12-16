@@ -56,8 +56,8 @@ which every server accepts.
    broker's machine, then run `agentbus broker install` again, which restarts the broker on the new
    binary. Daemons still on its old release are now at most one minor behind it, which it accepts.
 2. **The daemons.** Deploy the host's per-workstation process on each workstation. On its own:
-   install the new CLI, then run `agentbus daemon install` again. On Windows the install script
-   replaces `agentbus.exe` while the daemon still runs it, so until this restart the daemon is the
+   install the new CLI, then run `agentbus daemon install` again. The install script replaces the
+   binary while the daemon still runs it, on Windows too, so until this restart the daemon runs the
    old release.
 3. **The CLIs.** Install the CLI built from the same release as the workstation's daemon, then run
    `agentbus opencode install` again where OpenCode runs; a running OpenCode loads the new plugin at
