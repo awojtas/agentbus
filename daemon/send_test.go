@@ -162,6 +162,19 @@ func TestSendThatOutlastsTheDeadlineSaysItMayHaveGone(t *testing.T) {
 	}
 }
 
+func TestSendCutOffBeforeReachingTheBrokerSaysNothingWasSent(t *testing.T) {
+	shortSendRetry(t, 5*time.Second, 300*time.Millisecond)
+	var count atomic.Int32
+	h := startFronted(t, nil, sends(&count, func(_ int32, w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+		http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
+	}))
+
+	_, err := h.send("m1", "recv", "hi")
+	if err == nil || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatalf("send = %v, want one saying nothing was sent", err)
+	}
+}
+
 func TestSendRefusalIsNotRetried(t *testing.T) {
 	var count atomic.Int32
 	h := startFronted(t, nil, sends(&count, func(_ int32, w http.ResponseWriter, r *http.Request, next http.Handler) {

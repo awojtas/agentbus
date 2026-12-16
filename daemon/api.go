@@ -200,22 +200,29 @@ func (d *daemon) sendRetrying(ctx context.Context, p wire.Post) (wire.Message, e
 			return m, err
 		}
 		maybeSent = maybeSent || !unreached(err)
+		var why string
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
-			return m, fmt.Errorf("not within %s, so the message may have been sent: check `agentbus threads` before sending it again", sendDeadline)
+			why = fmt.Sprintf("not within %s", sendDeadline)
 		case ctx.Err() != nil:
 			return m, err
-		case time.Since(began)+backoff <= sendRetryFor:
-		case maybeSent:
-			return m, fmt.Errorf("%v, for %s, so the message may have been sent: check `agentbus threads` before sending it again", err, sendRetryFor)
+		case time.Since(began)+backoff > sendRetryFor:
+			why = fmt.Sprintf("%v, for %s", err, sendRetryFor)
 		default:
-			return m, fmt.Errorf("%v, for %s; nothing was sent: send it again in a few minutes", err, sendRetryFor)
+			d.log.Warn("agentbus: retrying a send the broker didn't answer", "id", p.ID, "err", err, "retry", backoff)
+			if sleep(ctx, backoff) {
+				backoff = min(backoff*2, sendBackoffMax)
+				continue
+			}
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return m, ctx.Err()
+			}
+			why = fmt.Sprintf("not within %s", sendDeadline)
 		}
-		d.log.Warn("agentbus: retrying a send the broker didn't answer", "id", p.ID, "err", err, "retry", backoff)
-		if !sleep(ctx, backoff) {
-			continue // The next attempt finds ctx done and says why.
+		if maybeSent {
+			return m, fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
 		}
-		backoff = min(backoff*2, sendBackoffMax)
+		return m, fmt.Errorf("%s; nothing was sent: send it again in a few minutes", why)
 	}
 }
 

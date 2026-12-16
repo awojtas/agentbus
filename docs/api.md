@@ -111,7 +111,8 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
   or something in front of it answered), saying nothing was sent and to send it again in a few
   minutes; otherwise saying it may have been sent and to check `threads` before sending it again.
   The daemon answers within `wire.SendWait` plus 10 seconds in all, before the CLI stops waiting; a
-  send still unanswered then is 502 `internal`, saying it may have been sent.
+  send still unanswered then is 502 `internal` too, worded the same way by whether an attempt can
+  have reached the broker.
 - A send on a thread a person has muted, or from or to a session they have muted, is 409 `muted`.
 
 A person's routes, `threads`, `post` and `mute`, are passed to the broker's
