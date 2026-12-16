@@ -62,8 +62,11 @@ reason: one OpenCode process holds several sessions, all in one environment.
 
 A title is how a session is messaged, so two live sessions on a host can't share one. A
 registration whose title another live session on the host already has gets the first free `-2`,
-`-3`… after it, and the answer's `title` is the one it got. Registering again keeps that suffix
-while it stays free, and the daemon does the same at start for registrations it kept from before.
+`-3`… after it, and the answer's `title` is the one it got. A registration whose title is free gets
+it, whatever suffix the session had before. The daemon remembers the title each session asked for,
+and once no other live session on the host holds it, its next sweep gives the session that title
+back, as after a restart or `/clear` whose successor registered while its predecessor still counted
+as live; until then the session keeps its suffix. Threads follow the session, not its title.
 Sessions the host lists (`Config.Discover`) are taken as titled.
 
 A registration's `group` and `roles` are the host's or the session's to choose, such as the project

@@ -53,8 +53,9 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.registering.Lock()
+	asked := reg.Title
 	reg.Title = d.uniqueTitle(reg)
-	err := d.reg.put(reg)
+	err := d.reg.put(reg, asked)
 	d.registering.Unlock()
 	if err != nil {
 		httpx.Error(w, err)
@@ -105,7 +106,10 @@ func (d *daemon) handleUnregister(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &body) {
 		return
 	}
+	// Under registering, so a retitle running now can't put the registration back.
+	d.registering.Lock()
 	found, err := d.reg.remove(body.ID)
+	d.registering.Unlock()
 	if err != nil {
 		httpx.Error(w, err)
 		return
@@ -270,7 +274,8 @@ func answer(w http.ResponseWriter, v any, err error) {
 
 // uniqueTitle is reg's title, or, when another live session on this host already has it, the title
 // with the first free -2, -3… after it: a title is how a session is messaged, so two on one host
-// can't share one. A session registering again keeps the suffix it was given while that stays free.
+// can't share one. A session already suffixed keeps its suffix while the title stays taken, so it
+// isn't renamed each time a lower one frees.
 func (d *daemon) uniqueTitle(reg wire.Registration) string {
 	registered, discovered := d.sessions()
 	taken := map[string]bool{}

@@ -18,11 +18,26 @@ import (
 type registry struct {
 	path string
 	mu   sync.Mutex
-	m    map[string]wire.Registration
+	m    map[string]entry
+}
+
+// entry is a registration under the title it was given, with the title it asked for, which it gets
+// back once no other live session on the host holds it.
+type entry struct {
+	wire.Registration
+	// Asked is empty in a registry kept from before it was recorded; Title stands in for it then.
+	Asked string `json:"asked,omitempty"`
+}
+
+func (e entry) asked() string {
+	if e.Asked == "" {
+		return e.Title
+	}
+	return e.Asked
 }
 
 func loadRegistry(path string) (*registry, error) {
-	r := &registry{path: path, m: map[string]wire.Registration{}}
+	r := &registry{path: path, m: map[string]entry{}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return r, nil
@@ -30,13 +45,13 @@ func loadRegistry(path string) (*registry, error) {
 		// The daemon logs this and carries on, so the registry must still be usable.
 		return r, fmt.Errorf("%s: %w; starting empty", path, err)
 	}
-	var list []wire.Registration
+	var list []entry
 	if err := json.Unmarshal(data, &list); err != nil {
 		// A corrupt file loses only registrations, which each session's next start restores.
 		return r, fmt.Errorf("%s: %w; starting empty", path, err)
 	}
-	for _, reg := range list {
-		r.m[reg.ID] = reg
+	for _, e := range list {
+		r.m[e.ID] = e
 	}
 	return r, nil
 }
@@ -44,25 +59,35 @@ func loadRegistry(path string) (*registry, error) {
 func (r *registry) get(id string) (wire.Registration, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	reg, ok := r.m[id]
-	return reg, ok
+	e, ok := r.m[id]
+	return e.Registration, ok
 }
 
 func (r *registry) all() []wire.Registration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]wire.Registration, 0, len(r.m))
-	for _, reg := range r.m {
-		out = append(out, reg)
+	entries := r.entries()
+	out := make([]wire.Registration, len(entries))
+	for i, e := range entries {
+		out[i] = e.Registration
 	}
-	slices.SortFunc(out, func(a, b wire.Registration) int { return strings.Compare(a.ID, b.ID) })
 	return out
 }
 
-func (r *registry) put(reg wire.Registration) error {
+func (r *registry) entries() []entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.m[reg.ID] = reg
+	out := make([]entry, 0, len(r.m))
+	for _, e := range r.m {
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b entry) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// put keeps reg, under the title it was given, as having asked for title asked.
+func (r *registry) put(reg wire.Registration, asked string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.m[reg.ID] = entry{Registration: reg, Asked: asked}
 	return r.saveLocked()
 }
 
@@ -84,9 +109,9 @@ func (r *registry) remove(ids ...string) (bool, error) {
 }
 
 func (r *registry) saveLocked() error {
-	list := make([]wire.Registration, 0, len(r.m))
-	for _, reg := range r.m {
-		list = append(list, reg)
+	list := make([]entry, 0, len(r.m))
+	for _, e := range r.m {
+		list = append(list, e)
 	}
 	data, err := json.Marshal(list)
 	if err != nil {

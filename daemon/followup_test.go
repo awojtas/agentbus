@@ -208,7 +208,7 @@ func TestSenderThatHasEndedGetsNoNotice(t *testing.T) {
 	t.Run("process gone", func(t *testing.T) {
 		d, logs := bareDaemon(t)
 		if err := d.reg.put(wire.Registration{ID: "alice", Title: "alice", Harness: wire.HarnessClaude,
-			Handle: wire.Handle{ClaudeSocket: "/nonexistent.sock", PID: 1 << 30}}); err != nil {
+			Handle: wire.Handle{ClaudeSocket: "/nonexistent.sock", PID: 1 << 30}}, "alice"); err != nil {
 			t.Fatal(err)
 		}
 		d.notify(failed)
