@@ -119,20 +119,39 @@ func (s *Store) threads(ctx context.Context, session, before string, limit int) 
 		if i == limit {
 			break
 		}
-		t, err := s.summary(ctx, th)
-		if err != nil {
-			return wire.ThreadPage{}, err
-		}
-		page.Threads = append(page.Threads, t)
 		if i == limit-1 && len(ids) > limit {
 			page.Next = strconv.FormatInt(lasts[i], 10)
 		}
+		t, err := s.summary(ctx, th)
+		if isRefusal(err, wire.ErrUnknownThread) {
+			continue // removed by the retention pass since it was listed
+		} else if err != nil {
+			return wire.ThreadPage{}, err
+		}
+		page.Threads = append(page.Threads, t)
 	}
 	return page, nil
 }
 
-// summary is thread id as a list shows it.
+// summary is thread id as a list shows it. Its reads aren't one transaction, so the retention pass
+// can remove the thread partway through; a read that then fails finds the thread gone.
 func (s *Store) summary(ctx context.Context, id string) (wire.Thread, error) {
+	t, err := s.readSummary(ctx, id)
+	if err != nil && !isRefusal(err, wire.ErrUnknownThread) {
+		var n int
+		if s.db.QueryRowContext(ctx, `SELECT count(*) FROM threads WHERE id = ?`, id).Scan(&n) == nil && n == 0 {
+			return t, refuse(wire.ErrUnknownThread, "no thread %q", id)
+		}
+	}
+	return t, err
+}
+
+func isRefusal(err error, code wire.ErrorCode) bool {
+	var we *wire.Error
+	return errors.As(err, &we) && we.Code == code
+}
+
+func (s *Store) readSummary(ctx context.Context, id string) (wire.Thread, error) {
 	t := wire.Thread{ID: id}
 	var a, b string
 	var created, last int64
