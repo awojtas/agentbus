@@ -39,10 +39,11 @@ func startStats(t *testing.T, d *statsDaemon) {
 }
 
 var report = wire.Stats{
-	Since:    sent.Add(-24 * time.Hour),
-	Until:    sent,
-	Messages: wire.MessageStats{Sent: 5, Delivered: 4, Queued: 1},
-	Asks:     wire.AskStats{Asked: 3, Answered: 2, Unanswered: 1, ReplyMedianSeconds: 20, ReplyP90Seconds: 90.4},
+	Since:     sent.Add(-24 * time.Hour),
+	Until:     sent,
+	Messages:  wire.MessageStats{Sent: 5, Delivered: 4, Queued: 1},
+	Asks:      wire.AskStats{Asked: 3, Answered: 2, Unanswered: 1, ReplyMedianSeconds: 20, ReplyP90Seconds: 90.4},
+	Unreached: &wire.UnreachedStats{UnknownTitle: 2, AmbiguousTitle: 1, AmbiguousRole: 1},
 }
 
 func TestStats(t *testing.T) {
@@ -53,6 +54,7 @@ func TestStats(t *testing.T) {
 		"asks:        3 sent, 2 answered, 1 unanswered\n" +
 		"reply time:  median 20s, 90th percentile 1m30s\n" +
 		"messages:    5 sent: 4 delivered, 1 queued, 0 held, 0 unconfirmed, 0 failed, 0 muted\n" +
+		"unreached:   4 sends reached no one: 2 unknown title, 1 ambiguous title, 0 unknown role, 1 ambiguous role\n" +
 		"a person:    0 messages posted\n"
 	if r.code != exitOK || r.stdout != want {
 		t.Fatalf("stats = %+v, want:\n%s", r, want)
@@ -64,6 +66,25 @@ func TestStats(t *testing.T) {
 	d.report.Asks = wire.AskStats{Asked: 1, Unanswered: 1}
 	if r := runCLI("", personEnv, "stats"); !strings.Contains(r.stdout, "reply time:  no replies\n") || d.queries[1] != "since=24h0m0s" {
 		t.Errorf("stats with nothing answered, by default the last day: %+v, queries %q", r, d.queries)
+	}
+}
+
+// A broker or daemon older than protocol 2.7 leaves unreached sends out of the report, which isn't the
+// same as none.
+func TestStatsFromABrokerThatDoesntCountUnreached(t *testing.T) {
+	older := report
+	older.Unreached = nil
+	startStats(t, &statsDaemon{report: older})
+	if r := runCLI("", personEnv, "stats"); r.code != exitOK || !strings.Contains(r.stdout, "unreached:   not reported: the broker or daemon is older than protocol 2.7\n") {
+		t.Errorf("stats from an older broker = %+v", r)
+	}
+	r := runCLI("", personEnv, "stats", "--json")
+	if r.code != exitOK || strings.Contains(r.stdout, "unreached") {
+		t.Errorf("stats --json from an older broker = %+v, want no unreached", r)
+	}
+	var st wire.Stats
+	if err := json.Unmarshal([]byte(`{"since":"2026-01-01T00:00:00Z","until":"2026-01-02T00:00:00Z","messages":{"sent":1},"asks":{},"personMessages":0}`), &st); err != nil || st.Unreached != nil {
+		t.Errorf("an older broker's report decodes to %+v, %v; want unreached absent", st, err)
 	}
 }
 
@@ -81,6 +102,8 @@ func TestStatsJSONHoldsCountsOnly(t *testing.T) {
 			for k, e := range v {
 				walk(path+"."+k, e)
 			}
+		case nil:
+			t.Errorf("%s is null", path)
 		case string:
 			if path != ".since" && path != ".until" {
 				t.Errorf("%s is a string, %q: the report holds counts and times only", path, v)
@@ -88,6 +111,9 @@ func TestStatsJSONHoldsCountsOnly(t *testing.T) {
 		}
 	}
 	walk("", got)
+	if u, ok := got["unreached"].(map[string]any); !ok || u["unknownTitle"] != 2.0 || u["ambiguousRole"] != 1.0 {
+		t.Errorf("stats --json unreached = %v", got["unreached"])
+	}
 }
 
 func TestStatsRefusals(t *testing.T) {

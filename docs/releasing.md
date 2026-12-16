@@ -1,8 +1,8 @@
 # Releasing
 
-Each push to `main` that changes more than docs is the next release: the `Publish` workflow tags it (see [Version numbers](#version-numbers)) and builds `@grainboxlimited/agentbus`, one npm package carrying `agentbus` for linux-x64, linux-arm64, win32-x64 and win32-arm64. Pull requests build the package but don't tag or publish it.
+Each push to `main` that changes more than docs is the next release: the `Publish` workflow tags it (see [Version numbers](#version-numbers)) and builds `@grainboxlimited/agentbus`, one npm package carrying `agentbus` for linux-x64, linux-arm64, win32-x64 and win32-arm64. It also puts the same binaries on the tag's GitHub Release, one archive per platform (`agentbus_X.Y.Z_<os>_<arch>`, `.tar.gz` for Linux, `.zip` for Windows) and a `checksums.txt` of their SHA-256 sums, for a machine without npm or Node.js. Pull requests build the package and the archives but don't tag or publish either.
 
-`scripts/build-release.sh vX.Y.Z` builds the same package locally, into `npm-dist/`.
+`scripts/build-release.sh vX.Y.Z` builds the same package locally, into `npm-dist/`, and the archives into `release-dist/`. It fails unless each archive's binary is byte-for-byte the one in the package. The archives are reproducible, so a re-run of `Publish` uploads only the assets the Release is missing and then checks the Release's `checksums.txt` matches its own.
 
 To move a workstation or a host onto a release, see [`upgrading.md`](upgrading.md).
 
@@ -21,17 +21,9 @@ Go requires a module tagged `v2.0.0` or later to end its path in `/vN`. The brea
 
 ## Publishing to npm
 
-The `publish-npm` job publishes with npm trusted publishing (GitHub OIDC, no token). npm only lets a package trust a workflow once the package exists, so the job stays off until the repository variable `NPM_PUBLISH` is `true`. Until then each release run shows a warning and keeps the package as its `npm-package` artifact for 7 days.
+The `publish-npm` job publishes each release with npm trusted publishing (GitHub OIDC, no token), with a signed provenance statement. The package trusts the workflow `publish.yml` in `awojtas/agentbus` (`npm trust list @grainboxlimited/agentbus`). A re-run skips a version npm already has.
 
-### One-time setup (owner)
-
-1. Push to `main` and let `Publish` go green. It tags `v0.1.0`.
-2. Download that run's package: `gh run download <run-id> -R awojtas/agentbus -n npm-package`.
-3. Log in as a member of the `grainboxlimited` npm org (`npm login`) and publish it by hand: `npm publish ./grainboxlimited-agentbus-0.1.0.tgz --access public`.
-4. On npmjs.com, open the package's **Settings**, add a **Trusted Publisher** for GitHub Actions: owner `awojtas`, repository `agentbus`, workflow `publish.yml`, no environment.
-5. Turn the job on: `gh variable set NPM_PUBLISH --body true -R awojtas/agentbus`.
-
-The next push to `main` publishes on its own. A re-run skips a version npm already has.
+The repository variable `NPM_PUBLISH` switches it. To stop publishing, `gh variable set NPM_PUBLISH --body false -R awojtas/agentbus`: each release run then shows a warning and keeps the package as its `npm-package` artifact for 7 days, which a member of the `grainboxlimited` npm org can publish by hand with `npm publish ./grainboxlimited-agentbus-<version>.tgz --access public` (the `./` matters).
 
 ### Required checks
 

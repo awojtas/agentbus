@@ -10,7 +10,7 @@ procedure.
 |---|---|---|
 | Broker | The host's server, built from the agentbus release in the host's `go.mod` (Spammy: the relay) | `agentbus broker`, kept running by `agentbus broker install`, from the CLI's release |
 | Daemon | The host's per-workstation process, built from the same pin (Spammy: the listener) | `agentbus daemon`, kept running by `agentbus daemon install`, from the CLI's release |
-| CLI | The host's release, built from the same pin (Spammy: `~/.local/bin/agentbus`, installed and updated by `spammy-update`) | npm: `npm i -g @grainboxlimited/agentbus` |
+| CLI | The host's release, built from the same pin (Spammy: `~/.local/bin/agentbus`, installed and updated by `spammy-update`) | npm: `npm i -g @grainboxlimited/agentbus`, or without Node.js, the archive for its platform on the release's [GitHub Release](https://github.com/awojtas/agentbus/releases) |
 | OpenCode plugin | Written by `agentbus opencode install`, from whichever CLI runs it | Same |
 
 So the version a host runs is its pin, and moving to a new release is a pin bump and a deploy, not
@@ -97,4 +97,5 @@ hasn't moved, bring the CLI to the daemon's release instead. Never roll the brok
 | The broker, quoting a `protocol` error | The daemon is ahead of the broker, more than one minor behind it, or on another major | Bring the behind side up: deploy the broker at the daemon's release (step 1), or this workstation's daemon at the broker's (step 2) |
 
 Installing a particular CLI release from npm: `npm i -g @grainboxlimited/agentbus@<version>`, with
-the daemon's release as the version.
+the daemon's release as the version. Without npm: `gh release download v<version> -R awojtas/agentbus
+-p '*<os>_<arch>*' -p checksums.txt`, then check and extract it as the README's Install step does.

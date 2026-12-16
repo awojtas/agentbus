@@ -10,7 +10,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const PROTOCOL = "2.6";
+const PROTOCOL = "2.7";
 // Longer than the daemon holds a poll (25 seconds).
 const REQUEST_TIMEOUT = 60_000;
 const BACKOFF_MAX = 30_000;

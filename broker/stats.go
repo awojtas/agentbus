@@ -64,6 +64,38 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 		return st, err
 	}
 
+	// An hour's row counts if any of the hour is in the period.
+	rows, err = s.db.QueryContext(ctx, `SELECT reason, by_role, sum(n) FROM unreached WHERE hour > ? GROUP BY 1, 2`,
+		from-int64(time.Hour))
+	if err != nil {
+		return st, err
+	}
+	st.Unreached = &wire.UnreachedStats{}
+	for rows.Next() {
+		var reason wire.ErrorCode
+		var byRole bool
+		var n int
+		if err := rows.Scan(&reason, &byRole, &n); err != nil {
+			rows.Close()
+			return st, err
+		}
+		u := st.Unreached
+		switch {
+		case reason == wire.ErrUnknownTo && byRole:
+			u.UnknownRole += n
+		case reason == wire.ErrUnknownTo:
+			u.UnknownTitle += n
+		case reason == wire.ErrAmbiguous && byRole:
+			u.AmbiguousRole += n
+		case reason == wire.ErrAmbiguous:
+			u.AmbiguousTitle += n
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return st, err
+	}
+
 	// Each ask with its recipient's first reply on the thread, if any.
 	rows, err = s.db.QueryContext(ctx, `SELECT a.sent, (SELECT min(r.sent) FROM messages r
 			WHERE r.thread = a.thread AND r.seq > a.seq AND r.person = 0

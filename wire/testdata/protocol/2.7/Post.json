@@ -1,0 +1,10 @@
+{
+  "id": "string",
+  "from": "string",
+  "to": "string",
+  "role": "string",
+  "group": "string",
+  "thread": "string",
+  "kind": "kind",
+  "text": "string"
+}

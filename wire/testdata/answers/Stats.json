@@ -17,5 +17,11 @@
     "replyMedianSeconds": 1.5,
     "replyP90Seconds": 1.5
   },
-  "personMessages": 1
+  "personMessages": 1,
+  "unreached": {
+    "unknownTitle": 1,
+    "ambiguousTitle": 1,
+    "unknownRole": 1,
+    "ambiguousRole": 1
+  }
 }

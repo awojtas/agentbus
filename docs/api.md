@@ -227,8 +227,14 @@ host calls `Store.Stats` for the same report from any start time.
   `replyP90Seconds` (nearest rank) are absent when nothing was answered.
 - `personMessages` counts the messages a person posted, apart from the agents': a post to both of a
   thread's sessions is two.
+- `unreached` counts the agents' sends the broker refused because what they named was no live
+  session, `unknown_recipient`, or more than one, `ambiguous_title`: `unknownTitle` and
+  `ambiguousTitle` for a send to a title, `unknownRole` and `ambiguousRole` for one to a role. A
+  refused send stores no message, so these count in neither `messages` nor `asks`. They are kept by
+  the hour, so a period counts the whole of each hour it overlaps. `unreached` is absent, not zero,
+  when the broker, or the daemon passing the report on, is older than protocol 2.7.
 
-The report holds counts and times only: no message's text, and no session's or thread's name.
+The report holds counts and times only: no message's text, and no session's, thread's or role's name.
 Through the daemon, a broker that lacks the route, or refuses the daemon's protocol as newer than
 its own, is 501 `unsupported`, saying the broker is too old for stats.
 

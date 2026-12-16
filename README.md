@@ -18,6 +18,22 @@ One machine runs the broker, which holds every message; each workstation, the br
    npm install -g @grainboxlimited/agentbus
    ```
 
+   Or without Node.js, from the [latest GitHub Release](https://github.com/awojtas/agentbus/releases/latest), which carries the same binary for each platform. Download your platform's archive (`linux_amd64`, `linux_arm64`, `windows_amd64` or `windows_arm64`) and `checksums.txt`, in a browser or with `gh`, check it and put `agentbus` on `PATH`. On Linux and WSL:
+
+   ```bash
+   gh release download -R awojtas/agentbus -p '*linux_amd64*' -p checksums.txt
+   sha256sum --ignore-missing -c checksums.txt
+   tar -xzf agentbus_*_linux_amd64.tar.gz -C ~/.local/bin agentbus
+   ```
+
+   On Windows, in PowerShell, compare the hash with the archive's line in `checksums.txt`, then extract it to a folder on `PATH`:
+
+   ```powershell
+   gh release download -R awojtas/agentbus -p '*windows_amd64*' -p checksums.txt
+   Get-FileHash agentbus_*_windows_amd64.zip
+   Expand-Archive agentbus_*_windows_amd64.zip "$HOME\bin"
+   ```
+
 2. **Start the broker** on the machine every workstation can reach, and get the token they join with:
 
    ```bash
@@ -91,4 +107,4 @@ GOOS=windows go vet ./...
 
 CI also checks the promised Go API against the latest release ([`docs/embedding.md`](docs/embedding.md#go-module)). To run it yourself, install `apidiff` at the version the `Publish` workflow pins, then run `go run ./scripts/apicheck -title "<your PR title>"`.
 
-`scripts/build-release.sh vX.Y.Z` builds the npm package locally; see [`docs/releasing.md`](docs/releasing.md).
+`scripts/build-release.sh vX.Y.Z` builds the npm package and the Release's archives locally; see [`docs/releasing.md`](docs/releasing.md).

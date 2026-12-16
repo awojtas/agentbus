@@ -11,7 +11,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.6"
+const ProtocolVersion = "2.7"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -414,6 +414,18 @@ type Stats struct {
 	// PersonMessages is how many messages a person posted; a post to both of a thread's sessions is
 	// two. They count in neither Messages nor Asks.
 	PersonMessages int `json:"personMessages"`
+	// Unreached is absent when the broker, or the daemon passing the report on, is older than protocol 2.7.
+	Unreached *UnreachedStats `json:"unreached,omitempty"`
+}
+
+// UnreachedStats counts the sends the broker refused because what they named was no live session,
+// unknown_recipient, or more than one, ambiguous_title, split by whether a send named a title or a
+// role. Counted by the hour: a period counts the whole of each hour it overlaps.
+type UnreachedStats struct {
+	UnknownTitle   int `json:"unknownTitle"`
+	AmbiguousTitle int `json:"ambiguousTitle"`
+	UnknownRole    int `json:"unknownRole"`
+	AmbiguousRole  int `json:"ambiguousRole"`
 }
 
 // MessageStats counts the agents' messages sent in the period by the state each is in now.

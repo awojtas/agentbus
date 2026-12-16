@@ -212,19 +212,8 @@ func startFronted(t *testing.T, discover func(context.Context) ([]wire.Registrat
 	h.register(t, wire.Registration{ID: "s1", Title: "sender", Harness: wire.HarnessOther})
 	h.register(t, wire.Registration{ID: "r1", Title: "recv", Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
-	// Registering answers before the sync loop reports to the broker.
-	deadline = time.Now().Add(5 * time.Second)
-	for _, title := range []string{"sender", "recv"} {
-		for {
-			if h.listed(t, title) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s never reached the broker", title)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
+	h.waitListed(t, "sender")
+	h.waitListed(t, "recv")
 	return h
 }
 
@@ -477,6 +466,19 @@ func TestReportStopsWithTheDaemon(t *testing.T) {
 	case i := <-attempts:
 		t.Fatalf("attempt %d after the daemon stopped", i)
 	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// waitListed waits for the broker to list a live session titled title. Registering answers before
+// the sync loop reports to the broker, so a send straight after it can find no such session.
+func (h *harness) waitListed(t *testing.T, title string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !h.listed(t, title) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never reached the broker", title)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
