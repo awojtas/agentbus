@@ -24,7 +24,10 @@ type Server struct {
 	sendWait, pollWait time.Duration
 }
 
+// NewServer serves store, and from now on removes from it what is past its retention period
+// (Store.SetRetention), at once and then hourly, until it closes.
 func NewServer(store *Store) *Server {
+	store.startPruning()
 	s := &Server{store: store, sendWait: wire.SendWait, pollWait: wire.PollWait}
 	// Start the counter somewhere a daemon's since from before a restart is unlikely to match.
 	s.changes.ver = uint64(time.Now().UnixNano())

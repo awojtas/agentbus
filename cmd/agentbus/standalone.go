@@ -2,18 +2,53 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/awojtas/agentbus/v2/broker"
 	"github.com/awojtas/agentbus/v2/internal/standalone"
 )
+
+const keepUsage = "how long to keep a thread after its last message, in days (90d) or as 720h; 0 keeps everything"
+
+// keepFlag is a retention period, written in whole days, which time.ParseDuration doesn't take, or
+// as a Go duration.
+type keepFlag time.Duration
+
+func (k keepFlag) String() string {
+	const day = 24 * time.Hour
+	if d := time.Duration(k); d%day == 0 {
+		return strconv.FormatInt(int64(d/day), 10) + "d"
+	}
+	return time.Duration(k).String()
+}
+
+func (k *keepFlag) Set(s string) error {
+	d, err := time.ParseDuration(s)
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		var n int64
+		n, err = strconv.ParseInt(days, 10, 64)
+		d = time.Duration(n) * 24 * time.Hour
+		if err == nil && (n < 0 || n > math.MaxInt64/int64(24*time.Hour)) {
+			err = errors.New("out of range")
+		}
+	}
+	if err != nil || d < 0 {
+		return fmt.Errorf("%q isn't a period such as 90d or 720h", s)
+	}
+	*k = keepFlag(d)
+	return nil
+}
 
 // joinCheckWait bounds `daemon join`'s check that the broker takes the token.
 const joinCheckWait = 15 * time.Second
@@ -30,8 +65,10 @@ func (c *cli) broker(args []string) int {
 	sub, args := subcommand(args)
 	switch sub {
 	case "":
-		fs := c.flags("broker", "[--listen ADDR] [--log FILE]")
+		fs := c.flags("broker", "[--listen ADDR] [--keep 90d] [--log FILE]")
 		listen := fs.String("listen", fmt.Sprintf(":%d", standalone.Port), "the address to serve on")
+		keep := keepFlag(broker.DefaultRetention)
+		fs.Var(&keep, "keep", keepUsage)
 		logPath := fs.String("log", "", "append the log to this file, as the service does, instead of standard error")
 		if _, code := c.parse(fs, args, 0); code >= 0 {
 			return code
@@ -41,7 +78,7 @@ func (c *cli) broker(args []string) int {
 			if err != nil {
 				return err
 			}
-			return standalone.ServeBroker(ctx, ln, log)
+			return standalone.ServeBroker(ctx, ln, log, time.Duration(keep))
 		})
 	case "token":
 		fs := c.flags("broker token", "[--url URL]")
@@ -62,21 +99,31 @@ func (c *cli) broker(args []string) int {
 		}
 		return c.answer("broker token", map[string]string{"token": j.String()}, j.String())
 	case "install":
-		fs := c.flags("broker install", "[--listen ADDR]")
+		fs := c.flags("broker install", "[--listen ADDR] [--keep 90d]")
 		listen := fs.String("listen", "", "the address to serve on (default :7300)")
+		keep := keepFlag(broker.DefaultRetention)
+		fs.Var(&keep, "keep", keepUsage)
 		if _, code := c.parse(fs, args, 0); code >= 0 {
 			return code
 		}
-		var flags []string
-		if *listen != "" {
-			flags = []string{"--listen", *listen}
-		}
-		return c.install("broker", flags)
+		return c.install("broker", brokerServiceFlags(*listen, keep))
 	case "uninstall":
 		return c.uninstall("broker", args)
 	}
 	fmt.Fprintf(c.stderr, "agentbus broker: unknown subcommand %q\n\n%s", sub, usage)
 	return exitUsage
+}
+
+// brokerServiceFlags are the flags `broker install` runs the broker with: those it was given.
+func brokerServiceFlags(listen string, keep keepFlag) []string {
+	var flags []string
+	if listen != "" {
+		flags = []string{"--listen", listen}
+	}
+	if time.Duration(keep) != broker.DefaultRetention {
+		flags = append(flags, "--keep", keep.String())
+	}
+	return flags
 }
 
 func (c *cli) daemon(args []string) int {
@@ -144,6 +191,8 @@ func (c *cli) serve(command, logPath string, run func(context.Context, *slog.Log
 		standalone.DetachConsole()
 	}
 	log := slog.New(slog.NewTextHandler(out, nil))
+	// The broker package logs to the default logger.
+	slog.SetDefault(log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, log); err != nil {

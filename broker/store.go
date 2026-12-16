@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +37,11 @@ var migrations embed.FS
 type Store struct {
 	db     *sql.DB
 	limits Limits
+	// retention is SetRetention's period, in nanoseconds.
+	retention   atomic.Int64
+	pruneOnce   sync.Once
+	stopPruning func()
+	pruned      chan struct{}
 }
 
 // Limits bound runaway traffic: a sender, or two sessions replying to each other, that send faster
@@ -82,6 +89,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, limits: defaultLimits}
+	s.retention.Store(int64(DefaultRetention))
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
@@ -89,8 +97,14 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// Close closes the database.
-func (s *Store) Close() error { return s.db.Close() }
+// Close stops removing what is past the retention period and closes the database.
+func (s *Store) Close() error {
+	s.pruneOnce.Do(func() {})
+	if s.stopPruning != nil {
+		s.stopPruning()
+	}
+	return s.db.Close()
+}
 
 func (s *Store) migrate() error {
 	files, err := fs.Glob(migrations, "migrations/*.sql")
@@ -184,7 +198,7 @@ func (s *Store) querySessions(ctx context.Context, where string, args ...any) ([
 	return out, rows.Err()
 }
 
-// Sessions lists every session on every host, gone ones included.
+// Sessions lists every session on every host, the gone ones the retention period keeps included.
 func (s *Store) Sessions(ctx context.Context) ([]wire.Session, error) {
 	return s.querySessions(ctx, `ORDER BY host, title, id`)
 }

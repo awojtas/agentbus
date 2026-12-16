@@ -13,13 +13,16 @@ import (
 // Stats reports how the agents' messages sent from since until now fared, and how many messages a
 // person posted. An ask is a thread's first message, answered once its recipient, or the session that
 // took its place on the thread after a restart, sends on the thread.
-// A since before 1970, the zero time included, counts everything.
+// A since before 1970, the zero time included, counts everything. A since before the retention
+// period (Store.SetRetention) starts is moved to the period's start, which the answer's Since says.
 func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) {
 	var from int64
 	// UnixNano is undefined before 1678, so the zero time can't be passed through.
 	if since.After(time.Unix(0, 0)) {
 		from = since.UnixNano()
 	}
+	// The broker has removed what came before the period, so counting from earlier would undercount.
+	from = max(from, s.cutoff())
 	st := wire.Stats{Since: fromNanos(from), Until: fromNanos(now())}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT state, reason = ?, count(*) FROM messages

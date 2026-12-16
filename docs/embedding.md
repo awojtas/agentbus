@@ -31,7 +31,7 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 | Package | Promised |
 |---|---|
-| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Store.Stats`, `Limits` |
+| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Store.SetRetention`, `Store.Stats`, `Limits` |
 | `daemon` | `Run`, `Config` |
 | `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
 | `local` | `Dir`, `Client`, `Listen`, `ErrNotRunning`, `ErrBlocked`, `ErrLocked` |
@@ -51,6 +51,16 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
   request before it reaches the handler. The broker trusts the host name in each path.
 - Optionally, change the runaway-traffic limits ([`api.md`](api.md#local-api-cli-and-plugins-to-the-daemon))
   with `Store.SetLimits` before serving. A field left zero keeps its default.
+- The broker keeps a thread, and its messages, for 90 days after its last message
+  (`broker.DefaultRetention`), then removes it. A thread with a message still queued, held or
+  unconfirmed is kept however old it is. With them go the sessions that ended before the
+  period and that no kept thread or message names, and the counts of unreached sends from before it.
+  A session's mute follows its title only while one of its sessions is kept, so a title gone for the
+  whole period comes back unmuted. A `stats` period that starts earlier answers from the period's
+  start, in its `since`. The removal runs when `NewServer` starts and hourly after, in short batches
+  that don't stall a send, and logs what it removed to `slog`'s default logger. Change the period
+  with `Store.SetRetention` before `NewServer`; zero keeps everything. The standalone broker takes it
+  as `agentbus broker --keep 90d`, which `broker install` carries into the service.
 - Deploy a new broker before, or with, the daemons that talk to it (see
   [Versions running together](#versions-running-together)).
 

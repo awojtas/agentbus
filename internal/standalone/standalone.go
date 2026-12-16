@@ -303,8 +303,9 @@ func BrokerJoin(baseURL string) (Join, error) {
 }
 
 // ServeBroker serves the Broker API on ln over TLS, refusing a request without the broker's secret,
-// until ctx ends. Its database and keys are in the broker folder of Dir.
-func ServeBroker(ctx context.Context, ln net.Listener, log *slog.Logger) error {
+// until ctx ends. Its database and keys are in the broker folder of Dir. It keeps a thread for keep
+// after its last message (broker.Store.SetRetention); zero keeps everything.
+func ServeBroker(ctx context.Context, ln net.Listener, log *slog.Logger, keep time.Duration) error {
 	defer ln.Close()
 	k, dir, err := brokerKeys()
 	if err != nil {
@@ -315,6 +316,7 @@ func ServeBroker(ctx context.Context, ln net.Listener, log *slog.Logger) error {
 		return err
 	}
 	defer store.Close()
+	store.SetRetention(keep)
 	srv := &http.Server{
 		Handler: endpoint.RequireToken(k.secret, broker.NewServer(store).Handler()),
 		TLSConfig: &tls.Config{
