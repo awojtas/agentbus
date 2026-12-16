@@ -1,8 +1,8 @@
 # Releasing
 
-Each push to `main` that changes more than docs is the next release: the `Publish` workflow tags it (see [Version numbers](#version-numbers)) and builds `@grainboxlimited/agentbus`, one npm package carrying `agentbus` for linux-x64, linux-arm64, win32-x64 and win32-arm64. Pull requests build the package but don't tag or publish it.
+Each push to `main` that changes more than docs is the next release: the `Publish` workflow tags it (see [Version numbers](#version-numbers)) and builds `@grainboxlimited/agentbus`, one npm package carrying `agentbus` for linux-x64, linux-arm64, win32-x64 and win32-arm64. It also puts the same binaries on the tag's GitHub Release, one archive per platform (`agentbus_X.Y.Z_<os>_<arch>`, `.tar.gz` for Linux, `.zip` for Windows) and a `checksums.txt` of their SHA-256 sums, for a machine without npm or Node.js. Pull requests build the package and the archives but don't tag or publish either.
 
-`scripts/build-release.sh vX.Y.Z` builds the same package locally, into `npm-dist/`.
+`scripts/build-release.sh vX.Y.Z` builds the same package locally, into `npm-dist/`, and the archives into `release-dist/`. It fails unless each archive's binary is byte-for-byte the one in the package. The archives are reproducible, so a re-run of `Publish` uploads only the assets the Release is missing and then checks the Release's `checksums.txt` matches its own.
 
 To move a workstation or a host onto a release, see [`upgrading.md`](upgrading.md).
 
