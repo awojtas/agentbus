@@ -261,16 +261,30 @@ func TestMCPRefusesOpenCode(t *testing.T) {
 	}
 }
 
-// An agent told not to poll for a reply also needs to know a send that fails later comes back to it,
-// as instructions.Agent says.
-func TestMCPInstructionsSayAFailedSendComesBack(t *testing.T) {
+// initializeInstructions is the instructions the MCP server answers initialize with.
+func initializeInstructions(t *testing.T) string {
+	t.Helper()
 	startMCP(t)
 	r := runCLI(`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`+"\n", env, "mcp")
 	var resp struct{ Result struct{ Instructions string } }
 	if err := json.Unmarshal([]byte(r.stdout), &resp); err != nil {
 		t.Fatalf("initialize = %q: %v", r.stdout, err)
 	}
-	if !strings.Contains(resp.Result.Instructions, "fails after send returned, an agentbus notice arrives the same way") {
-		t.Errorf("instructions = %q", resp.Result.Instructions)
+	return resp.Result.Instructions
+}
+
+// An agent told not to poll for a reply also needs to know a send that fails later comes back to it,
+// as instructions.Agent says.
+func TestMCPInstructionsSayAFailedSendComesBack(t *testing.T) {
+	if got := initializeInstructions(t); !strings.Contains(got, "fails after send returned, an agentbus notice arrives the same way") {
+		t.Errorf("instructions = %q", got)
+	}
+}
+
+// A send that never reached the broker is safe to make again, as instructions.Agent
+// says; without that an agent either gives up or retries a send that may already have gone.
+func TestMCPInstructionsSayASendThatSentNothingCanBeSentAgain(t *testing.T) {
+	if got := initializeInstructions(t); !strings.Contains(got, "A send or reply that fails saying nothing was sent can be sent again in a few minutes.") {
+		t.Errorf("instructions = %q", got)
 	}
 }
