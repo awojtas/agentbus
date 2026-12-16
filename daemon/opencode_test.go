@@ -22,13 +22,7 @@ func (h *harness) openCode(t *testing.T, id, title string) string {
 	t.Helper()
 	h.register(t, wire.Registration{ID: id, Title: title, Harness: wire.HarnessOpenCode,
 		Handle: wire.Handle{OpenCodeSession: id, PID: os.Getpid()}})
-	deadline := time.Now().Add(5 * time.Second)
-	for !h.listed(t, title) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s never reached the broker", title)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	h.waitListed(t, title)
 	return id
 }
 
@@ -278,6 +272,7 @@ func TestOpenCodeSessionCanSend(t *testing.T) {
 func TestOpenCodeSessionWithoutItsIDFails(t *testing.T) {
 	h := start(t)
 	h.register(t, wire.Registration{ID: "x", Title: "oc", Harness: wire.HarnessOpenCode})
+	h.waitListed(t, "oc")
 	m, err := h.send("m1", "oc", "hi")
 	if err != nil {
 		t.Fatal(err)
