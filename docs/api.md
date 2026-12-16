@@ -100,9 +100,19 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
   minute. A thread at its cap takes no more replies; a new thread starts its own count, but still
   counts toward both rates.
 - `id` is the caller's, and a repeated `id` is the same message: the answer is its current state,
-  and it isn't delivered twice.
+  and it isn't delivered twice. A send without one is given one by the daemon.
 - The answer waits up to `wire.SendWait` for the delivery result. A message still waiting by then
   comes back with state `queued`, and `/v1/inbox` shows its state from then on.
+- While the broker doesn't answer (it can't be reached, drops the connection, answers `internal`,
+  or something in front of it answers without a `wire.Error`, as a proxy does while it restarts),
+  the daemon sends again with the same `id`, backing off, for 20 seconds, so a send made while the
+  broker restarts goes through once it's back, once. A refusal is answered at once. Past 20
+  seconds it is 502 `internal`: when no attempt can have reached the broker (each connection failed,
+  or something in front of it answered), saying nothing was sent and to send it again in a few
+  minutes; otherwise saying it may have been sent and to check `threads` before sending it again.
+  The daemon answers within `wire.SendWait` plus 10 seconds in all, before the CLI stops waiting; a
+  send still unanswered then is 502 `internal` too, worded the same way by whether an attempt can
+  have reached the broker.
 - A send on a thread a person has muted, or from or to a session they have muted, is 409 `muted`.
 
 A person's routes, `threads`, `post` and `mute`, are passed to the broker's
