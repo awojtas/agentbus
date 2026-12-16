@@ -59,7 +59,7 @@ const (
 var IdentityVars = []string{"CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}
 
 // ErrNotJoined is returned by LoadDaemon when this user hasn't joined a broker.
-var ErrNotJoined = errors.New("this workstation hasn't joined a broker: run agentbus daemon join <token>")
+var ErrNotJoined = errors.New("this workstation hasn't joined a broker: run agentbus setup")
 
 // hostPattern is the broker's bound on a host name (broker.hostPattern).
 var hostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -191,7 +191,7 @@ func brokerKeys() (keys, string, error) {
 }
 
 // createKeys writes new keys to path unless another process gets there first, in which case it
-// returns that process's: a broker starting while `broker token` runs must not end up with keys the
+// returns that process's: a broker starting while `setup` reads its token must not end up with keys the
 // token doesn't match. The file is linked into place whole, so neither ever reads half of it.
 func createKeys(path string) ([]byte, error) {
 	data, err := newKeys()
@@ -370,6 +370,18 @@ func SaveDaemon(cfg DaemonConfig) error {
 		return err
 	}
 	return endpoint.WriteAtomic(filepath.Join(dir, daemonFile), data)
+}
+
+// Leave removes this user's daemon configuration, if there is one.
+func Leave() error {
+	dir, err := Dir()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, daemonFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // LoadDaemon reads this user's daemon configuration, or returns ErrNotJoined.

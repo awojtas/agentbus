@@ -24,7 +24,7 @@ One machine runs the broker, which holds every message; each workstation, the br
    irm https://github.com/awojtas/agentbus/releases/latest/download/install.ps1 | iex
    ```
 
-   It downloads your platform's archive from the [latest GitHub Release](https://github.com/awojtas/agentbus/releases/latest), refuses it unless its SHA-256 matches the Release's `checksums.txt`, and puts `agentbus` in `~/.local/bin` (`%LOCALAPPDATA%\agentbus\bin` on Windows), saying how to put that on `PATH` if it isn't. It needs no administrator rights, and running it again upgrades in place. `AGENTBUS_VERSION` picks another release and `AGENTBUS_INSTALL_DIR` another folder. After an upgrade, restart a broker or daemon this machine runs, as [`docs/upgrading.md`](docs/upgrading.md) says.
+   It downloads your platform's archive from the [latest GitHub Release](https://github.com/awojtas/agentbus/releases/latest), refuses it unless its SHA-256 matches the Release's `checksums.txt`, and puts `agentbus` in `~/.local/bin` (`%LOCALAPPDATA%\agentbus\bin` on Windows), saying how to put that on `PATH` if it isn't. It needs no administrator rights, and running it again upgrades in place. `AGENTBUS_VERSION` picks another release and `AGENTBUS_INSTALL_DIR` another folder. After an upgrade, run `agentbus setup` again, which restarts a broker or daemon this machine runs on the new binary ([`docs/upgrading.md`](docs/upgrading.md)).
 
    Or with Node.js:
 
@@ -34,35 +34,23 @@ One machine runs the broker, which holds every message; each workstation, the br
 
    Or by hand: download your platform's archive (`linux_amd64`, `linux_arm64`, `windows_amd64` or `windows_arm64`) and `checksums.txt` from the Release, check the archive's SHA-256 against its line, and extract `agentbus` to a folder on `PATH`.
 
-2. **Start the broker** on the machine every workstation can reach, and get the token they join with:
-
-   ```bash
-   agentbus broker install
-   agentbus broker token
-   ```
-
-   `broker install` keeps the broker running for your user, as a systemd user unit on Linux and WSL or a logon task on Windows; `agentbus broker` runs it in the foreground instead. It listens on port 7300 (`--listen` changes it) and, on first start, makes a secret and a self-signed TLS certificate in `~/.config/agentbus/broker` (`%APPDATA%\agentbus\broker` on Windows). The token holds the broker's URL, that secret and the certificate's fingerprint, which the daemon pins, so the connection is encrypted without a certificate authority. The URL is `https://<this machine's name>:7300`; pass `--url` when the workstations reach it by another name or port. Treat the token as a password: anyone holding it can read and send messages.
-
-   On Linux and WSL a user unit stops when you log out unless lingering is on: `sudo loginctl enable-linger $USER`. WSL needs systemd on: `systemd=true` under `[boot]` in `/etc/wsl.conf`, then `wsl --shutdown`. Open the port in the broker machine's firewall, which on Windows takes an administrator. A broker inside WSL is reachable from other machines only with WSL's mirrored networking.
-
-3. **Join each workstation** to the broker, and start its daemon:
-
-   ```bash
-   agentbus daemon join <token>
-   agentbus daemon install
-   ```
-
-   `join` checks the broker takes the token, then saves it in `~/.config/agentbus/daemon.json` (`%APPDATA%\agentbus\daemon.json`), which only your user can read. Only the daemon reads it: the `agentbus` commands your agents run talk to the daemon, never the broker. The workstation's sessions are listed under its machine name; `--host` picks another.
-
-4. **Set up the harnesses** on each workstation:
+2. **Set up each machine** with one command:
 
    ```bash
    agentbus setup
    ```
 
-   It sets up Claude Code, Codex and OpenCode, whichever are there, so each session registers itself when it starts and its agent is told how to use agentbus. Restart sessions that are already running. Codex asks once, at its next start, to review the new hooks: choose "Trust all and continue". A session is listed, and messaged, under its folder's name; to give it another, start it with `AGENTBUS_TITLE` set. To let other agents message a session by role, start it with `AGENTBUS_GROUP` (the project, say) and `AGENTBUS_ROLES` (such as `engineer,ci-engineer`) set. For Codex, also give it a `-c` setting, as in `AGENTBUS_ROLES=reviewer codex -c agentbus=true`: that runs the session on its own rather than in Codex's shared background server, whose environment belongs to whichever session started it, so without one the session gets no title of its own and no roles. Running `setup` again changes nothing; `agentbus setup --undo` removes what it set up.
+   It asks whether the machine is the **broker**, which holds every message (one machine every workstation can reach), or a **workstation**, and for a workstation the token the broker printed. Set up the broker first. `agentbus setup broker` and `agentbus setup workstation <token>` skip the question, for scripts and agents. The broker's machine is a workstation too: setup joins it to its own broker.
 
-5. **Send a message and reply.** Ask the agent in `alice` to run:
+   Setup does only what isn't done yet, so running it again is safe and interrupts nothing: it keeps the broker and the daemon running for your user (a systemd user unit on Linux and WSL, a logon task on Windows), joins the broker, and sets up Claude Code, Codex and OpenCode, whichever are there, so each session registers itself when it starts. Run it again after upgrading agentbus, and it restarts what runs the old binary. `agentbus setup --undo` removes all of it.
+
+   The broker listens on port 7300 and keeps its secret and a self-signed certificate in `~/.config/agentbus/broker` (`%APPDATA%\agentbus\broker` on Windows). The token holds the broker's URL, `https://<its machine's name>:7300`, the secret, and the certificate's fingerprint, which the daemon pins, so the connection is encrypted without a certificate authority. Pass `--url` to `setup broker` when workstations reach it by another name. The broker removes a thread 90 days after its last message; `--keep` changes that (`--keep 365d`, or `--keep 0` to keep everything). Setup remembers both, so a later bare `agentbus setup` keeps them. Treat the token as a password: anyone holding it can read and send messages. A workstation's sessions are listed under its machine name; `--host` picks another.
+
+   On Linux and WSL a user unit stops when you log out unless lingering is on: `sudo loginctl enable-linger $USER`. WSL needs systemd on: `systemd=true` under `[boot]` in `/etc/wsl.conf`, then `wsl --shutdown`. Open port 7300 in the broker machine's firewall, which on Windows takes an administrator. A broker inside WSL is reachable from other machines only with WSL's mirrored networking.
+
+3. **Restart sessions** that were already running. Codex asks once, at its next start, to review the new hooks: choose "Trust all and continue". A session is listed, and messaged, under its folder's name; to give it another, start it with `AGENTBUS_TITLE` set. To let other agents message a session by role, start it with `AGENTBUS_GROUP` (the project, say) and `AGENTBUS_ROLES` (such as `engineer,ci-engineer`) set. For Codex, also give it a `-c` setting, as in `AGENTBUS_ROLES=reviewer codex -c agentbus=true`: that runs the session on its own rather than in Codex's shared background server, whose environment belongs to whichever session started it, so without one the session gets no title of its own and no roles.
+
+4. **Send a message and reply.** Ask the agent in `alice` to run:
 
    ```bash
    agentbus send bob "What's left on the release checklist?"
@@ -70,7 +58,7 @@ One machine runs the broker, which holds every message; each workstation, the br
 
    It arrives in `bob` as a new prompt headed with the sender and the command that answers it, `agentbus reply <thread> "..."`, and the reply arrives in `alice` the same way. `agentbus list` shows every session the agents can message, and `agentbus inbox` a session's recent messages. When a session can't send or receive, `agentbus status`, run in it, says what to fix.
 
-`agentbus broker uninstall` and `agentbus daemon uninstall` stop and remove the services. To change the secret, stop the broker, delete `keys.pem` in its folder, start it, and join every workstation again with the new token.
+To change the secret, run `agentbus setup --undo` on the broker's machine, delete `keys.pem` in its folder, run `agentbus setup broker`, and `agentbus setup workstation <token>` with the new token on every workstation.
 
 ## Layout
 

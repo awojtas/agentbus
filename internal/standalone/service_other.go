@@ -19,14 +19,20 @@ func unitPath(command string) (string, error) {
 	return filepath.Join(base, "systemd", "user", ServiceName(command)+".service"), nil
 }
 
+// serviceFile is the user unit running exe, whose build is b, as `agentbus <command> <flags>`, and
+// its path.
+func serviceFile(command, exe, b string, flags []string) (string, []byte, error) {
+	path, err := unitPath(command)
+	if err != nil {
+		return "", nil, err
+	}
+	return path, []byte(systemdUnit(command, exe, b, append([]string{command}, flags...))), nil
+}
+
 // InstallService installs and starts a systemd user unit running `agentbus <command> <flags>`, and
 // returns its path. Installing again replaces the unit and restarts it.
 func InstallService(command string, flags []string) (string, error) {
-	exe, err := executable()
-	if err != nil {
-		return "", err
-	}
-	path, err := unitPath(command)
+	path, unit, err := definition(command, flags)
 	if err != nil {
 		return "", err
 	}
@@ -36,8 +42,7 @@ func InstallService(command string, flags []string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	unit := systemdUnit(command, exe, append([]string{command}, flags...))
-	if err := os.WriteFile(path, []byte(unit), 0o644); err != nil {
+	if err := os.WriteFile(path, unit, 0o644); err != nil {
 		return "", err
 	}
 	name := ServiceName(command) + ".service"

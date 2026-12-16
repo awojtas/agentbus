@@ -8,8 +8,8 @@ procedure.
 
 | Piece | Inside a host (Spammy) | On its own |
 |---|---|---|
-| Broker | The host's server, built from the agentbus release in the host's `go.mod` (Spammy: the relay) | `agentbus broker`, kept running by `agentbus broker install`, from the CLI's release |
-| Daemon | The host's per-workstation process, built from the same pin (Spammy: the listener) | `agentbus daemon`, kept running by `agentbus daemon install`, from the CLI's release |
+| Broker | The host's server, built from the agentbus release in the host's `go.mod` (Spammy: the relay) | `agentbus broker`, kept running by `agentbus setup broker`, from the CLI's release |
+| Daemon | The host's per-workstation process, built from the same pin (Spammy: the listener) | `agentbus daemon`, kept running by `agentbus setup`, from the CLI's release |
 | CLI | The host's release, built from the same pin (Spammy: `~/.local/bin/agentbus`, installed and updated by `spammy-update`) | The install script, which takes the archive for its platform from the release's [GitHub Release](https://github.com/awojtas/agentbus/releases), checks it and installs or upgrades in place (the README's Install step); or npm: `npm i -g @grainboxlimited/agentbus` |
 | OpenCode plugin | Written by `agentbus opencode install`, from whichever CLI runs it | Same |
 
@@ -53,10 +53,10 @@ Deploy each step everywhere before starting the next. The callers stay at most o
 which every server accepts.
 
 1. **The broker.** Bump the host's pin and deploy its server. On its own: install the new CLI on the
-   broker's machine, then run `agentbus broker install` again, which restarts the broker on the new
-   binary. Daemons still on its old release are now at most one minor behind it, which it accepts.
+   broker's machine, then run `agentbus setup` again, which restarts the broker, and that machine's
+   daemon, on the new binary. Daemons still on its old release are now at most one minor behind it, which it accepts.
 2. **The daemons.** Deploy the host's per-workstation process on each workstation. On its own:
-   install the new CLI, then run `agentbus daemon install` again. The install script replaces the
+   install the new CLI, then run `agentbus setup` again. The install script replaces the
    binary while the daemon still runs it, on Windows too, so until this restart the daemon runs the
    old release.
 3. **The CLIs.** Install the CLI built from the same release as the workstation's daemon, then run
@@ -96,7 +96,7 @@ hasn't moved, bring the CLI to the daemon's release instead. Never roll the brok
 
 | `agentbus status` stops at | Meaning | Do |
 |---|---|---|
-| The daemon, saying the daemon is older than the CLI | The CLI is ahead of the daemon, by a minor or a major | Update what runs the daemon: deploy the host's newer pin (step 2), or on its own, run `agentbus daemon install` again from the newer CLI. Until then, install the CLI from the release the daemon runs (inside a host: its pin), and keep any newer copy off `PATH` |
+| The daemon, saying the daemon is older than the CLI | The CLI is ahead of the daemon, by a minor or a major | Update what runs the daemon: deploy the host's newer pin (step 2), or on its own, run `agentbus setup` again from the newer CLI. Until then, install the CLI from the release the daemon runs (inside a host: its pin), and keep any newer copy off `PATH` |
 | The daemon, saying the CLI is older than the daemon | The CLI is more than one minor behind the daemon, or on an older major | Install the CLI from the release the daemon runs (step 3) |
 | The broker, quoting a `protocol` error | The daemon is ahead of the broker, more than one minor behind it, or on another major | Bring the behind side up: deploy the broker at the daemon's release (step 1), or this workstation's daemon at the broker's (step 2) |
 
