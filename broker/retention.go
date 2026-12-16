@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // DefaultRetention is how long the broker keeps a thread after its last message when the host sets

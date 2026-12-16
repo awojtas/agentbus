@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // registry is this host's registered sessions with their handles, kept in a file in the daemon's

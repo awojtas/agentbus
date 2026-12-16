@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/local"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/local"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // statusDaemon answers config as host1 and sessions with whatever sessions does.

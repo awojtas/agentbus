@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // refusal reads the wire.Error a handler answered with, failing unless its status is want.

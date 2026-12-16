@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // daemonProtocol is the protocol the daemon speaks, from /v1/config, which a daemon answers whatever

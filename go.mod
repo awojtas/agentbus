@@ -1,4 +1,4 @@
-module github.com/awojtas/agentbus/v2
+module github.com/awojtas/agentbus/v3
 
 go 1.27.2
 

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // followEvery is how often the daemon looks up the sends it follows. Tests shorten it.

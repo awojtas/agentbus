@@ -1,8 +1,8 @@
 package client
 
 import (
-	"github.com/awojtas/agentbus/v2/internal/claude"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/internal/claude"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // ClaudeHandle is the handle of the Claude Code session whose environment is environ (in

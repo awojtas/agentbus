@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // end marks the session id on host gone, as its daemon's next report does.

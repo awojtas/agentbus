@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // sendAt sends req from from as if at when.

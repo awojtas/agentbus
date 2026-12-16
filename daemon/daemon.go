@@ -16,9 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // syncEvery is how often the daemon reports its sessions, so the broker sees ended ones go, and a

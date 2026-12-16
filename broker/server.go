@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/internal/httpx"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/internal/httpx"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // hostPattern bounds a host name, which arrives in a path.

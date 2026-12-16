@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 const defaultThreadPage = 50

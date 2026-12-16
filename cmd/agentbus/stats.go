@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // stats prints how the agents' messages over a period fared: the measures in docs/vision.md.

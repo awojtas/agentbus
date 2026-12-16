@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/broker"
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
-	"github.com/awojtas/agentbus/v2/internal/setup"
-	"github.com/awojtas/agentbus/v2/internal/standalone"
+	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/setup"
+	"github.com/awojtas/agentbus/v3/internal/standalone"
 )
 
 // Tests replace these, which reach the service manager, the user's harness configuration and the

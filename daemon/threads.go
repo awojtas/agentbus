@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/awojtas/agentbus/v2/internal/httpx"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/internal/httpx"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // A person's routes: reading threads is open to any caller, as the CLI's other reads are, but a

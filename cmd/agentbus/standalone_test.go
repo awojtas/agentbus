@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"github.com/awojtas/agentbus/v2/broker"
+	"github.com/awojtas/agentbus/v3/broker"
 	"strings"
 	"testing"
 	"time"

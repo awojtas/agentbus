@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/instructions"
+	"github.com/awojtas/agentbus/v3/instructions"
 )
 
 // home points every harness's configuration at a fresh folder, with the given programs on PATH,

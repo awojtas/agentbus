@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // shortSendRetry shortens how long a send is retried for, and how long it waits in all, for a

@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
 )
 
 // Plugin is the plugin's source. It ships in the binary, rather than from npm, so it always matches

@@ -3,7 +3,7 @@ package standalone
 import (
 	"context"
 	"errors"
-	"github.com/awojtas/agentbus/v2/broker"
+	"github.com/awojtas/agentbus/v3/broker"
 	"io"
 	"log/slog"
 	"net"
@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // configHome points the user's configuration directory at a temporary one, on every OS.

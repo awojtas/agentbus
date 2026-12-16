@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // Stats reports how the agents' messages sent from since until now fared, and how many messages a

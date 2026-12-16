@@ -13,9 +13,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/instructions"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/instructions"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // hookDaemon is the fake daemon, plus the unregistrations it was sent.

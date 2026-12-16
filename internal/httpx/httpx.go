@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // maxBody bounds a request body: a message's text is wire.MaxText, and a host's report of its

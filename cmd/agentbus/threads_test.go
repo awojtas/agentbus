@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // threadsDaemon answers a person's routes with canned data and records what it was sent.

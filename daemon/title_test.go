@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // A title over wire.MaxName is refused, whether it came from --title or AGENTBUS_TITLE, since the

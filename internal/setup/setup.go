@@ -14,9 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/awojtas/agentbus/v2/instructions"
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
-	"github.com/awojtas/agentbus/v2/internal/opencode"
+	"github.com/awojtas/agentbus/v3/instructions"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/opencode"
 )
 
 // Result is what setup did to one item.

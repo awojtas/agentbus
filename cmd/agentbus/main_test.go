@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/internal/opencode"
-	"github.com/awojtas/agentbus/v2/local"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/internal/opencode"
+	"github.com/awojtas/agentbus/v3/local"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // fakeDaemon answers the Local API with canned data and records what it was sent.

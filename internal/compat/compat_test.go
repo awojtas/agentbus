@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/broker"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 const idVar = "AGENTBUS_TEST_ID"
