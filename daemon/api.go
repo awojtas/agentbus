@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -154,13 +157,75 @@ func (d *daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "a message id can't start with " + noticePrefix})
 		return
 	}
-	m, err := d.cfg.Broker.Send(r.Context(), wire.Post{
+	if req.ID == "" {
+		// The broker answers a repeated ID from the same sender with the message it stored, so a
+		// retry with this ID can't send twice.
+		req.ID = rand.Text()
+	}
+	m, err := d.sendRetrying(r.Context(), wire.Post{
 		ID: req.ID, From: from, To: req.To, Role: req.Role, Group: req.Group, Thread: req.Thread, Kind: req.Kind, Text: req.Text,
 	})
 	if err == nil {
 		d.follow(m)
 	}
 	answer(w, m, err)
+}
+
+var (
+	// sendRetryFor is how long a send the broker didn't answer is retried for: long enough to ride
+	// out a broker or relay restart. Tests shorten it.
+	sendRetryFor = 20 * time.Second
+	// sendDeadline bounds a send in all, retries and the broker's wait for the delivery result
+	// included, so the daemon answers before the CLI stops waiting (endpoint.RequestTimeout).
+	sendDeadline = wire.SendWait + 10*time.Second
+	// sendBackoff is the first wait between a send's attempts, doubling up to sendBackoffMax.
+	sendBackoff = 250 * time.Millisecond
+)
+
+const sendBackoffMax = 4 * time.Second
+
+// sendRetrying sends p, retrying for sendRetryFor while the broker doesn't answer, and never once
+// it refuses. When it gives up, its error, which answer puts after "the broker didn't answer: ",
+// says whether the message can have reached the broker.
+func (d *daemon) sendRetrying(ctx context.Context, p wire.Post) (wire.Message, error) {
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, sendDeadline)
+	defer cancel()
+	backoff := sendBackoff
+	// maybeSent is whether an attempt can have reached the broker without its answer reaching us.
+	maybeSent := false
+	for {
+		m, err := d.cfg.Broker.Send(ctx, p)
+		if err == nil || refused(err) {
+			return m, err
+		}
+		maybeSent = maybeSent || !unreached(err)
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			return m, fmt.Errorf("not within %s, so the message may have been sent: check `agentbus threads` before sending it again", sendDeadline)
+		case ctx.Err() != nil:
+			return m, err
+		case time.Since(began)+backoff <= sendRetryFor:
+		case maybeSent:
+			return m, fmt.Errorf("%v, for %s, so the message may have been sent: check `agentbus threads` before sending it again", err, sendRetryFor)
+		default:
+			return m, fmt.Errorf("%v, for %s; nothing was sent: send it again in a few minutes", err, sendRetryFor)
+		}
+		d.log.Warn("agentbus: retrying a send the broker didn't answer", "id", p.ID, "err", err, "retry", backoff)
+		if !sleep(ctx, backoff) {
+			continue // The next attempt finds ctx done and says why.
+		}
+		backoff = min(backoff*2, sendBackoffMax)
+	}
+}
+
+// unreached reports whether a failed send can't have reached the broker: the connection was never
+// made, or something in front of the broker, such as a proxy whose upstream is down, answered for
+// it. The broker's own internal error can come after it stored the message.
+func unreached(err error) bool {
+	var oe *net.OpError
+	var we *wire.Error
+	return (errors.As(err, &oe) && oe.Op == "dial") || (errors.As(err, &we) && we.Code == "")
 }
 
 func (d *daemon) handleInbox(w http.ResponseWriter, r *http.Request) {
