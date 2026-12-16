@@ -27,10 +27,18 @@ func open(t *testing.T) *Store {
 // register adds an idle session to host by syncing it alongside the host's live sessions.
 func register(t *testing.T, s *Store, host, id, title string) {
 	t.Helper()
-	reports := []wire.Report{{ID: id, Title: title, Harness: wire.HarnessClaude, Status: wire.StatusIdle}}
+	join(t, s, host, wire.Report{ID: id, Title: title})
+}
+
+// join adds r, idle, to host by syncing it alongside the host's live sessions.
+func join(t *testing.T, s *Store, host string, r wire.Report) {
+	t.Helper()
+	r.Harness, r.Status = wire.HarnessClaude, wire.StatusIdle
+	reports := []wire.Report{r}
 	for _, sess := range listed(t, s) {
-		if sess.Host == host && sess.ID != id && sess.Status != wire.StatusGone {
-			reports = append(reports, wire.Report{ID: sess.ID, Title: sess.Title, Group: sess.Group, Harness: sess.Harness, Status: sess.Status})
+		if sess.Host == host && sess.ID != r.ID && sess.Status != wire.StatusGone {
+			reports = append(reports, wire.Report{ID: sess.ID, Title: sess.Title, Group: sess.Group, Roles: sess.Roles,
+				Harness: sess.Harness, Status: sess.Status})
 		}
 	}
 	if err := s.syncHost(context.Background(), host, reports); err != nil {
@@ -629,7 +637,7 @@ func TestAThreadFollowsARestartedParty(t *testing.T) {
 	}
 }
 
-func TestAThreadWithNoLiveSuccessorFailsAsBefore(t *testing.T) {
+func TestAReplyWithNoLiveSuccessorIsRefused(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	register(t, s, "host1", "a", "alice")
@@ -641,9 +649,8 @@ func TestAThreadWithNoLiveSuccessorFailsAsBefore(t *testing.T) {
 	// Another host's bob isn't the bob the thread is with.
 	register(t, s, "host3", "b3", "bob")
 
-	r := send(t, s, "a", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "still there?"})
-	if r.To != "b1" {
-		t.Fatalf("reply with no live successor went to %s, want the ended b1", r.To)
+	if _, err := s.send(ctx, "a", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "still there?"}); code(t, err) != wire.ErrEnded {
+		t.Fatalf("reply with no live successor: %v, want %s", err, wire.ErrEnded)
 	}
 	if _, err := s.send(ctx, "b3", wire.SendRequest{ID: "m3", Thread: ask.Thread, Text: "x"}); code(t, err) != wire.ErrUnknownThread {
 		t.Fatalf("another host's bob replied on the thread: %v", err)

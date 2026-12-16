@@ -543,7 +543,7 @@ func (h *harness) waitStateOf(t *testing.T, from, id string, want wire.State) wi
 
 func TestMessageBeingDeliveredIsntQueuedAgain(t *testing.T) {
 	d := &daemon{
-		seen:   map[string]time.Time{"busy": {}, "old": time.Now().Add(-2 * seenFor)},
+		seen:   map[string]time.Time{delivery(wire.Message{ID: "busy", To: "r"}): {}, delivery(wire.Message{ID: "old", To: "r"}): time.Now().Add(-2 * seenFor)},
 		queues: map[string][]wire.Message{}, running: map[string]bool{"r": true},
 	}
 	// The recipient's delivery is running, so enqueue only adds to its queue.
@@ -551,7 +551,7 @@ func TestMessageBeingDeliveredIsntQueuedAgain(t *testing.T) {
 	if q := d.queues["r"]; len(q) != 1 || q[0].ID != "old" {
 		t.Fatalf("queue = %+v, want only the message whose result is long past", q)
 	}
-	if _, ok := d.seen["busy"]; !ok {
+	if _, ok := d.seen[delivery(wire.Message{ID: "busy", To: "r"})]; !ok {
 		t.Error("forgot a message still being delivered")
 	}
 }
@@ -820,4 +820,49 @@ func TestStatsFromABrokerTooOld(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A session that ends while a message waits for it is reported to the broker before the message's
+// failure, so the broker sends the message on to the seat's successor, which this daemon then
+// delivers to as a new delivery.
+func TestAnEndedSessionIsReportedSoItsMessageReachesItsSuccessor(t *testing.T) {
+	h := start(t)
+	h.register(t, wire.Registration{ID: "r1", Title: "recv", Group: "g", Roles: []string{"pm"}, Harness: wire.HarnessClaude,
+		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
+	h.register(t, wire.Registration{ID: "r2", Title: "recv-relaunched", Group: "g", Roles: []string{"pm"}, Harness: wire.HarnessOther})
+	h.waitListed(t, "recv-relaunched")
+	h.claude.setStatus("busy")
+	go h.send("m1", "recv", "hi")
+	for !h.listedIn(t, "s1", "m1") {
+		time.Sleep(20 * time.Millisecond)
+	}
+	h.claude.end()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: "s1"})
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("s1's inbox: %v, %v", msgs, err)
+		}
+		m := msgs[0]
+		if m.To == "r2" && m.State == wire.StateFailed {
+			if !strings.Contains(m.Reason, "can't deliver to other sessions") {
+				t.Fatalf("the successor's delivery: %s (%q)", m.State, m.Reason)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("m1 is %s (%q) to %s, want it sent on to r2 and delivered there", m.State, m.Reason, m.To)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func (h *harness) listedIn(t *testing.T, session, id string) bool {
+	t.Helper()
+	msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: session})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(msgs, func(m wire.Message) bool { return m.ID == id })
 }
