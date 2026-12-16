@@ -81,8 +81,12 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
   `group` with it narrows that to the sessions in that group. More than one is 409 `ambiguous_title`
   with the candidates, and none is 404 `unknown_recipient`. A `group` without a `role` is 400
   `bad_request`, as is giving more than one of `to`, `role` and `thread`.
-- `thread` instead of `to` replies on that thread to its other participant; an unknown thread is
-  404 `unknown_thread`, and a thread whose other participant has no session is 404 `unknown_recipient`.
+- `thread` instead of `to` replies on that thread to its other participant, or to its successor
+  once it has ended ([Broker API](#broker-api-daemon-to-broker)); an unknown thread is 404
+  `unknown_thread`, and a thread whose other participant has no session is 404 `unknown_recipient`.
+  A participant that has ended with no successor is 409 `session_ended`: nothing is stored, and the
+  message names it and the live sessions in its group with one of its roles, which are also the
+  error's `candidates`, so the sender can start a thread with one.
 - Text over `wire.MaxText` bytes is 413 `too_large`. A session messaging itself is 400 `self`.
 - A recipient that already has `wire.MaxQueued` messages in state `queued` is 429 `queue_full`,
   whether the send starts a thread or replies; it takes messages again once the daemon reports a
@@ -146,10 +150,15 @@ does on `/deliveries`, and the broker takes it as given.
 
 A thread is between two sessions, `a` and `b`, by ID, but it follows a session across a restart
 or a Claude Code `/clear`, which gives the session a new ID on the same host with the same title.
-The live session with the host and title of a party that has ended is that party's successor. A
-`send` on a thread whose other party has ended goes to its successor, or, with none, to the ended
-session, whose daemon fails it as `the session has ended`; more than one successor is 409
-`ambiguous_title`. A successor may `send` on the thread as the party could; a session with only the
+A party that has ended has a successor: the live session with its host and title, or, with none,
+the one live session on its host, other than the sender, in its group with one of its roles, as a
+seat relaunched under a new title is. Two live sessions with its title are 409 `ambiguous_title`;
+two with its role are no successor, so a message is never guessed onto one of them, and a party with
+no roles has no successor by role. A `send` on a thread whose other party has ended goes to its
+successor, or, with none, is refused with 409 `session_ended` (`/v1/send` above). A message already
+waiting for a party that then ends goes the same way when its daemon reports it `failed`: with a
+successor, the broker sends it on, `queued` to the successor, rather than recording the failure.
+A successor may `send` on the thread as the party could; a session with only the
 title, on another host, is 404 `unknown_thread`. The thread stays one thread, its `a` and `b`
 unchanged. This matches on what a session claims, as a sender's identity always is
 ([Security](../AGENTS.md#security)), so a thread isn't pinned to one process.
@@ -253,7 +262,9 @@ its own, is 501 `unsupported`, saying the broker is too old for stats.
 `daemon.Run` takes the host's name, its identity variables and a broker client; the host (Spammy's
 listener) runs it. It keeps its registrations in `registry.json` in its directory, so a restarted
 daemon still reaches sessions registered before it, and every 30 seconds, and on each change, it
-reports them to the broker, leaving out any whose process has ended.
+reports them to the broker, leaving out any whose process has ended. A delivery that fails because
+its session has ended, or isn't registered, reports the host's sessions again before its result, so
+the broker knows of the end when it takes the result.
 
 A host that runs sessions itself can list them with `Config.Discover`, so they need no hook to
 register: each report calls it, a session it stops listing is reported gone, and a registration
@@ -263,8 +274,8 @@ before the first report, so a restarted daemon knows its discovered sessions fir
 Delivery: the daemon long-polls `pending` and keeps one queue per recipient, delivering in order and
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
 until the broker takes or refuses it, or the daemon stops; an `internal` error or a non-JSON answer
-from something in front of the broker is retried, not taken as a refusal. A message is remembered for an hour so a poll answered before its result
-landed doesn't deliver it twice. It delivers to Claude Code, Codex and OpenCode; a message to any
+from something in front of the broker is retried, not taken as a refusal. A message is remembered, with its recipient, for an hour so a poll answered before its result
+landed doesn't deliver it twice; one the broker sent on to a successor is a new delivery. It delivers to Claude Code, Codex and OpenCode; a message to any
 other harness fails with the reason.
 
 Follow-up: a send by one of the host's sessions that answers `queued` or `held` is followed, so its
@@ -330,7 +341,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title |
 | `send --role R [--group G] <text>` | Starts a thread with the session that has role R, in group G when given |
-| `reply <thread> <text>` | Replies on a thread |
+| `reply <thread> <text>` | Replies on a thread, to the other session or its successor. One whose other session has ended with no successor is refused (`session_ended`, exit 1) with a message naming it and the live sessions in its group with its role, to send to instead; the MCP `reply` tool answers the same |
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
@@ -464,4 +475,5 @@ it says so on standard error and exits 0, still printing the instructions at `Se
 open with `PRAGMA user_version`, so it can't share a file with a host's own migrated tables. It never
 stores a session's handle. A sender ID with no session is `unknown_sender`; a recipient with no
 session, whether named by `to` or as the other participant of a reply's thread, is
-`unknown_recipient`, as is a role no live session other than the sender has. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message; a person's posts into it don't change them.
+`unknown_recipient`, as is a role no live session other than the sender has. A reply to a party
+that has ended with no successor is `session_ended`. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message; a person's posts into it don't change them.

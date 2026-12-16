@@ -89,9 +89,11 @@ type daemon struct {
 	mu sync.Mutex
 	// discovered is Config.Discover's latest answer, by session ID.
 	discovered map[string]wire.Registration
-	seen       map[string]time.Time
-	queues     map[string][]wire.Message
-	running    map[string]bool
+	// seen is keyed by delivery: a message and its recipient. The broker sends a message whose
+	// recipient ended on to its successor, which may be on this host too.
+	seen    map[string]time.Time
+	queues  map[string][]wire.Message
+	running map[string]bool
 	// followed is the sends of this host's sessions being followed for their outcome, by ID.
 	followed map[string]followedSend
 	wg       sync.WaitGroup
@@ -398,11 +400,11 @@ func (d *daemon) enqueue(ctx context.Context, msgs []wire.Message) {
 		}
 	}
 	for _, m := range msgs {
-		if _, ok := d.seen[m.ID]; ok {
+		if _, ok := d.seen[delivery(m)]; ok {
 			continue
 		}
 		// The zero time marks a delivery in progress; deliverAll stamps it with the result.
-		d.seen[m.ID] = time.Time{}
+		d.seen[delivery(m)] = time.Time{}
 		d.queueLocked(ctx, m)
 	}
 }
@@ -444,15 +446,31 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 		if ctx.Err() != nil && st == wire.StateQueued {
 			// Stopping: leave it queued at the broker for the next daemon, and let it deliver again.
 			d.mu.Lock()
-			delete(d.seen, m.ID)
+			delete(d.seen, delivery(m))
 			d.mu.Unlock()
 			continue
 		}
 		d.mu.Lock()
-		d.seen[m.ID] = time.Now()
+		d.seen[delivery(m)] = time.Now()
 		d.mu.Unlock()
+		if st == wire.StateFailed && !d.live(m.To) {
+			// The broker learns of the end now rather than at the next sync, so it can send the
+			// message on to a successor when it hears of the failure, and refuse replies meanwhile.
+			if err := d.sync(ctx); err != nil && ctx.Err() == nil {
+				d.log.Warn("agentbus: reporting an ended session to the broker", "id", m.To, "err", err)
+			}
+		}
 		d.report(m.ID, st, reason)
 	}
+}
+
+// delivery is m's key in seen.
+func delivery(m wire.Message) string { return m.ID + "\x00" + m.To }
+
+// live reports whether the session id is registered or listed here and hasn't ended.
+func (d *daemon) live(id string) bool {
+	r, ok := d.lookup(id)
+	return ok && d.status(r) != wire.StatusGone
 }
 
 // deliver waits for m's recipient to be idle, then delivers through its harness. It returns

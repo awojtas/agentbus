@@ -211,7 +211,7 @@ func (s *Store) post(ctx context.Context, thread string, p wire.PersonPost) ([]w
 		if err != nil {
 			return nil, err
 		}
-		sess, err := s.successor(ctx, tx, party)
+		sess, err := s.successor(ctx, tx, party, "")
 		if err != nil {
 			return nil, err
 		}

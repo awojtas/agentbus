@@ -11,7 +11,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.7"
+const ProtocolVersion = "2.8"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -236,6 +236,10 @@ const (
 	// ErrNotPerson is a post or a mute from a process whose environment names a registered session:
 	// those are a person's, not an agent's.
 	ErrNotPerson ErrorCode = "not_a_person"
+	// ErrEnded is a reply to a session that has ended with nothing to take its place; Candidates
+	// lists the live sessions in its group that share a role with it, any one of which may take the
+	// message instead.
+	ErrEnded ErrorCode = "session_ended"
 	// ErrInternal is a failure on the answering end; its detail is in that end's log.
 	ErrInternal ErrorCode = "internal"
 )

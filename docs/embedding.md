@@ -181,6 +181,9 @@ existing version's.
 
 #### Protocol history
 
+- **2.8**: a reply to a session that has ended with no successor is refused with 409
+  `session_ended`, with the live sessions holding its role as `candidates`; a session's successor
+  can be the one live session on its host with its group and role.
 - **2.7**: `wire.Stats`'s `unreached`, the sends refused as `unknown_recipient` or
   `ambiguous_title`; a broker or daemon before 2.7 leaves it out.
 - **2.6**: the broker's and the daemon's `GET /v1/stats`, answering `wire.Stats`.
