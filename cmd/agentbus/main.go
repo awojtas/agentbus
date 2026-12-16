@@ -21,12 +21,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/internal/claude"
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
-	"github.com/awojtas/agentbus/v2/internal/opencode"
-	"github.com/awojtas/agentbus/v2/local"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/internal/claude"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/opencode"
+	"github.com/awojtas/agentbus/v3/local"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 const (

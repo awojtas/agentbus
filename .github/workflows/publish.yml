@@ -58,8 +58,10 @@ jobs:
           test -n "$prev"
           AGENTBUS_PREVIOUS=$prev go test -count=1 ./internal/compat
       # In this required job, not its own, so a promised Go export broken without the title saying so
-      # blocks the merge (docs/embedding.md, Go module).
-      - name: Promised Go API
+      # blocks the merge (docs/embedding.md, Go module). The release version is checked here too:
+      # the release job tags only on main, so a breaking title without go.mod's /vN move, or the
+      # move without the title, would otherwise pass here and fail the release after the merge.
+      - name: Promised Go API and release version
         if: github.event_name == 'pull_request'
         env:
           TITLE: ${{ github.event.pull_request.title }}
@@ -67,6 +69,9 @@ jobs:
           git fetch --quiet --tags origin
           go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261211212107-2c960c75c82f
           go run ./scripts/apicheck -apidiff "$(go env GOPATH)/bin/apidiff" -title "$TITLE"
+          last=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
+          v=$(go run ./scripts/nextversion -last "$last" -subject "$TITLE")
+          echo "Merged under this title, the release is $v"
 
   # No homelab Windows runner, so GitHub's. No -race: on Windows it needs cgo and a C toolchain.
   test-windows:

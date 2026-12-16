@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/awojtas/agentbus/v2/broker"
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/instructions"
-	"github.com/awojtas/agentbus/v2/internal/setup"
-	"github.com/awojtas/agentbus/v2/internal/standalone"
+	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/instructions"
+	"github.com/awojtas/agentbus/v3/internal/setup"
+	"github.com/awojtas/agentbus/v3/internal/standalone"
 )
 
 // maxHookInput bounds what a hook reads from its harness: a few paths and IDs.

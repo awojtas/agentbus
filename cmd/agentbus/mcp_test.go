@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // startMCP is start's fake daemon, but naming CODEX_THREAD_ID and CLAUDE_CODE_SESSION_ID among its

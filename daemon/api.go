@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/internal/httpx"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/internal/httpx"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 func (d *daemon) handler() http.Handler {

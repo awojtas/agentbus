@@ -7,10 +7,10 @@ import (
 	"io/fs"
 	"strings"
 
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
-	"github.com/awojtas/agentbus/v2/local"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/local"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // statusReport is what status found, up to the first check that failed, whose fix is Problem.

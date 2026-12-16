@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/broker"
-	"github.com/awojtas/agentbus/v2/client"
-	"github.com/awojtas/agentbus/v2/daemon"
-	"github.com/awojtas/agentbus/v2/local"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/daemon"
+	"github.com/awojtas/agentbus/v3/local"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 const idVar = "AGENTBUS_E2E_SESSION"

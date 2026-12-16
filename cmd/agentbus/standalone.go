@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/broker"
-	"github.com/awojtas/agentbus/v2/internal/standalone"
+	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/internal/standalone"
 )
 
 const keepUsage = "how long to keep a thread after its last message, in days (90d) or as 720h; 0 keeps everything"

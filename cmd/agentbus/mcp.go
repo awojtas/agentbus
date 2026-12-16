@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/awojtas/agentbus/v2/internal/claude"
-	"github.com/awojtas/agentbus/v2/internal/mcp"
+	"github.com/awojtas/agentbus/v3/internal/claude"
+	"github.com/awojtas/agentbus/v3/internal/mcp"
 )
 
 const mcpInstructions = "These tools message the other agent sessions, on this or another of the owner's workstations. " +

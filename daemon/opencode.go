@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // openCodePollWait bounds how long a plugin's poll waits for a message; the plugin's own request

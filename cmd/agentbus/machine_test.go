@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/broker"
-	"github.com/awojtas/agentbus/v2/internal/setup"
-	"github.com/awojtas/agentbus/v2/internal/standalone"
+	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/internal/setup"
+	"github.com/awojtas/agentbus/v3/internal/standalone"
 )
 
 // fakeServices stands in for the service manager: installing the broker serves it on ln, and

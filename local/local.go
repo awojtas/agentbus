@@ -6,7 +6,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/awojtas/agentbus/v2/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/endpoint"
 )
 
 // ErrNotRunning is returned by Client when no daemon answers in dir.

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // v015Day is the 09:00 UTC that testdata/v0.15.0/rows.sql's day starts at.

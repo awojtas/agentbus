@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 func shortFollow(t *testing.T) {

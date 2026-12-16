@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // statsDaemon answers /v1/stats with report, or with refusal when it is set, and records each query.

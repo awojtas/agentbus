@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // The plugin is JavaScript, so it carries its own copy of the protocol version; a bump must move

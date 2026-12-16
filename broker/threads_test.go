@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // threeSessions registers alice and bob on h1 and carol on h2.

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/internal/httpx"
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/internal/httpx"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // -update writes the samples. It never rewrites a protocol version's request samples once they

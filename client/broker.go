@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // Broker is a typed client for the Broker API (docs/api.md), which a daemon calls.

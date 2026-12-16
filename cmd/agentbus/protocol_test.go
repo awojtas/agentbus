@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/awojtas/agentbus/v2/wire"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // skewedDaemon is start's fake daemon speaking protocol speaks: it refuses a caller it can't speak
