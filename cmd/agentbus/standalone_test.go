@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/awojtas/agentbus/v2/broker"
 	"io"
 	"log/slog"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/awojtas/agentbus/v2/internal/standalone"
 )
@@ -39,7 +41,9 @@ func TestBrokerTokenAndJoin(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- standalone.ServeBroker(ctx, ln, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	go func() {
+		done <- standalone.ServeBroker(ctx, ln, slog.New(slog.NewTextHandler(io.Discard, nil)), broker.DefaultRetention)
+	}()
 	t.Cleanup(func() { cancel(); <-done })
 
 	code, stdout, stderr := runStandalone("broker", "token", "--url", "https://"+ln.Addr().String(), "--json")
@@ -84,5 +88,42 @@ func TestStandaloneUsage(t *testing.T) {
 		if code, _, _ := runStandalone(args...); code != exitUsage {
 			t.Errorf("%q: exit %d, want %d", args, code, exitUsage)
 		}
+	}
+}
+
+func TestKeepFlag(t *testing.T) {
+	for in, want := range map[string]time.Duration{"90d": 90 * 24 * time.Hour, "0": 0, "0d": 0, "36h": 36 * time.Hour} {
+		var k keepFlag
+		if err := k.Set(in); err != nil || time.Duration(k) != want {
+			t.Errorf("--keep %s: %v, %v; want %v", in, time.Duration(k), err, want)
+		}
+	}
+	for _, in := range []string{"", "-1d", "-2h", "90", "d", "1.5d", "99999999999d"} {
+		var k keepFlag
+		if err := k.Set(in); err == nil {
+			t.Errorf("--keep %q was taken as %v", in, time.Duration(k))
+		}
+	}
+	if got := keepFlag(broker.DefaultRetention).String(); got != "90d" {
+		t.Errorf("the default reads %q", got)
+	}
+	if got := keepFlag(36 * time.Hour).String(); got != "36h0m0s" {
+		t.Errorf("36h reads %q", got)
+	}
+	if code, _, stderr := runStandalone("broker", "install", "--keep", "soon"); code != exitUsage || !strings.Contains(stderr, "90d") {
+		t.Errorf("install with a bad --keep: exit %d, %q", code, stderr)
+	}
+}
+
+func TestBrokerInstallCarriesItsFlags(t *testing.T) {
+	if got := brokerServiceFlags("", keepFlag(broker.DefaultRetention)); len(got) != 0 {
+		t.Errorf("the defaults carry %q", got)
+	}
+	got := strings.Join(brokerServiceFlags(":7400", 0), " ")
+	if got != "--listen :7400 --keep 0d" {
+		t.Errorf("carried %q", got)
+	}
+	if got := strings.Join(brokerServiceFlags("", keepFlag(30*24*time.Hour)), " "); got != "--keep 30d" {
+		t.Errorf("carried %q", got)
 	}
 }

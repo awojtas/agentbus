@@ -3,6 +3,7 @@ package standalone
 import (
 	"context"
 	"errors"
+	"github.com/awojtas/agentbus/v2/broker"
 	"io"
 	"log/slog"
 	"net"
@@ -74,7 +75,9 @@ func serve(t *testing.T) Join {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- ServeBroker(ctx, ln, slog.New(slog.NewTextHandler(io.Discard, nil))) }()
+	go func() {
+		done <- ServeBroker(ctx, ln, slog.New(slog.NewTextHandler(io.Discard, nil)), broker.DefaultRetention)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
