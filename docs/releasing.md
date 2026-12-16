@@ -21,17 +21,9 @@ Go requires a module tagged `v2.0.0` or later to end its path in `/vN`. The brea
 
 ## Publishing to npm
 
-The `publish-npm` job publishes with npm trusted publishing (GitHub OIDC, no token). npm only lets a package trust a workflow once the package exists, so the job stays off until the repository variable `NPM_PUBLISH` is `true`. Until then each release run shows a warning and keeps the package as its `npm-package` artifact for 7 days.
+The `publish-npm` job publishes each release with npm trusted publishing (GitHub OIDC, no token), with a signed provenance statement. The package trusts the workflow `publish.yml` in `awojtas/agentbus` (`npm trust list @grainboxlimited/agentbus`). A re-run skips a version npm already has.
 
-### One-time setup (owner)
-
-1. Push to `main` and let `Publish` go green. It tags `v0.1.0`.
-2. Download that run's package: `gh run download <run-id> -R awojtas/agentbus -n npm-package`.
-3. Log in as a member of the `grainboxlimited` npm org (`npm login`) and publish it by hand: `npm publish ./grainboxlimited-agentbus-0.1.0.tgz --access public`.
-4. On npmjs.com, open the package's **Settings**, add a **Trusted Publisher** for GitHub Actions: owner `awojtas`, repository `agentbus`, workflow `publish.yml`, no environment.
-5. Turn the job on: `gh variable set NPM_PUBLISH --body true -R awojtas/agentbus`.
-
-The next push to `main` publishes on its own. A re-run skips a version npm already has.
+The repository variable `NPM_PUBLISH` switches it. To stop publishing, `gh variable set NPM_PUBLISH --body false -R awojtas/agentbus`: each release run then shows a warning and keeps the package as its `npm-package` artifact for 7 days, which a member of the `grainboxlimited` npm org can publish by hand with `npm publish ./grainboxlimited-agentbus-<version>.tgz --access public` (the `./` matters).
 
 ### Required checks
 
