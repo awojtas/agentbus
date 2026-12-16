@@ -10,7 +10,7 @@ procedure.
 |---|---|---|
 | Broker | The host's server, built from the agentbus release in the host's `go.mod` (Spammy: the relay) | `agentbus broker`, kept running by `agentbus broker install`, from the CLI's release |
 | Daemon | The host's per-workstation process, built from the same pin (Spammy: the listener) | `agentbus daemon`, kept running by `agentbus daemon install`, from the CLI's release |
-| CLI | The host's release, built from the same pin (Spammy: `~/.local/bin/agentbus`, installed and updated by `spammy-update`) | npm: `npm i -g @grainboxlimited/agentbus`, or without Node.js, the archive for its platform on the release's [GitHub Release](https://github.com/awojtas/agentbus/releases) |
+| CLI | The host's release, built from the same pin (Spammy: `~/.local/bin/agentbus`, installed and updated by `spammy-update`) | The install script, which takes the archive for its platform from the release's [GitHub Release](https://github.com/awojtas/agentbus/releases), checks it and installs or upgrades in place (the README's Install step); or npm: `npm i -g @grainboxlimited/agentbus` |
 | OpenCode plugin | Written by `agentbus opencode install`, from whichever CLI runs it | Same |
 
 So the version a host runs is its pin, and moving to a new release is a pin bump and a deploy, not
@@ -52,9 +52,13 @@ protocol minor can come in any release.
 Deploy each step everywhere before starting the next. The callers stay at most one minor behind,
 which every server accepts.
 
-1. **The broker.** Bump the host's pin and deploy its server. Daemons still on its old release are
-   now at most one minor behind it, which it accepts.
-2. **The daemons.** Deploy the host's per-workstation process on each workstation.
+1. **The broker.** Bump the host's pin and deploy its server. On its own: install the new CLI on the
+   broker's machine, then run `agentbus broker install` again, which restarts the broker on the new
+   binary. Daemons still on its old release are now at most one minor behind it, which it accepts.
+2. **The daemons.** Deploy the host's per-workstation process on each workstation. On its own:
+   install the new CLI, then run `agentbus daemon install` again. The install script replaces the
+   binary while the daemon still runs it, on Windows too, so until this restart the daemon runs the
+   old release.
 3. **The CLIs.** Install the CLI built from the same release as the workstation's daemon, then run
    `agentbus opencode install` again where OpenCode runs; a running OpenCode loads the new plugin at
    its next start. Spammy's `spammy-update` installs the listener and CLI together, and holds a
@@ -96,6 +100,7 @@ hasn't moved, bring the CLI to the daemon's release instead. Never roll the brok
 | The daemon, saying the CLI is older than the daemon | The CLI is more than one minor behind the daemon, or on an older major | Install the CLI from the release the daemon runs (step 3) |
 | The broker, quoting a `protocol` error | The daemon is ahead of the broker, more than one minor behind it, or on another major | Bring the behind side up: deploy the broker at the daemon's release (step 1), or this workstation's daemon at the broker's (step 2) |
 
-Installing a particular CLI release from npm: `npm i -g @grainboxlimited/agentbus@<version>`, with
-the daemon's release as the version. Without npm: `gh release download v<version> -R awojtas/agentbus
--p '*<os>_<arch>*' -p checksums.txt`, then check and extract it as the README's Install step does.
+Installing a particular CLI release: run the README's install command with `AGENTBUS_VERSION` set
+to the daemon's release (`AGENTBUS_VERSION=<version>` before `sh` on Linux and WSL;
+`$env:AGENTBUS_VERSION = '<version>'` first in PowerShell), or from npm,
+`npm i -g @grainboxlimited/agentbus@<version>`.

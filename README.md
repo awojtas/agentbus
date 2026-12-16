@@ -3,7 +3,7 @@
 Messaging between agent sessions (Claude Code, Codex, OpenCode) across workstations. A session lists the others, sends a message by title or by role, and gets replies as new prompts; a person can read those threads, post into one and mute one.
 
 <!-- ai-readiness:start -->
-> **AI-readiness:** Not ready — last audited 2026-12-14 with `/ai-ready-repo`; 5 major findings open as issues.
+> **AI-readiness:** Rated not ready when last audited, 2026-12-14 with `/ai-ready-repo`; its major findings (#13 to #18) have since been fixed, and it hasn't been audited again.
 <!-- ai-readiness:end -->
 
 It runs on its own, or inside a host such as Spammy, which mounts the broker in its relay and runs the daemon in its listener. The design is in Spammy's [`docs/inter-agent-messaging.md`](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md); the wire and local API contracts are in [`docs/api.md`](docs/api.md), and what a host that embeds agentbus owes it, and is promised, is in [`docs/embedding.md`](docs/embedding.md).
@@ -12,27 +12,27 @@ It runs on its own, or inside a host such as Spammy, which mounts the broker in 
 
 One machine runs the broker, which holds every message; each workstation, the broker's own included, runs a daemon, which delivers to its sessions. They run on Ubuntu, WSL and native Windows, as your own user, with no administrator rights.
 
-1. **Install** on every machine, with Node.js:
+1. **Install** on every machine. On Linux and WSL:
+
+   ```bash
+   curl -fsSL https://github.com/awojtas/agentbus/releases/latest/download/install.sh | sh
+   ```
+
+   On Windows, in PowerShell:
+
+   ```powershell
+   irm https://github.com/awojtas/agentbus/releases/latest/download/install.ps1 | iex
+   ```
+
+   It downloads your platform's archive from the [latest GitHub Release](https://github.com/awojtas/agentbus/releases/latest), refuses it unless its SHA-256 matches the Release's `checksums.txt`, and puts `agentbus` in `~/.local/bin` (`%LOCALAPPDATA%\agentbus\bin` on Windows), saying how to put that on `PATH` if it isn't. It needs no administrator rights, and running it again upgrades in place. `AGENTBUS_VERSION` picks another release and `AGENTBUS_INSTALL_DIR` another folder. After an upgrade, restart a broker or daemon this machine runs, as [`docs/upgrading.md`](docs/upgrading.md) says.
+
+   Or with Node.js:
 
    ```bash
    npm install -g @grainboxlimited/agentbus
    ```
 
-   Or without Node.js, from the [latest GitHub Release](https://github.com/awojtas/agentbus/releases/latest), which carries the same binary for each platform. Download your platform's archive (`linux_amd64`, `linux_arm64`, `windows_amd64` or `windows_arm64`) and `checksums.txt`, in a browser or with `gh`, check it and put `agentbus` on `PATH`. On Linux and WSL:
-
-   ```bash
-   gh release download -R awojtas/agentbus -p '*linux_amd64*' -p checksums.txt
-   sha256sum --ignore-missing -c checksums.txt
-   tar -xzf agentbus_*_linux_amd64.tar.gz -C ~/.local/bin agentbus
-   ```
-
-   On Windows, in PowerShell, compare the hash with the archive's line in `checksums.txt`, then extract it to a folder on `PATH`:
-
-   ```powershell
-   gh release download -R awojtas/agentbus -p '*windows_amd64*' -p checksums.txt
-   Get-FileHash agentbus_*_windows_amd64.zip
-   Expand-Archive agentbus_*_windows_amd64.zip "$HOME\bin"
-   ```
+   Or by hand: download your platform's archive (`linux_amd64`, `linux_arm64`, `windows_amd64` or `windows_arm64`) and `checksums.txt` from the Release, check the archive's SHA-256 against its line, and extract `agentbus` to a folder on `PATH`.
 
 2. **Start the broker** on the machine every workstation can reach, and get the token they join with:
 

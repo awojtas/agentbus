@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds agentbus for every platform the npm package ships, packs the package into npm-dist/, and
-# archives the same binaries, with checksums.txt, into release-dist/ for the GitHub Release, at a
-# release's version: scripts/build-release.sh vX.Y.Z
+# archives the same binaries, with checksums.txt and the install scripts, into release-dist/ for the
+# GitHub Release, at a release's version: scripts/build-release.sh vX.Y.Z
 set -euo pipefail
 
 version=${1:?usage: build-release.sh vX.Y.Z}
@@ -59,6 +59,8 @@ PY
   fi
 done
 (cd release-dist && sha256sum agentbus_* >checksums.txt)
+# On every Release, so releases/latest/download/install.sh is always the latest release's script.
+cp scripts/install.sh scripts/install.ps1 release-dist/
 
 # The binary on the Release must be the one in the npm package for the same version.
 check="$stage/check"
