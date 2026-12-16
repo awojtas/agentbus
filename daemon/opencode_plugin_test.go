@@ -33,6 +33,7 @@ const client = { session: {
   },
 } };
 const hooks = await AgentbusPlugin({ client, directory: "/work/proj" });
+out({ ready: true });
 for await (const line of readline.createInterface({ input: process.stdin })) {
   const cmd = JSON.parse(line);
   if (cmd.event) await hooks.event({ event: cmd.event });
@@ -104,6 +105,16 @@ func startPlugin(t *testing.T, env ...string) *plugin {
 		}
 		close(p.out)
 	}()
+	// Starting Node and loading the plugin is slow on a busy Windows runner, so it gets its own
+	// wait rather than eating into the first event's.
+	select {
+	case m, ok := <-p.out:
+		if _, ready := m["ready"]; !ok || !ready {
+			t.Fatalf("the plugin's driver didn't start: %v", m)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the plugin's driver didn't start in a minute")
+	}
 	return p
 }
 
