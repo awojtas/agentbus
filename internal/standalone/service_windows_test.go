@@ -47,7 +47,7 @@ func TestInstallServiceTask(t *testing.T) {
 		calls[2] != "schtasks /Run /TN agentbus-daemon" {
 		t.Fatalf("install ran %q", calls)
 	}
-	if !strings.HasPrefix(task, "\ufeff<?xml") || !strings.Contains(task, "<Arguments>daemon --log ") {
+	if !strings.HasPrefix(task, "\ufeff<?xml") || !strings.Contains(task, "<Arguments>daemon --follow ") || !strings.Contains(task, `agentbus\service\agentbus-daemon.exe</Command>`) {
 		t.Fatalf("task XML:\n%s", task)
 	}
 

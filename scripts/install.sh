@@ -77,8 +77,8 @@ cp "$tmp/x/agentbus" "$dir/.agentbus.new" && chmod 755 "$dir/.agentbus.new" &&
 new=$("$bin" version </dev/null) || fail "$bin doesn't run"
 if [ -n "$old" ]; then
 	echo "Installed $bin: $new, replacing $old."
-	echo "If this machine runs the agentbus broker or daemon, run 'agentbus setup' again so it"
-	echo "restarts on the new binary; across machines, the broker goes first (https://github.com/awojtas/agentbus/blob/main/docs/upgrading.md)."
+	echo "A broker or daemon this machine runs restarts onto it within a minute; across machines,"
+	echo "the broker goes first (https://github.com/awojtas/agentbus/blob/main/docs/upgrading.md)."
 else
 	echo "Installed $bin: $new. Next, run 'agentbus setup'."
 fi

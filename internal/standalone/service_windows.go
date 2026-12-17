@@ -25,8 +25,23 @@ func serviceFile(command, exe, b string, flags []string) (string, []byte, error)
 	if err != nil {
 		return "", nil, err
 	}
-	args := append(append([]string{command}, flags...), "--log", logPath)
-	return filepath.Join(dir, ServiceName(command)+".xml"), utf16LE(taskXML(command, u.Username, exe, b, args)), nil
+	run, err := copyPath(command)
+	if err != nil {
+		return "", nil, err
+	}
+	args := append(append([]string{command}, flags...), "--follow", exe, "--log", logPath)
+	return filepath.Join(dir, ServiceName(command)+".xml"), utf16LE(taskXML(command, u.Username, run, b, args)), nil
+}
+
+// copyPath is the copy of the binary command's task runs: Windows won't let an upgrade replace a
+// binary that is running, so the task runs a copy and follows the original.
+func copyPath(command string) (string, error) {
+	base, err := os.UserCacheDir() // %LOCALAPPDATA%
+	if err != nil {
+		return "", err
+	}
+	// Not bin, which the install script puts on PATH.
+	return filepath.Join(base, "agentbus", "service", ServiceName(command)+".exe"), nil
 }
 
 // InstallService registers and starts a Task Scheduler task running `agentbus <command> <flags>
@@ -35,6 +50,13 @@ func serviceFile(command, exe, b string, flags []string) (string, []byte, error)
 func InstallService(command string, flags []string) (string, error) {
 	path, task, err := definition(command, flags)
 	if err != nil {
+		return "", err
+	}
+	exe, err := executable()
+	if err != nil {
+		return "", err
+	}
+	if err := StageUpgrade(command, exe); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(path, task, 0o600); err != nil {
@@ -64,6 +86,10 @@ func UninstallService(command string) error {
 	}
 	if dir, err := Dir(); err == nil {
 		os.Remove(filepath.Join(dir, name+".xml"))
+	}
+	if cp, err := copyPath(command); err == nil {
+		os.Remove(cp)
+		removeAside(cp)
 	}
 	return nil
 }

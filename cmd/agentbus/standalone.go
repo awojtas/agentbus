@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -63,10 +64,11 @@ func (c *cli) broker(args []string) int {
 	keep := keepFlag(broker.DefaultRetention)
 	fs.Var(&keep, "keep", keepUsage)
 	logPath := fs.String("log", "", "append the log to this file, as the service does, instead of standard error")
+	follow := fs.String("follow", "", "")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
-	return c.serve("broker", *logPath, func(ctx context.Context, log *slog.Logger) error {
+	return c.serve("broker", *logPath, *follow, func(ctx context.Context, log *slog.Logger) error {
 		ln, err := net.Listen("tcp", *listen)
 		if err != nil {
 			return err
@@ -87,14 +89,27 @@ func brokerServiceFlags(keep keepFlag) []string {
 func (c *cli) daemon(args []string) int {
 	fs := c.flags("daemon", "[--log FILE]")
 	logPath := fs.String("log", "", "append the log to this file, as the service does, instead of standard error")
+	follow := fs.String("follow", "", "")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
-	return c.serve("daemon", *logPath, standalone.RunDaemon)
+	return c.serve("daemon", *logPath, *follow, standalone.RunDaemon)
 }
 
-// serve runs the broker or the daemon until it is interrupted or stopped.
-func (c *cli) serve(command, logPath string, run func(context.Context, *slog.Logger) error) int {
+// upgradeCheck is how often a service checks the binary it follows; tests shorten it.
+var upgradeCheck = 30 * time.Second
+
+// runningBuild is the running binary's build; tests replace it.
+var runningBuild = standalone.RunningBuild
+
+// exitUpgraded is a service's exit once the binary it follows is upgraded: not zero, so the
+// service manager, which restarts it on failure, starts the upgrade.
+const exitUpgraded = 75
+
+// serve runs the broker or the daemon until it is interrupted or stopped. With follow, the binary
+// the service was installed from, it stops once an upgrade replaces that binary, and exits
+// exitUpgraded.
+func (c *cli) serve(command, logPath, follow string, run func(context.Context, *slog.Logger) error) int {
 	var out io.Writer = c.stderr
 	if logPath != "" {
 		f, err := standalone.OpenLog(logPath)
@@ -110,7 +125,32 @@ func (c *cli) serve(command, logPath string, run func(context.Context, *slog.Log
 	slog.SetDefault(log)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, log); err != nil {
+	var upgraded atomic.Bool
+	if follow != "" {
+		running, err := runningBuild()
+		if err != nil {
+			return c.refuse(command, err)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			if standalone.WaitForUpgrade(ctx, follow, running, upgradeCheck) {
+				upgraded.Store(true)
+				cancel()
+			}
+		}()
+	}
+	err := run(ctx, log)
+	if upgraded.Load() {
+		if err := standalone.StageUpgrade(command, follow); err != nil {
+			log.Error("agentbus "+command+": can't take the upgrade, so restarting on this build", "err", err)
+		} else {
+			log.Info("agentbus "+command+": the binary was upgraded; restarting onto it", "binary", follow)
+		}
+		return exitUpgraded
+	}
+	if err != nil {
 		log.Error("agentbus "+command+": stopped", "err", err)
 		if logPath != "" {
 			return exitRefused

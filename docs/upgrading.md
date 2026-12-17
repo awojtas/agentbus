@@ -56,17 +56,15 @@ Deploy each step everywhere before starting the next. The callers stay at most o
 which every server accepts.
 
 1. **The broker.** Bump the host's pin and deploy its server. On its own: install the new CLI on the
-   broker's machine, then run `agentbus setup` again, which restarts the broker, and that machine's
-   daemon, on the new binary. Daemons still on its old release are now at most one minor behind it, which it accepts.
+   broker's machine; within a minute the broker, and that machine's daemon, restart onto it
+   ([Upgrades](api.md#upgrades)). Daemons still on its old release are now at most one minor behind it, which it accepts.
 2. **The daemons.** Deploy the host's per-workstation process on each workstation. On its own:
-   install the new CLI, then run `agentbus setup` again. The install script replaces the
-   binary while the daemon still runs it, on Windows too, so until this restart the daemon runs the
-   old release.
+   install the new CLI; within a minute the daemon restarts onto it.
 3. **The CLIs.** Install the CLI built from the same release as the workstation's daemon, then run
-   `agentbus opencode install` again where OpenCode runs; a running OpenCode loads the new plugin at
-   its next start. Spammy's `spammy-update` installs the listener and CLI together, and holds a
-   release whose protocol the relay doesn't speak yet; the OpenCode plugin is still yours to
-   reinstall.
+   `agentbus opencode install` again where OpenCode runs, unless a standalone daemon runs there,
+   which updates the plugin when it restarts; a running OpenCode loads the new plugin at its next
+   start. Spammy's `spammy-update` installs the listener and CLI together, and holds a release whose
+   protocol the relay doesn't speak yet; the OpenCode plugin is still yours to reinstall.
 4. **Check.** Run `agentbus status` in a session on each workstation; it ends on the session's name
    when it can send and receive.
 

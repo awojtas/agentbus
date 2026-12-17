@@ -425,8 +425,9 @@ which. Each step is skipped when it is already done:
 1. For a broker: the `agentbus-broker` service (a systemd user unit, or on Windows a task at logon
    logging to `agentbus-broker.log` in the configuration folder) is left alone when the installed
    definition is the one this binary would write and the broker answers on `127.0.0.1:7300`;
-   otherwise it is installed, or replaced, and started. The definition names the binary's build, so
-   an upgrade replaces it. The broker's own daemon joins it on loopback.
+   otherwise it is installed, or replaced, and started. The definition names the binary's build. The
+   service runs `agentbus broker --follow <binary>`, the binary setup ran from; see [Upgrades](#upgrades).
+   The broker's own daemon joins it on loopback.
 2. The join: refused, saving nothing, when the broker doesn't take the token. A workstation already
    joined with the same token and host name is left alone. The host name is `--host`, else the one
    joined with, else the machine's name.
@@ -439,6 +440,21 @@ workstations, `https://<this machine's name>:7300` unless `--url` says otherwise
 and `--url` in `broker-setup.json` in the configuration folder, so a later setup without them uses
 them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses}`.
 `--undo` removes the harnesses' set-up, both services and the join, and keeps the broker's keys.
+
+### Upgrades
+
+A service follows the binary it was installed from. Every 30 seconds it reads that binary's build,
+and once it is another build, read the same twice so a half-written binary isn't taken, the broker or
+daemon stops and exits 75. The service manager, which restarts it on failure, then starts the new
+binary: systemd after 5 seconds, Task Scheduler within a minute. On Windows the task runs a copy,
+`%LOCALAPPDATA%\agentbus\service\agentbus-<broker|daemon>.exe`, because Windows won't let an upgrade
+replace a running binary; before exiting, the service moves its running copy aside and copies the
+new binary in its place. On starting, the daemon rewrites an installed OpenCode plugin that isn't
+its build's.
+
+A service set up by an agentbus without `--follow` needs `agentbus setup` once after upgrading. On
+Windows its task runs the installed binary itself, so stop it first (`schtasks /End /TN
+agentbus-daemon`, and `agentbus-broker`), or the upgrade can't replace the binary.
 
 For the harnesses, setup sets
 up each harness whose configuration folder exists or whose CLI is on `PATH`, leaves alone what is

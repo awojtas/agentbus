@@ -2,7 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"github.com/awojtas/agentbus/v3/broker"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,5 +69,31 @@ func TestBrokerServiceCarriesKeep(t *testing.T) {
 	}
 	if got := strings.Join(brokerServiceFlags(keepFlag(30*24*time.Hour)), " "); got != "--keep 30d" {
 		t.Errorf("carried %q", got)
+	}
+}
+
+// A service whose binary an upgrade replaces stops what it runs and exits for its service manager
+// to start the upgrade.
+func TestServeFollowsAnUpgrade(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "agentbus")
+	if err := os.WriteFile(bin, []byte("the upgrade"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldCheck, oldBuild := upgradeCheck, runningBuild
+	upgradeCheck, runningBuild = 5*time.Millisecond, func() (string, error) { return "the running build", nil }
+	t.Cleanup(func() { upgradeCheck, runningBuild = oldCheck, oldBuild })
+
+	c := &cli{stdout: io.Discard, stderr: io.Discard}
+	stopped := false
+	code := c.serve("daemon", "", bin, func(ctx context.Context, _ *slog.Logger) error {
+		select {
+		case <-ctx.Done():
+			stopped = true
+		case <-time.After(5 * time.Second):
+		}
+		return nil
+	})
+	if code != exitUpgraded || !stopped {
+		t.Fatalf("serve = %d, stopped %v; want %d and stopped", code, stopped, exitUpgraded)
 	}
 }
