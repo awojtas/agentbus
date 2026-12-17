@@ -87,6 +87,34 @@ func (c *Client) Threads(ctx context.Context, session, before string, limit int)
 	return out, err
 }
 
+// FailedThreads lists the agents' messages that failed in the last since, newest first, those stats
+// counts as failed: each is its thread with Last that message, so a thread appears once for each.
+// session, before and limit are as for Threads; a since of 0 is wire.DefaultStatsPeriod. A server
+// that ignores the request, being too old for it, is refused with wire.ErrUnsupported.
+func (c *Client) FailedThreads(ctx context.Context, session, before string, since time.Duration, limit int) (wire.ThreadPage, error) {
+	var out wire.ThreadPage
+	if err := c.do(ctx, http.MethodGet, "/v1/threads"+failedQuery(session, before, since, limit), nil, &out); err != nil {
+		return out, err
+	}
+	return out, c.onlyFailed(out)
+}
+
+// onlyFailed refuses a page holding a message that isn't failed: a server from before the failed
+// parameter ignores it and lists every thread.
+func (c *Client) onlyFailed(page wire.ThreadPage) error {
+	server := "daemon"
+	if c.broker {
+		server = "broker"
+	}
+	for _, th := range page.Threads {
+		if th.Last.State != wire.StateFailed {
+			return &wire.Error{Code: wire.ErrUnsupported, Message: "the " + server + " is too old for threads --failed: " +
+				"it listed every thread instead; update it to a release that speaks protocol " + wire.ProtocolVersion}
+		}
+	}
+	return nil
+}
+
 // Thread returns thread id's newest limit messages, oldest first, and the version to pass as since
 // to wait, up to wire.PollWait, for its next change. A limit of 0 is wire.MaxThreadPage.
 func (c *Client) Thread(ctx context.Context, id string, limit int, since string) (wire.ThreadView, string, error) {
@@ -133,6 +161,20 @@ func (c *Client) Stats(ctx context.Context, since time.Duration) (wire.Stats, er
 }
 
 func threadsQuery(session, before string, limit int) string {
+	return query(threadsValues(session, before, limit))
+}
+
+func failedQuery(session, before string, since time.Duration, limit int) string {
+	v := threadsValues(session, before, limit)
+	// Empty is the broker's default.
+	v.Set("failed", "")
+	if since != 0 {
+		v.Set("failed", since.String())
+	}
+	return query(v)
+}
+
+func threadsValues(session, before string, limit int) url.Values {
 	v := url.Values{}
 	if session != "" {
 		v.Set("session", session)
@@ -143,6 +185,10 @@ func threadsQuery(session, before string, limit int) string {
 	if limit > 0 {
 		v.Set("limit", strconv.Itoa(limit))
 	}
+	return v
+}
+
+func query(v url.Values) string {
 	if len(v) == 0 {
 		return ""
 	}

@@ -513,3 +513,72 @@ func TestThreadFollowJSONAndRefusal(t *testing.T) {
 		t.Errorf("--follow with --before = %+v", r)
 	}
 }
+
+// failedDaemon answers /v1/threads with failed messages when the query asks for them, and records
+// each query.
+type failedDaemon struct {
+	queries []string
+	page    wire.ThreadPage
+}
+
+func (d *failedDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.queries = append(d.queries, r.URL.RawQuery)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(d.page)
+}
+
+func TestThreadsFailed(t *testing.T) {
+	d := &failedDaemon{page: wire.ThreadPage{Threads: []wire.Thread{
+		{ID: "t1", A: alice, B: bob, Messages: 4, Last: wire.Message{ID: "m3", FromHost: "host1", FromTitle: "alice",
+			ToHost: "host2", ToTitle: "bob", Text: "are you\nthere", State: wire.StateFailed,
+			Reason: "the session isn't registered on host2", Sent: sent}},
+		{ID: "t2", A: bob, B: alice, Messages: 1, Last: wire.Message{ID: "m1", FromHost: "host2", FromTitle: "bob",
+			ToHost: "host1", ToTitle: "alice", Text: "hi", State: wire.StateFailed, Reason: "no\tpane\n", Sent: sent.Add(-time.Hour)}},
+	}, Next: "42"}}
+	srv := httptest.NewServer(d)
+	t.Cleanup(srv.Close)
+	setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
+
+	r := runCLI("", personEnv, "threads", "--failed", "--since", "72h", "--session", "bob", "--limit", "2")
+	when := sent.Local().Format("2006-01-02 15:04")
+	earlier := sent.Add(-time.Hour).Local().Format("2006-01-02 15:04")
+	if r.code != exitOK {
+		t.Fatalf("threads --failed = %+v", r)
+	}
+	for _, line := range []string{
+		"t1  " + when + "  host1/alice → host2/bob  the session isn't registered on host2  are you…",
+		// A reason a harness wrote over lines stays on its message's line.
+		"t2  " + earlier + "  host2/bob → host1/alice  no pane                                hi",
+		"more: agentbus threads --failed --since 72h --session bob --limit 2 --before 42",
+	} {
+		if !strings.Contains(r.stdout, line) {
+			t.Errorf("threads --failed lacks %q:\n%s", line, r.stdout)
+		}
+	}
+	if q := d.queries[len(d.queries)-1]; q != "failed=72h0m0s&limit=2&session=bob" {
+		t.Errorf("query = %q", q)
+	}
+	// By default the period stats takes.
+	if r := runCLI("", personEnv, "threads", "--failed", "--json"); r.code != exitOK || d.queries[len(d.queries)-1] != "failed=24h0m0s" {
+		t.Errorf("threads --failed --json = %+v, query %q", r, d.queries[len(d.queries)-1])
+	} else {
+		var page wire.ThreadPage
+		if err := json.Unmarshal([]byte(r.stdout), &page); err != nil || len(page.Threads) != 2 || page.Threads[0].Last.Reason == "" {
+			t.Errorf("threads --failed --json = %q, %v", r.stdout, err)
+		}
+	}
+
+	d.page = wire.ThreadPage{Threads: []wire.Thread{}}
+	if r := runCLI("", personEnv, "threads", "--failed"); r.code != exitOK || r.stdout != "(No failed messages in the last 24h)\n" {
+		t.Errorf("threads --failed with none = %+v", r)
+	}
+	for _, args := range [][]string{
+		{"threads", "--since", "24h"},
+		{"threads", "--failed", "--since", "0s"},
+		{"threads", "--failed", "--follow"},
+	} {
+		if r := runCLI("", personEnv, args...); r.code != exitUsage {
+			t.Errorf("%v = %+v, want usage", args, r)
+		}
+	}
+}

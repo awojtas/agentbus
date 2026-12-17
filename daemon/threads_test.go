@@ -2,11 +2,16 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -73,5 +78,63 @@ func TestAPersonReadsPostsAndMutesThroughTheDaemon(t *testing.T) {
 	}
 	if _, err := h.send("m3", "recv", "x"); !errors.As(err, &we) || we.Code != wire.ErrMuted {
 		t.Fatalf("a send from a muted session: %v, want muted", err)
+	}
+}
+
+func TestFailedThroughTheDaemon(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	m, err := h.send("m1", "recv", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.claude.got
+	if err := h.bus.SetState(ctx, "m1", wire.StateUpdate{State: wire.StateFailed, Reason: "no pane"}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := h.cl.FailedThreads(ctx, "recv", "", time.Hour, 0)
+	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != m.Thread || page.Threads[0].Last.Reason != "no pane" {
+		t.Fatalf("failed = %+v, %v", page, err)
+	}
+	var we *wire.Error
+	if _, err := h.cl.FailedThreads(ctx, "", "", -time.Hour, 0); !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
+		t.Errorf("a negative period: %v, want bad_request", err)
+	}
+}
+
+// A broker from before failed refuses the daemon's protocol as newer, or, when it accepts it,
+// ignores the parameter: the CLI should hear that the broker is too old, not get every thread.
+func TestFailedFromABrokerTooOld(t *testing.T) {
+	older := "2.5"
+	if maj, min, ok := strings.Cut(wire.ProtocolVersion, "."); ok {
+		n, _ := strconv.Atoi(min)
+		older = maj + "." + strconv.Itoa(n-1)
+	}
+	reply := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(v)
+	}
+	for name, broker := range map[string]http.HandlerFunc{
+		"older protocol": func(w http.ResponseWriter, r *http.Request) {
+			reply(w, http.StatusBadRequest, wire.Error{Code: wire.ErrProtocol,
+				Message: "protocol " + wire.ProtocolVersion + " isn't supported; this end speaks " + older})
+		},
+		"ignores the parameter": func(w http.ResponseWriter, r *http.Request) {
+			reply(w, http.StatusOK, wire.ThreadPage{Threads: []wire.Thread{{ID: "t1", Last: wire.Message{State: wire.StateDelivered}}}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bs := httptest.NewServer(broker)
+			t.Cleanup(bs.Close)
+			d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}}
+			ds := httptest.NewServer(d.handler())
+			t.Cleanup(ds.Close)
+			_, err := client.New(ds.Client(), ds.URL).FailedThreads(context.Background(), "", "", 0, 0)
+			var we *wire.Error
+			if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "broker is too old for threads --failed") {
+				t.Fatalf("failed from a broker that %s: %v, want unsupported, too old", name, err)
+			}
+		})
 	}
 }

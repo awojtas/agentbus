@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/awojtas/agentbus/v3/wire"
 )
@@ -69,24 +70,9 @@ func (s *Store) lineage(ctx context.Context, q querier, name string) ([]string, 
 // title or host/title) names, by lineage, when it is set, and those older than before, a page's
 // Next, when it is set.
 func (s *Store) threads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
-	var after int64
-	if before != "" {
-		var err error
-		if after, err = strconv.ParseInt(before, 10, 64); err != nil || after <= 0 {
-			return wire.ThreadPage{}, refuse(wire.ErrBadRequest, "malformed before %q", before)
-		}
-	}
-	of := "[]"
-	if session != "" {
-		named, err := s.lineage(ctx, s.db, session)
-		if err != nil {
-			return wire.ThreadPage{}, err
-		}
-		b, err := json.Marshal(named)
-		if err != nil {
-			return wire.ThreadPage{}, err
-		}
-		of = string(b)
+	after, of, err := s.listing(ctx, session, before)
+	if err != nil {
+		return wire.ThreadPage{}, err
 	}
 	limit = pageSize(limit, defaultThreadPage)
 	// One more than the page, to know whether there is a next.
@@ -97,18 +83,69 @@ func (s *Store) threads(ctx context.Context, session, before string, limit int) 
 	if err != nil {
 		return wire.ThreadPage{}, err
 	}
-	// The cursor is each thread's last as listed: read again, a thread that has since moved on would
-	// move the next page back over threads already shown.
+	return s.page(ctx, rows, limit, false)
+}
+
+// failed lists the agents' messages sent since from that failed, newest first, each as its thread
+// with Last that message: what stats counts as failed, so not those a mute failed. session, before
+// and limit are as for threads.
+func (s *Store) failed(ctx context.Context, session, before string, from time.Time, limit int) (wire.ThreadPage, error) {
+	after, of, err := s.listing(ctx, session, before)
+	if err != nil {
+		return wire.ThreadPage{}, err
+	}
+	limit = pageSize(limit, defaultThreadPage)
+	// From where stats counts, so the list is what it counted.
+	start := max(from.UnixNano(), s.cutoff())
+	rows, err := s.db.QueryContext(ctx, `SELECT m.thread, m.seq FROM messages m JOIN threads t ON t.id = m.thread
+		WHERE m.state = ? AND m.person = 0 AND m.reason != ? AND m.sent >= ?
+		AND (? = '' OR t.a IN (SELECT value FROM json_each(?)) OR t.b IN (SELECT value FROM json_each(?)))
+		AND (? = 0 OR m.seq < ?)
+		ORDER BY m.seq DESC LIMIT ?`, string(wire.StateFailed), muteReason, start,
+		session, of, of, after, after, limit+1)
+	if err != nil {
+		return wire.ThreadPage{}, err
+	}
+	return s.page(ctx, rows, limit, true)
+}
+
+// listing resolves what threads and failed share: before as the seq a page ends after (0 for the
+// first page), and session as a JSON array of the session IDs it names ("[]" for none).
+func (s *Store) listing(ctx context.Context, session, before string) (int64, string, error) {
+	var after int64
+	if before != "" {
+		var err error
+		if after, err = strconv.ParseInt(before, 10, 64); err != nil || after <= 0 {
+			return 0, "", refuse(wire.ErrBadRequest, "malformed before %q", before)
+		}
+	}
+	if session == "" {
+		return after, "[]", nil
+	}
+	named, err := s.lineage(ctx, s.db, session)
+	if err != nil {
+		return 0, "", err
+	}
+	b, err := json.Marshal(named)
+	return after, string(b), err
+}
+
+// page reads rows of a thread and a message's seq, one more than limit when there is a next page,
+// into a page of the threads' summaries, whose Next is the last listed seq. With at, each
+// summary's Last is the message at that seq rather than the thread's newest.
+func (s *Store) page(ctx context.Context, rows *sql.Rows, limit int, at bool) (wire.ThreadPage, error) {
+	// The cursor is each seq as listed: read again, a thread that has since moved on would move the
+	// next page back over threads already shown.
 	var ids []string
-	var lasts []int64
+	var seqs []int64
 	for rows.Next() {
 		var th string
-		var last int64
-		if err := rows.Scan(&th, &last); err != nil {
+		var seq int64
+		if err := rows.Scan(&th, &seq); err != nil {
 			rows.Close()
 			return wire.ThreadPage{}, err
 		}
-		ids, lasts = append(ids, th), append(lasts, last)
+		ids, seqs = append(ids, th), append(seqs, seq)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -120,9 +157,15 @@ func (s *Store) threads(ctx context.Context, session, before string, limit int) 
 			break
 		}
 		if i == limit-1 && len(ids) > limit {
-			page.Next = strconv.FormatInt(lasts[i], 10)
+			page.Next = strconv.FormatInt(seqs[i], 10)
 		}
 		t, err := s.summary(ctx, th)
+		if at && err == nil {
+			t.Last, err = scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE seq = ?`, seqs[i]))
+			if errors.Is(err, sql.ErrNoRows) {
+				err = refuse(wire.ErrUnknownThread, "no thread %q", th)
+			}
+		}
 		if isRefusal(err, wire.ErrUnknownThread) {
 			continue // removed by the retention pass since it was listed
 		} else if err != nil {

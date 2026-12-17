@@ -181,6 +181,9 @@ existing version's.
 
 #### Protocol history
 
+- **2.9**: `GET /v1/threads` takes `failed`, a period, and then lists the agents' failed messages
+  in it, one entry for each, with `last` the failed message. A broker before 2.9 refuses a 2.9
+  daemon; through the daemon that is 501 `unsupported`, saying the broker is too old.
 - **2.8**: a reply to a session that has ended with no successor is refused with 409
   `session_ended`, with the live sessions holding its role as `candidates`; a session's successor
   can be the one live session on its host with its group and role.

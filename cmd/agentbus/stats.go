@@ -46,8 +46,16 @@ func (c *cli) stats(args []string) int {
 		}
 		fmt.Fprintf(c.stdout, "unreached:   %s\n", unreached)
 		fmt.Fprintf(c.stdout, "a person:    %d messages posted\n", st.PersonMessages)
+		if m.Failed > 0 {
+			fmt.Fprintf(c.stdout, "failed:      %s lists them\n", failedCommand(*since, "", 0))
+		}
 		return nil
 	})
+}
+
+// period is a period as a person types it: 72h or 1h30m, not 72h0m0s.
+func period(d time.Duration) string {
+	return seconds(d.Seconds())
 }
 
 // seconds is a reply time as a person reads it: 20s, 1m30s, 2h, or 350ms under a second.

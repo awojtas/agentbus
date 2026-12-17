@@ -71,8 +71,9 @@ Commands:
   version                  this build's version and protocol
 
 A person's commands, refused from inside an agent session except threads and thread:
-  threads [--session S] [--follow]
+  threads [--session S] [--failed [--since 24h]] [--follow]
                            the threads between sessions, newest activity first;
+                           --failed lists instead each failed message and why;
                            --follow prints each new message until Ctrl-C
   thread <thread> [--follow]
                            one thread's messages and their states

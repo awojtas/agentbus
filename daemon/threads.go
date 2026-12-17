@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/awojtas/agentbus/v3/internal/httpx"
 	"github.com/awojtas/agentbus/v3/wire"
@@ -18,7 +20,26 @@ func (d *daemon) handleThreads(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out, err := d.cfg.Broker.Threads(r.Context(), q.Get("session"), q.Get("before"), n)
+	if !q.Has("failed") {
+		out, err := d.cfg.Broker.Threads(r.Context(), q.Get("session"), q.Get("before"), n)
+		answer(w, out, err)
+		return
+	}
+	var since time.Duration
+	if v := q.Get("failed"); v != "" {
+		var err error
+		if since, err = time.ParseDuration(v); err != nil || since <= 0 {
+			httpx.Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "failed is a period such as 24h, not " + strconv.Quote(v)})
+			return
+		}
+	}
+	out, err := d.cfg.Broker.FailedThreads(r.Context(), q.Get("session"), q.Get("before"), since, n)
+	// A broker that ignores failed is refused by FailedThreads itself, saying so.
+	var we *wire.Error
+	if errors.As(err, &we) && we.Code == wire.ErrProtocol && olderPeer(we.Message) {
+		err = &wire.Error{Code: wire.ErrUnsupported, Message: "the broker is too old for threads --failed: update it to a " +
+			"release that speaks protocol " + wire.ProtocolVersion + " (it answered: " + we.Message + ")"}
+	}
 	answer(w, out, err)
 }
 

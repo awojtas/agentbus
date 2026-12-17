@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -24,22 +25,38 @@ import (
 // session. The daemon refuses a post or a mute run from inside an agent session.
 
 func (c *cli) threads(args []string) int {
-	fs := c.flags("threads", "[--session S] [--limit N] [--before C]\n       agentbus threads --follow [--session S]")
+	fs := c.flags("threads", "[--session S] [--limit N] [--before C]\n"+
+		"       agentbus threads --failed [--since 24h] [--session S] [--limit N] [--before C]\n"+
+		"       agentbus threads --follow [--session S]")
 	session := fs.String("session", "", "only the threads this session (title, host/title or ID) is in")
 	limit := fs.Int("limit", 0, "most threads to show (0: the broker's default)")
 	before := fs.String("before", "", "the page after the one that printed this cursor")
 	follow := fs.Bool("follow", false, "print each new message, and each change to one's state, until Ctrl-C")
+	failed := fs.Bool("failed", false, "instead, each message that failed, newest first, with why: those stats counts as failed")
+	since := fs.Duration("since", wire.DefaultStatsPeriod, "with --failed, the period, ending now, the messages were sent in")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
-	if *limit < 0 {
+	sinceSet := false
+	fs.Visit(func(f *flag.Flag) { sinceSet = sinceSet || f.Name == "since" })
+	switch {
+	case *limit < 0:
 		return c.usage(fs, "--limit can't be negative")
+	case sinceSet && !*failed:
+		return c.usage(fs, "--since goes with --failed")
+	case *failed && *since <= 0:
+		return c.usage(fs, "--since is a period such as 24h or 168h")
+	case *failed && *follow:
+		return c.usage(fs, "--failed and --follow don't go together")
 	}
 	if *follow {
 		if *limit != 0 || *before != "" {
 			return c.usage(fs, "--follow takes no --limit or --before")
 		}
 		return c.followThreads(*session)
+	}
+	if *failed {
+		return c.failedThreads(*session, *before, *since, *limit)
 	}
 	return c.call(func(ctx context.Context, cl *client.Client) error {
 		page, err := cl.Threads(ctx, *session, *before, *limit)
@@ -78,6 +95,54 @@ func (c *cli) threads(args []string) int {
 		}
 		return nil
 	})
+}
+
+// failedThreads prints each failed message: its thread, when it was sent, who sent it to whom, and why
+// it failed.
+func (c *cli) failedThreads(session, before string, since time.Duration, limit int) int {
+	return c.call(func(ctx context.Context, cl *client.Client) error {
+		page, err := cl.FailedThreads(ctx, session, before, since, limit)
+		if err != nil {
+			return err
+		}
+		if c.json {
+			page.Threads = nonNil(page.Threads)
+			return c.printJSON(page)
+		}
+		if len(page.Threads) == 0 {
+			fmt.Fprintf(c.stdout, "(No failed messages in the last %s)\n", period(since))
+			return nil
+		}
+		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+		for _, th := range page.Threads {
+			m := th.Last
+			fmt.Fprintf(tw, "%s\t%s\t%s → %s/%s\t%s\t%s\n", th.ID, m.Sent.Local().Format("2006-01-02 15:04"),
+				from(m, true), m.ToHost, m.ToTitle, strings.Join(strings.Fields(m.Reason), " "), preview(m.Text))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if page.Next != "" {
+			fmt.Fprintf(c.stdout, "more: %s --before %s\n", failedCommand(since, session, limit), page.Next)
+		}
+		return nil
+	})
+}
+
+// failedCommand is the command that lists the failed messages over since, leaving out what is the
+// default.
+func failedCommand(since time.Duration, session string, limit int) string {
+	cmd := "agentbus threads --failed"
+	if since != wire.DefaultStatsPeriod {
+		cmd += " --since " + period(since)
+	}
+	if session != "" {
+		cmd += " --session " + session
+	}
+	if limit > 0 {
+		cmd += " --limit " + strconv.Itoa(limit)
+	}
+	return cmd
 }
 
 func (c *cli) thread(args []string) int {
