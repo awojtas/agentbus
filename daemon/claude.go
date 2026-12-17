@@ -167,9 +167,12 @@ func (c *claude) status(h wire.Handle) wire.SessionStatus {
 	if rec.Socket != "" && rec.Socket != h.ClaudeSocket {
 		return wire.StatusGone
 	}
-	if rec.Status == "idle" {
+	switch rec.Status {
+	// shell is at the prompt with background shells running, and takes a message as a turn at once.
+	case "idle", "shell":
 		return wire.StatusIdle
 	}
+	// waiting (a permission or input prompt) and any status Claude Code adds later stay busy.
 	return wire.StatusBusy
 }
 
