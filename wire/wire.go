@@ -155,7 +155,10 @@ func (id Identity) Session(vars []string) string {
 
 // Config is what the daemon tells a client about itself.
 type Config struct {
-	Protocol     string   `json:"protocol"`
+	Protocol string `json:"protocol"`
+	// Release is the agentbus release the daemon was built from, or "dev" when its build doesn't
+	// know. A daemon from before it reported one leaves it out.
+	Release      string   `json:"release,omitempty"`
 	Host         string   `json:"host"`
 	IdentityVars []string `json:"identityVars"`
 }

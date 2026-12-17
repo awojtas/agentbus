@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/awojtas/agentbus/v3/internal/httpx"
+	"github.com/awojtas/agentbus/v3/internal/release"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -43,7 +44,7 @@ func (d *daemon) handler() http.Handler {
 }
 
 func (d *daemon) handleConfig(w http.ResponseWriter, r *http.Request) {
-	httpx.JSON(w, http.StatusOK, wire.Config{Protocol: wire.ProtocolVersion, Host: d.cfg.Host, IdentityVars: d.cfg.IdentityVars})
+	httpx.JSON(w, http.StatusOK, wire.Config{Protocol: wire.ProtocolVersion, Release: release.Version(), Host: d.cfg.Host, IdentityVars: d.cfg.IdentityVars})
 }
 
 func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {

@@ -17,7 +17,9 @@ import (
 type statusReport struct {
 	OK             bool   `json:"ok"`
 	Host           string `json:"host,omitempty"`
+	DaemonRelease  string `json:"daemonRelease,omitempty"`
 	DaemonProtocol string `json:"daemonProtocol,omitempty"`
+	CLIRelease     string `json:"cliRelease"`
 	CLIProtocol    string `json:"cliProtocol"`
 	Broker         bool   `json:"broker"`
 	Session        string `json:"session,omitempty"`
@@ -32,7 +34,7 @@ func (c *cli) status(args []string) int {
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
-	r := statusReport{CLIProtocol: wire.ProtocolVersion}
+	r := statusReport{CLIRelease: version, CLIProtocol: wire.ProtocolVersion}
 	code := c.check(&r)
 	r.OK = code == exitOK
 	if c.json {
@@ -43,7 +45,12 @@ func (c *cli) status(args []string) int {
 		return code
 	}
 	if r.Host != "" {
-		fmt.Fprintf(c.stdout, "daemon   %s, protocol %s (this CLI %s)\n", r.Host, r.DaemonProtocol, r.CLIProtocol)
+		rel := r.DaemonRelease
+		if rel == "" {
+			// A daemon from before it reported its release leaves it out.
+			rel = "unknown"
+		}
+		fmt.Fprintf(c.stdout, "daemon   %s, agentbus %s, protocol %s (this CLI %s, %s)\n", r.Host, rel, r.DaemonProtocol, r.CLIRelease, r.CLIProtocol)
 	}
 	if r.Broker {
 		fmt.Fprintln(c.stdout, "broker   reachable")
@@ -91,7 +98,7 @@ func (c *cli) check(r *statusReport) int {
 	case err != nil:
 		return fail(exitRefused, "the daemon didn't answer: %v", err)
 	}
-	r.Host, r.DaemonProtocol = cfg.Host, cfg.Protocol
+	r.Host, r.DaemonRelease, r.DaemonProtocol = cfg.Host, cfg.Release, cfg.Protocol
 	if m := protocolMismatch(cfg.Protocol); m != "" {
 		return fail(exitRefused, "%s", m)
 	}

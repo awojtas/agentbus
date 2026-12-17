@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -36,7 +37,7 @@ func TestStatusOK(t *testing.T) {
 	if r.code != exitOK || r.stderr != "" {
 		t.Fatalf("status = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	for _, want := range []string{"host1/alice", "host1", "protocol " + wire.ProtocolVersion, "this CLI " + wire.ProtocolVersion} {
+	for _, want := range []string{"host1/alice", "host1", "protocol " + wire.ProtocolVersion, "this CLI " + version + ", " + wire.ProtocolVersion} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("status output %q lacks %q", r.stdout, want)
 		}
@@ -53,9 +54,49 @@ func TestStatusJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
 		t.Fatalf("status --json printed %q: %v", r.stdout, err)
 	}
-	want := statusReport{OK: true, Host: "host1", DaemonProtocol: wire.ProtocolVersion, CLIProtocol: wire.ProtocolVersion, Broker: true, Session: "host1/alice"}
+	want := statusReport{OK: true, Host: "host1", DaemonProtocol: wire.ProtocolVersion, CLIRelease: version, CLIProtocol: wire.ProtocolVersion, Broker: true, Session: "host1/alice"}
 	if got != want {
 		t.Fatalf("status --json = %+v, want %+v", got, want)
+	}
+}
+
+// A daemon that reports its release has it printed beside its protocol, and the CLI's beside that.
+func TestStatusDaemonRelease(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/config":
+			_ = json.NewEncoder(w).Encode(wire.Config{Protocol: wire.ProtocolVersion, Release: "v3.1.0", Host: "host1", IdentityVars: []string{"SPAMMY_SESSION_ID"}})
+		case "/v1/sessions":
+			_ = json.NewEncoder(w).Encode([]wire.Session{{ID: "spammy-1", Host: "host1", Title: "alice", Status: wire.StatusIdle}})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
+
+	r := runCLI("", env, "status")
+	want := fmt.Sprintf("daemon   host1, agentbus v3.1.0, protocol %s (this CLI %s, %s)\n", wire.ProtocolVersion, version, wire.ProtocolVersion)
+	if r.code != exitOK || !strings.HasPrefix(r.stdout, want) {
+		t.Fatalf("status = %d %q %q, want it to start %q", r.code, r.stdout, r.stderr, want)
+	}
+	r = runCLI("", env, "status", "--json")
+	var got statusReport
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got.DaemonRelease != "v3.1.0" || got.CLIRelease != version {
+		t.Fatalf("status --json = %q (%v), want both releases", r.stdout, err)
+	}
+}
+
+// A daemon from before it reported its release reads as unknown, not as a failure.
+func TestStatusDaemonWithoutRelease(t *testing.T) {
+	start(t)
+	r := runCLI("", env, "status")
+	if r.code != exitOK || !strings.Contains(r.stdout, "agentbus unknown, protocol") {
+		t.Fatalf("status = %d %q %q, want an unknown release", r.code, r.stdout, r.stderr)
+	}
+	r = runCLI("", env, "status", "--json")
+	var got statusReport
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got.DaemonRelease != "" || strings.Contains(r.stdout, "daemonRelease") {
+		t.Fatalf("status --json = %q (%v), want no daemon release", r.stdout, err)
 	}
 }
 
