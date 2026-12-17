@@ -26,8 +26,13 @@ func serviceFile(command, exe, b string, flags []string) (string, []byte, error)
 	if err != nil {
 		return "", nil, err
 	}
-	return path, []byte(systemdUnit(command, exe, b, append([]string{command}, flags...))), nil
+	args := append(append([]string{command}, flags...), "--follow", exe)
+	return path, []byte(systemdUnit(command, exe, b, args)), nil
 }
+
+// copyPath is "": the unit runs the binary it was installed from, which an upgrade can replace
+// while it runs.
+func copyPath(string) (string, error) { return "", nil }
 
 // InstallService installs and starts a systemd user unit running `agentbus <command> <flags>`, and
 // returns its path. Installing again replaces the unit and restarts it.

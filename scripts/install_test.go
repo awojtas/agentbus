@@ -122,7 +122,7 @@ func TestInstallScript(t *testing.T) {
 			if got := installed(); got != "v1.1.0" {
 				t.Fatalf("after upgrade, version %q\n%s", got, out)
 			}
-			if !strings.Contains(out, "agentbus setup") {
+			if !strings.Contains(out, "restarts onto it") {
 				t.Errorf("upgrade should say how to restart the daemon:\n%s", out)
 			}
 

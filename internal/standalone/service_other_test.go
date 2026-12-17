@@ -39,7 +39,7 @@ func TestInstallServiceSystemd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(unit), `"broker" "--listen" ":7400"`) {
+	if !strings.Contains(string(unit), `"broker" "--listen" ":7400" "--follow" "`) {
 		t.Errorf("unit doesn't run the broker with its flags:\n%s", unit)
 	}
 	want := []string{

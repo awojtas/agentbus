@@ -5,6 +5,7 @@
 package standalone
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -36,6 +37,7 @@ import (
 	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/daemon"
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/opencode"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -429,6 +431,23 @@ func HostName() (string, error) {
 	return h, nil
 }
 
+// refreshPlugin rewrites the OpenCode plugin, where one is installed, when it isn't this build's,
+// so an upgrade reaches OpenCode without opencode install again. It returns the path it wrote.
+func refreshPlugin() (string, error) {
+	path, err := opencode.PluginPath()
+	if err != nil {
+		return "", err
+	}
+	have, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && bytes.Equal(have, opencode.Plugin) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return opencode.Install()
+}
+
 // RunDaemon runs the daemon with this user's configuration until ctx ends.
 func RunDaemon(ctx context.Context, log *slog.Logger) error {
 	cfg, err := LoadDaemon()
@@ -436,6 +455,11 @@ func RunDaemon(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	log.Info("agentbus daemon: starting", "host", cfg.Host, "broker", cfg.URL)
+	if path, err := refreshPlugin(); err != nil {
+		log.Warn("agentbus daemon: can't update the OpenCode plugin", "err", err)
+	} else if path != "" {
+		log.Info("agentbus daemon: updated the OpenCode plugin to this build's", "path", path)
+	}
 	return daemon.Run(ctx, daemon.Config{
 		Host:         cfg.Host,
 		IdentityVars: IdentityVars,

@@ -75,8 +75,8 @@
         if ($LASTEXITCODE -ne 0) { throw "agentbus install: $bin doesn't run" }
         if ($old) {
             Write-Output "Installed ${bin}: $now, replacing $old."
-            Write-Output "If this machine runs the agentbus broker or daemon, run 'agentbus setup' again so it"
-            Write-Output "restarts on the new binary; across machines, the broker goes first (https://github.com/awojtas/agentbus/blob/main/docs/upgrading.md)."
+            Write-Output "A broker or daemon this machine runs restarts onto it within a minute; across machines,"
+            Write-Output "the broker goes first (https://github.com/awojtas/agentbus/blob/main/docs/upgrading.md)."
         }
         else {
             Write-Output "Installed ${bin}: $now. Next, run 'agentbus setup'."

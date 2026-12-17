@@ -26,6 +26,7 @@ func configHome(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", d)
 	t.Setenv("APPDATA", d)
 	t.Setenv("HOME", d)
+	t.Setenv("LOCALAPPDATA", d) // where a Windows task's copy of the binary goes
 	return d
 }
 
