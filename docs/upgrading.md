@@ -37,7 +37,7 @@ protocol minor can come in any release.
 
 - **CLI:** `agentbus version` reports the release the CLI on `PATH` was built from, and its
   protocol, however it was built: a release's binary, `go install …@vX`, or a host such as Spammy
-  that builds agentbus in. It says `dev` only when the build doesn't know, such as one with
+  that builds agentbus in. It says `dev` only when the build doesn't know, such as one built
   outside a git checkout or with `-buildvcs=false`.
 - **Daemon:** `agentbus status`, from inside an agent session, reports the daemon's host, release
   and protocol beside the CLI's: `daemon dev01, agentbus v3.1.0, protocol 2.8 (this CLI v3.1.0,
