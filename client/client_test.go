@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/awojtas/agentbus/v3/local"
 	"github.com/awojtas/agentbus/v3/wire"
@@ -107,5 +109,40 @@ func TestNotRunningFromLocal(t *testing.T) {
 	}
 	if ErrNotRunning != local.ErrNotRunning {
 		t.Fatal("client.ErrNotRunning and local.ErrNotRunning are different values")
+	}
+}
+
+// A server from before failed ignores the parameter and lists every thread by its newest message,
+// which isn't the list asked for.
+func TestFailedThreadsRefusesAServerThatIgnoresIt(t *testing.T) {
+	var query string
+	last := wire.StateDelivered
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(wire.ThreadPage{Threads: []wire.Thread{{ID: "t1", Last: wire.Message{ID: "m1", State: last}}}})
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	for name, threads := range map[string]func() (wire.ThreadPage, error){
+		"daemon": func() (wire.ThreadPage, error) {
+			return New(srv.Client(), srv.URL).FailedThreads(ctx, "bob", "7", time.Hour, 5)
+		},
+		"broker": func() (wire.ThreadPage, error) {
+			return NewBroker(srv.Client(), srv.URL, "").FailedThreads(ctx, "bob", "7", time.Hour, 5)
+		},
+	} {
+		last = wire.StateDelivered
+		_, err := threads()
+		var we *wire.Error
+		if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "too old") {
+			t.Errorf("%s: a page that isn't failed messages: %v, want unsupported, too old", name, err)
+		}
+		if query != "before=7&failed=1h0m0s&limit=5&session=bob" {
+			t.Errorf("%s: query = %q", name, query)
+		}
+		last = wire.StateFailed
+		if page, err := threads(); err != nil || len(page.Threads) != 1 {
+			t.Errorf("%s: failed = %+v, %v", name, page, err)
+		}
 	}
 }

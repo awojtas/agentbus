@@ -3,6 +3,7 @@ package broker
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -460,5 +461,124 @@ func TestAMuteFollowsTheSession(t *testing.T) {
 	}
 	if listed(t, s)["b4"].Muted || listed(t, s)["x"].Muted {
 		t.Error("unmute host2/bob: want b4 unmuted and host3's bob untouched")
+	}
+}
+
+// The failed list is what stats counts as failed, one entry per message, newest first, its thread's
+// Last being that message even when the thread has moved on.
+func TestFailedListsEachFailedMessage(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	s.SetLimits(Limits{SenderPerMinute: 100, PairPerMinute: 100})
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	fail := func(id, reason string) {
+		t.Helper()
+		if err := s.setState(ctx, id, wire.StateFailed, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	old := sendAt(t, s, base.Add(-48*time.Hour), "a", wire.SendRequest{ID: "old", To: "carol", Text: "too long ago"})
+	fail("old", "gone then")
+	ab := sendAt(t, s, base, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "one"}).Thread
+	fail("m1", "the session isn't registered on h1")
+	// The thread moves on: its failed message isn't its newest.
+	sendAt(t, s, base.Add(time.Minute), "b", wire.SendRequest{ID: "m2", Thread: ab, Text: "two"})
+	ac := sendAt(t, s, base.Add(2*time.Minute), "a", wire.SendRequest{ID: "m3", To: "carol", Text: "three"}).Thread
+	deliver(t, s, "m3")
+	sendAt(t, s, base.Add(3*time.Minute), "c", wire.SendRequest{ID: "m4", Thread: ac, Text: "four"})
+	fail("m4", "no pane")
+	sendAt(t, s, base.Add(4*time.Minute), "a", wire.SendRequest{ID: "m5", Thread: ab, Text: "five"})
+	fail("m5", "timed out")
+	// Neither a message failed by a mute nor a person's post counts, as in stats.
+	muted := sendAt(t, s, base.Add(5*time.Minute), "b", wire.SendRequest{ID: "m6", To: "carol", Text: "six"}).Thread
+	if err := s.mute(ctx, wire.Mute{Thread: muted, Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	at(t, base.Add(6*time.Minute))
+	if _, err := s.post(ctx, ac, wire.PersonPost{ID: "p", To: "alice", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	fail("p", "no pane")
+	// A thread with no failed message isn't listed.
+	sendAt(t, s, base.Add(7*time.Minute), "b", wire.SendRequest{ID: "m7", To: "carol", Text: "fine"})
+
+	at(t, base.Add(time.Hour))
+	list := func(session, before string, limit int) wire.ThreadPage {
+		t.Helper()
+		page, err := s.failed(ctx, session, before, base.Add(-24*time.Hour), limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	page := list("", "", 0)
+	var got []string
+	for _, th := range page.Threads {
+		got = append(got, th.ID+"/"+th.Last.ID)
+	}
+	if want := []string{ab + "/m5", ac + "/m4", ab + "/m1"}; !slices.Equal(got, want) || page.Next != "" {
+		t.Fatalf("failed = %v (next %q), want %v", got, page.Next, want)
+	}
+	first := page.Threads[2]
+	if first.Last.State != wire.StateFailed || first.Last.Reason != "the session isn't registered on h1" ||
+		first.Last.FromTitle != "alice" || first.Last.ToTitle != "bob" || !first.Last.Sent.Equal(base) ||
+		first.Messages != 3 || first.A.Title != "alice" || first.B.Title != "bob" {
+		t.Errorf("m1's entry = %+v", first)
+	}
+	if page := list("carol", "", 0); len(page.Threads) != 1 || page.Threads[0].Last.ID != "m4" {
+		t.Errorf("carol's failed = %+v, want only m4", page.Threads)
+	}
+	if page, err := s.failed(ctx, "", "", base.Add(-72*time.Hour), 0); err != nil || len(page.Threads) != 4 || page.Threads[3].ID != old.Thread {
+		t.Errorf("failed over 72h = %+v, %v, want the old one too", page.Threads, err)
+	}
+	// Not from before what the broker keeps, as stats doesn't count it.
+	s.SetRetention(30 * time.Hour)
+	if page, err := s.failed(ctx, "", "", base.Add(-72*time.Hour), 0); err != nil || len(page.Threads) != 3 {
+		t.Errorf("failed over 72h keeping 30h = %+v, %v, want the old one left out", page.Threads, err)
+	}
+	s.SetRetention(0)
+
+	// Paged.
+	page = list("", "", 2)
+	if len(page.Threads) != 2 || page.Next == "" {
+		t.Fatalf("a page of 2 = %+v", page)
+	}
+	if rest := list("", page.Next, 2); len(rest.Threads) != 1 || rest.Threads[0].Last.ID != "m1" || rest.Next != "" {
+		t.Errorf("the page after = %+v", rest)
+	}
+	if _, err := s.failed(ctx, "", "x", base, 0); code(t, err) != wire.ErrBadRequest {
+		t.Errorf("a malformed before: %v, want bad_request", err)
+	}
+	if _, err := s.failed(ctx, "nobody", "", base, 0); code(t, err) != wire.ErrUnknownTo {
+		t.Errorf("an unknown session: %v, want unknown_recipient", err)
+	}
+}
+
+func TestFailedRoute(t *testing.T) {
+	s, b := newServer(t)
+	ctx := context.Background()
+	m, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(ctx, wire.Post{ID: "m2", From: "b", Thread: m.Thread, Text: "back"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.setState(ctx, "m1", wire.StateFailed, "no pane"); err != nil {
+		t.Fatal(err)
+	}
+	page, err := b.FailedThreads(ctx, "", "", time.Hour, 0)
+	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != m.Thread || page.Threads[0].Last.ID != "m1" ||
+		page.Threads[0].Last.Reason != "no pane" {
+		t.Fatalf("failed = %+v, %v", page, err)
+	}
+	// No period is the same day stats takes.
+	if page, err := b.FailedThreads(ctx, "bob", "", 0, 0); err != nil || len(page.Threads) != 1 {
+		t.Fatalf("failed with no period = %+v, %v", page, err)
+	}
+	var we *wire.Error
+	if _, err := b.FailedThreads(ctx, "", "", -time.Hour, 0); !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
+		t.Errorf("a negative period: %v, want bad_request", err)
 	}
 }

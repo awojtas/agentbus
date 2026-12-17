@@ -76,6 +76,12 @@ func (b *Broker) Threads(ctx context.Context, session, before string, limit int)
 	return out, err
 }
 
+// FailedThreads lists the agents' messages that failed in the last since, newest first, as
+// Client.FailedThreads does.
+func (b *Broker) FailedThreads(ctx context.Context, session, before string, since time.Duration, limit int) (wire.ThreadPage, error) {
+	return b.c.FailedThreads(ctx, session, before, since, limit)
+}
+
 // Thread returns thread id's newest limit messages, and the version to pass as since to wait for
 // its next change.
 func (b *Broker) Thread(ctx context.Context, id string, limit int, since string) (wire.ThreadView, string, error) {

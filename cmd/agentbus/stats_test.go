@@ -127,3 +127,24 @@ func TestStatsRefusals(t *testing.T) {
 		}
 	}
 }
+
+// From a count of failed messages, stats points at the command that lists them, over the same period.
+func TestStatsPointsAtTheFailedMessages(t *testing.T) {
+	failed := report
+	failed.Messages = wire.MessageStats{Sent: 6, Delivered: 1, Failed: 5}
+	startStats(t, &statsDaemon{report: failed})
+	for args, want := range map[string]string{
+		"":            "failed:      agentbus threads --failed lists them\n",
+		"--since 72h": "failed:      agentbus threads --failed --since 72h lists them\n",
+		"--since 90m": "failed:      agentbus threads --failed --since 1h30m lists them\n",
+	} {
+		r := runCLI("", personEnv, append([]string{"stats"}, strings.Fields(args)...)...)
+		if r.code != exitOK || !strings.HasSuffix(r.stdout, "a person:    0 messages posted\n"+want) {
+			t.Errorf("stats %s = %+v, want it to end %q", args, r, want)
+		}
+	}
+	startStats(t, &statsDaemon{report: report})
+	if r := runCLI("", personEnv, "stats"); strings.Contains(r.stdout, "--failed") {
+		t.Errorf("stats with nothing failed points at the failed list: %q", r.stdout)
+	}
+}

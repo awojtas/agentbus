@@ -208,6 +208,15 @@ daemons hold, so there a person reaches them through the CLI and their workstati
   `unknown_recipient`, and a title on more than one host is 409 `ambiguous_title`. A page
   holds `limit` threads, 50 when it is 0 or left out and never more than `wire.MaxThreadPage`. A
   page with more after it has `next`, which as `before` gets that page.
+  With `failed`, a period as a Go duration such as `72h` (empty is `24h`, as for `stats`), it lists
+  instead the agents' messages sent in the period that are now `failed`, newest first: the ones
+  `stats` counts as `failed`, so not those a mute failed, nor a person's posts. Each is an entry of
+  its own, the thread with `last` the failed message rather than its newest, so a thread with
+  several appears once for each and a thread whose newest message is fine still appears. `session`,
+  `limit` and `before` work as without it. A period that doesn't parse or isn't positive is 400
+  `bad_request`. Through the daemon, a broker that refuses the daemon's protocol as newer than its
+  own (before 2.9), or answers with entries that aren't failed, is 501 `unsupported`, saying the
+  broker is too old for `threads --failed`.
 - `threads/{id}` is one thread and its newest `limit` messages, oldest first, with their states; 0
   or none is `wire.MaxThreadPage`. `since` holds it as on `pending`, so a page can wait for the
   thread to change without polling. An unknown thread is 404 `unknown_thread`.
@@ -258,6 +267,8 @@ host calls `Store.Stats` for the same report from any start time.
 The report holds counts and times only: no message's text, and no session's, thread's or role's name.
 Through the daemon, a broker that lacks the route, or refuses the daemon's protocol as newer than
 its own, is 501 `unsupported`, saying the broker is too old for stats.
+`threads` with `failed` over the same period lists the messages `failed` counts ([A person's
+threads](#a-persons-threads)).
 
 ## Daemon
 
@@ -354,12 +365,12 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `broker [--listen ADDR] [--keep 90d] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default; the service setup installs runs it. `--keep` is how long it keeps a thread after the thread's last message, in days (`90d`, the default) or as a Go duration (`720h`); a thread quiet that long is removed, and `0` keeps everything. A host embedding the broker sets the period with `Store.SetRetention`. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted; the service setup installs runs it |
 | `version` | This build's release and the protocol it speaks: `v3.1.0 (protocol 2.8)`. The release is the one the build was stamped with, else the agentbus module's version in the binary's build info, whether agentbus is the binary's own module (`go install …@v3.1.0`) or a host's dependency; `dev` when neither knows. The MCP server reports the same. `--json` prints `{version, protocol}`. Doesn't need the daemon |
-| `threads [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted`, and the newest message's sender and first line. A page with more after it ends with the command that gets it. `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line |
+| `threads [--session S] [--limit N] [--before C]`, `threads --failed [--since D] [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted`, and the newest message's sender and first line. A page with more after it ends with the command that gets it. `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line. `--failed` instead lists each agent's message sent in the last D (default `24h`, as for `stats`) that failed, newest first, one line each: thread ID, when it was sent, sender → recipient, why it failed, and its first line; `--json` prints the page, each entry's `last` the failed message |
 | `thread <thread> [--limit N] [--follow]` | One thread's messages, oldest first: each one's time, sender and recipient, state (and reason), and text. `--follow` then prints each new message as it arrives, and each change to a printed message's state once, with what it was, until Ctrl-C (exit 0), waiting on the route's `since` and at least a few seconds between polls; the daemon being away is handled as for `threads --follow`. With `--json` every message, and every change, is one `wire.Message` on a line |
 | `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |
 | `mute <thread>`, `mute --session S` | Mutes a thread, or a session by title, `host/title` or ID. Refused from inside an agent session |
 | `unmute <thread>`, `unmute --session S` | Undoes `mute` |
-| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: asks sent, answered and unanswered, the reply time's median and 90th percentile, messages by state, and a person's posts ([Stats](#stats)) |
+| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: asks sent, answered and unanswered, the reply time's median and 90th percentile, messages by state, and a person's posts ([Stats](#stats)). When any failed, it ends with the `threads --failed` command that lists them |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without

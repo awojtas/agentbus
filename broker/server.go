@@ -226,12 +226,35 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	page, err := s.store.threads(r.Context(), q.Get("session"), q.Get("before"), n)
+	var page wire.ThreadPage
+	var err error
+	if q.Has("failed") {
+		d, ok := failedPeriod(w, q.Get("failed"))
+		if !ok {
+			return
+		}
+		page, err = s.store.failed(r.Context(), q.Get("session"), q.Get("before"), fromNanos(now()).Add(-d), n)
+	} else {
+		page, err = s.store.threads(r.Context(), q.Get("session"), q.Get("before"), n)
+	}
 	if err != nil {
 		httpx.Error(w, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, page)
+}
+
+// failedPeriod is the period failed names, as a Go duration; empty is stats' default.
+func failedPeriod(w http.ResponseWriter, v string) (time.Duration, bool) {
+	if v == "" {
+		return wire.DefaultStatsPeriod, true
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		httpx.Error(w, refuse(wire.ErrBadRequest, "failed is a period such as 24h, not %q", v))
+		return 0, false
+	}
+	return d, true
 }
 
 // handleThread answers one thread, held as handlePending is when it carries since.
