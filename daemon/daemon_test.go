@@ -8,6 +8,7 @@ import (
 	"github.com/awojtas/agentbus/v3/broker"
 	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/release"
 	"github.com/awojtas/agentbus/v3/local"
 	"github.com/awojtas/agentbus/v3/wire"
 	"io"
@@ -762,7 +763,7 @@ func TestConfigAnswersAnyProtocol(t *testing.T) {
 		resp := get("/v1/config", proto)
 		var cfg wire.Config
 		if err := json.NewDecoder(resp.Body).Decode(&cfg); err != nil || resp.StatusCode != http.StatusOK ||
-			cfg.Protocol != wire.ProtocolVersion || cfg.Host != "h1" {
+			cfg.Protocol != wire.ProtocolVersion || cfg.Host != "h1" || cfg.Release != release.Version() {
 			t.Errorf("config at protocol %q = %d %+v (%v)", proto, resp.StatusCode, cfg, err)
 		}
 		resp = get("/v1/sessions", proto)

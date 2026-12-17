@@ -1,5 +1,6 @@
 {
   "protocol": "string",
+  "release": "string",
   "host": "string",
   "identityVars": [
     "string"

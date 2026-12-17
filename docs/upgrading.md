@@ -36,10 +36,13 @@ protocol minor can come in any release.
 ## Checking what each piece speaks
 
 - **CLI:** `agentbus version` reports the release the CLI on `PATH` was built from, and its
-  protocol.
-- **Daemon:** `agentbus status`, from inside an agent session, reports the daemon's host and
-  protocol beside the CLI's. If the daemon refuses the CLI, status stops at the daemon and says
-  which side is older.
+  protocol, however it was built: a release's binary, `go install …@vX`, or a host such as Spammy
+  that builds agentbus in. It says `dev` only when the build doesn't know, such as one with
+  outside a git checkout or with `-buildvcs=false`.
+- **Daemon:** `agentbus status`, from inside an agent session, reports the daemon's host, release
+  and protocol beside the CLI's: `daemon dev01, agentbus v3.1.0, protocol 2.8 (this CLI v3.1.0,
+  2.8)`. A daemon too old to report its release shows it as `unknown`. If the daemon refuses the
+  CLI, status stops at the daemon and says which side is older.
 - **Broker:** it has no version route. Its release is the one the host's server was built from
   (Spammy: the relay's deployed `go.mod`). When it refuses a daemon, `agentbus status` stops at the
   broker, and the error it quotes names both the protocol the daemon sent and the one the broker
