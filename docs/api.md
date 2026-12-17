@@ -308,8 +308,9 @@ following them: the outcome stays in the sender's `inbox`, and rebuilding them w
 every session's inbox for sends whose answer the daemon can no longer tell.
 
 Claude Code: the daemon reads the session's status from `sessions/<pid>.json` in Claude Code's
-configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`), and writes to its messaging
-socket as Spammy's [Delivery](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md#delivery)
+configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`). `idle` and `shell` (at its prompt
+with background shells running) count as idle, since Claude Code runs a message as a turn in both;
+`busy`, `waiting` and any other status count as busy. It writes to its messaging socket as Spammy's [Delivery](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md#delivery)
 describes, claiming no permission mode. It listens for receipts on `cc-socks/<its pid>.sock` in
 `$XDG_RUNTIME_DIR` (or `claude-<pid>.sock` in its own directory without one), since Claude Code
 writes a receipt only to the process that sent the message. A held receipt within 3 seconds makes
