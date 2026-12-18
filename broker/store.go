@@ -226,16 +226,47 @@ func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session
 		`status != ? AND (title = ? OR host || '/' || title = ?)`, string(wire.StatusGone), to, to)
 }
 
-// resolveRole finds the one live session other than from that has role, within group when it is set.
-// The sender is left out so a session can reach another that shares its role.
-func (s *Store) resolveRole(ctx context.Context, q querier, from, role, group string) (wire.Session, error) {
-	what, narrow := fmt.Sprintf("live session other than you has role %q", role), "add a group, or send to one by host/title"
-	if group != "" {
-		what, narrow = what+fmt.Sprintf(" in group %q", group), "send to one by host/title"
+// resolveRole picks a live session other than from that has role, within group when it is set, and
+// says how many it was picked from. The sender is left out so a session can reach another that shares
+// its role. A repo often has several sessions of one seat, so more than one is not refused, as a title
+// is: an idle one goes first, then the one with the newest message sent or received (last_seen is a
+// host's sync time, the same for all its sessions), then the newest registration.
+func (s *Store) resolveRole(ctx context.Context, q querier, from, role, group string) (wire.Session, int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
+		WHERE status != ? AND id != ? AND (? = '' OR grp = ?) AND EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value = ?)
+		ORDER BY status = ? DESC,
+			max(coalesce((SELECT max(seq) FROM messages WHERE from_id = sessions.id), 0),
+				coalesce((SELECT max(seq) FROM messages WHERE to_id = sessions.id), 0)) DESC,
+			rowid DESC`,
+		string(wire.StatusGone), from, group, group, role, string(wire.StatusIdle))
+	if err != nil {
+		return wire.Session{}, 0, err
 	}
-	return s.one(ctx, q, what, narrow,
-		`status != ? AND id != ? AND (? = '' OR grp = ?) AND EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value = ?)`,
-		string(wire.StatusGone), from, group, group, role)
+	defer rows.Close()
+	var picked wire.Session
+	n := 0
+	for ; rows.Next(); n++ {
+		if n > 0 {
+			continue
+		}
+		if picked, err = scanSession(rows); err != nil {
+			return wire.Session{}, 0, err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return wire.Session{}, 0, err
+	}
+	if n == 0 {
+		what := fmt.Sprintf("live session other than you has role %q", role)
+		if group != "" {
+			what += fmt.Sprintf(" in group %q", group)
+		}
+		return wire.Session{}, 0, refuse(wire.ErrUnknownTo, "no %s", what)
+	}
+	if n == 1 {
+		n = 0
+	}
+	return picked, n, nil
 }
 
 // one is the single session where matches, refusing with unknown_recipient when there is none and
@@ -347,10 +378,11 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 	}
 	t := now()
 	var recipient wire.Session
+	var picked int
 	thread := req.Thread
 	if thread == "" {
 		if req.Role != "" {
-			recipient, err = s.resolveRole(ctx, tx, sender.ID, req.Role, req.Group)
+			recipient, picked, err = s.resolveRole(ctx, tx, sender.ID, req.Role, req.Group)
 		} else {
 			recipient, err = s.resolve(ctx, tx, req.To)
 		}
@@ -417,7 +449,7 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		ID: req.ID, Thread: thread,
 		From: sender.ID, FromHost: sender.Host, FromTitle: sender.Title,
 		To: recipient.ID, ToHost: recipient.Host, ToTitle: recipient.Title,
-		Kind: kind, Text: req.Text, State: wire.StateQueued,
+		Kind: kind, Text: req.Text, State: wire.StateQueued, Picked: picked,
 		Sent: fromNanos(t), Updated: fromNanos(t),
 	}
 	if err := insert(ctx, tx, m, t); err != nil {
