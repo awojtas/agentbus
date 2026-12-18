@@ -619,8 +619,24 @@ func TestSendToARolePicksOne(t *testing.T) {
 		})
 	}
 
-	// A title more than one live session has is still refused, not picked.
+	// A muted session goes last, newer and idle as it is: a send to it would only be refused.
 	s := open(t)
+	if err := s.syncHost(ctx, "host1", []wire.Report{
+		{ID: "me", Title: "me", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+		{ID: "c1", Title: "c1", Roles: []string{"ci-engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusBusy},
+		{ID: "c2", Title: "c2", Roles: []string{"ci-engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mute(ctx, wire.Mute{Session: "host1/c2", Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m := send(t, s, "me", wire.SendRequest{ID: "mu", Role: "ci-engineer", Text: "x"}); m.To != "c1" {
+		t.Fatalf("went to %s, want the unmuted c1", m.To)
+	}
+
+	// A title more than one live session has is still refused, not picked.
+	s = open(t)
 	register(t, s, "host1", "me", "me")
 	register(t, s, "host1", "b1", "bob")
 	register(t, s, "host2", "b2", "bob")

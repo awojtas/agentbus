@@ -81,7 +81,8 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
   `ambiguous_title`, with the candidates. An unknown one is 404 `unknown_recipient`.
 - `role` instead of `to` sends to a live session, other than the sender, that has that role, and
   `group` with it narrows that to the sessions in that group. None is 404 `unknown_recipient`. More
-  than one is not refused: the broker picks an `idle` one if any is idle, else from them all; among
+  than one is not refused: the broker picks an unmuted one if any is unmuted, then an `idle` one if
+  any is idle, else from them all; among
   those, the one with the newest message sent or received, those with none last; then the newest
   registration. The answer's `toHost` and `toTitle` name the pick, and `picked` says how many it was
   picked from (absent when only one had the role). A `group` without a `role` is 400 `bad_request`,

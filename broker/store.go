@@ -230,11 +230,12 @@ func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session
 // says how many it was picked from. The sender is left out so a session can reach another that shares
 // its role. A repo often has several sessions of one seat, so more than one is not refused, as a title
 // is: an idle one goes first, then the one with the newest message sent or received (last_seen is a
-// host's sync time, the same for all its sessions), then the newest registration.
+// host's sync time, the same for all its sessions), then the newest registration. A muted one goes
+// last, since a send to it is refused and a retry would pick it again.
 func (s *Store) resolveRole(ctx context.Context, q querier, from, role, group string) (wire.Session, int, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
 		WHERE status != ? AND id != ? AND (? = '' OR grp = ?) AND EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value = ?)
-		ORDER BY status = ? DESC,
+		ORDER BY muted, status = ? DESC,
 			max(coalesce((SELECT max(seq) FROM messages WHERE from_id = sessions.id), 0),
 				coalesce((SELECT max(seq) FROM messages WHERE to_id = sessions.id), 0)) DESC,
 			rowid DESC`,
