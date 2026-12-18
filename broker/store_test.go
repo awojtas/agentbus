@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -548,11 +549,12 @@ func TestSendToARole(t *testing.T) {
 		t.Fatalf("role went to %s", m.To)
 	}
 
-	// More than one is refused with the candidates.
-	_, err := s.send(ctx, "w1", wire.SendRequest{ID: "m3", Role: "ci-engineer", Text: "hi"})
-	var we *wire.Error
-	if !errors.As(err, &we) || we.Code != wire.ErrAmbiguous || len(we.Candidates) != 3 {
-		t.Fatalf("ambiguous role: %v", err)
+	// More than one gets one of them, saying how many it was picked from.
+	if m := send(t, s, "w1", wire.SendRequest{ID: "m3", Role: "ci-engineer", Text: "hi"}); m.Picked != 3 {
+		t.Fatalf("picked from %d, want 3", m.Picked)
+	}
+	if m.Picked != 0 {
+		t.Fatalf("a single match says it was picked from %d", m.Picked)
 	}
 
 	for name, c := range map[string]struct {
@@ -571,6 +573,75 @@ func TestSendToARole(t *testing.T) {
 		if got := code(t, err); got != c.want {
 			t.Errorf("%s: got %s, want %s", name, got, c.want)
 		}
+	}
+}
+
+// TestSendToARolePicksOne holds the rule a send by role picks by when more than one live session has
+// the role: an idle one before a busy one, then the one with the newest message sent or received,
+// then the newest registration.
+func TestSendToARolePicksOne(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		busy   []string
+		recent []string // sent to in this order, so the last is the most recently active
+		want   string
+	}{
+		"two idle, the newer message wins":       {recent: []string{"c2", "c1"}, want: "c1"},
+		"the idle one, though the busy is newer": {busy: []string{"c2"}, recent: []string{"c1", "c2"}, want: "c1"},
+		"two busy, the newer message wins":       {busy: []string{"c1", "c2"}, recent: []string{"c2", "c1"}, want: "c1"},
+		"no messages, the newest registration":   {want: "c2"},
+		"one with messages beats none":           {recent: []string{"c1"}, want: "c1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			r := func(id string) wire.Report {
+				st := wire.StatusIdle
+				if slices.Contains(c.busy, id) {
+					st = wire.StatusBusy
+				}
+				return wire.Report{ID: id, Title: "agentbus-ci-" + id, Group: "agentbus", Roles: []string{"ci-engineer"},
+					Harness: wire.HarnessClaude, Status: st}
+			}
+			if err := s.syncHost(ctx, "host1", []wire.Report{
+				{ID: "me", Title: "me", Group: "agentbus", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+				{ID: "other", Title: "other", Group: "agentbus", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+				r("c1"), r("c2"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for i, to := range c.recent {
+				send(t, s, "other", wire.SendRequest{ID: fmt.Sprint("r", i), To: "agentbus-ci-" + to, Text: "x"})
+			}
+			m := send(t, s, "me", wire.SendRequest{ID: "pick", Role: "ci-engineer", Group: "agentbus", Text: "hi"})
+			if m.To != c.want || m.ToTitle != "agentbus-ci-"+c.want || m.Picked != 2 {
+				t.Fatalf("went to %s (%s), picked from %d; want %s from 2", m.To, m.ToTitle, m.Picked, c.want)
+			}
+		})
+	}
+
+	// A muted session goes last, newer and idle as it is: a send to it would only be refused.
+	s := open(t)
+	if err := s.syncHost(ctx, "host1", []wire.Report{
+		{ID: "me", Title: "me", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+		{ID: "c1", Title: "c1", Roles: []string{"ci-engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusBusy},
+		{ID: "c2", Title: "c2", Roles: []string{"ci-engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mute(ctx, wire.Mute{Session: "host1/c2", Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m := send(t, s, "me", wire.SendRequest{ID: "mu", Role: "ci-engineer", Text: "x"}); m.To != "c1" {
+		t.Fatalf("went to %s, want the unmuted c1", m.To)
+	}
+
+	// A title more than one live session has is still refused, not picked.
+	s = open(t)
+	register(t, s, "host1", "me", "me")
+	register(t, s, "host1", "b1", "bob")
+	register(t, s, "host2", "b2", "bob")
+	if _, err := s.send(ctx, "me", wire.SendRequest{ID: "t", To: "bob", Text: "x"}); code(t, err) != wire.ErrAmbiguous {
+		t.Fatalf("an ambiguous title: %v", err)
 	}
 }
 

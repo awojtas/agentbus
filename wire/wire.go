@@ -137,6 +137,9 @@ type Message struct {
 	// Person marks a message a person posted into the thread. It has no From or FromHost, and its
 	// FromTitle is "person".
 	Person bool `json:"person,omitempty"`
+	// Picked is how many live sessions a send by role chose its recipient from, when more than one
+	// had the role; the broker's answer to the send carries it, and no stored copy of the message does.
+	Picked int `json:"picked,omitempty"`
 }
 
 // Identity is the environment a CLI found itself in: the values of the variables the daemon's

@@ -32,7 +32,8 @@
         "reason": "string",
         "sent": "2026-01-02T03:04:05Z",
         "updated": "2026-01-02T03:04:05Z",
-        "person": true
+        "person": true,
+        "picked": 1
       }
     }
   ],

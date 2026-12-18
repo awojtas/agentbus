@@ -79,10 +79,14 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
 
 - `to` is a title, or `host/title` to pin one. A title more than one live session has is 409
   `ambiguous_title`, with the candidates. An unknown one is 404 `unknown_recipient`.
-- `role` instead of `to` sends to the live session, other than the sender, that has that role, and
-  `group` with it narrows that to the sessions in that group. More than one is 409 `ambiguous_title`
-  with the candidates, and none is 404 `unknown_recipient`. A `group` without a `role` is 400
-  `bad_request`, as is giving more than one of `to`, `role` and `thread`.
+- `role` instead of `to` sends to a live session, other than the sender, that has that role, and
+  `group` with it narrows that to the sessions in that group. None is 404 `unknown_recipient`. More
+  than one is not refused: the broker picks an unmuted one if any is unmuted, then an `idle` one if
+  any is idle, else from them all; among
+  those, the one with the newest message sent or received, those with none last; then the newest
+  registration. The answer's `toHost` and `toTitle` name the pick, and `picked` says how many it was
+  picked from (absent when only one had the role). A `group` without a `role` is 400 `bad_request`,
+  as is giving more than one of `to`, `role` and `thread`.
 - `thread` instead of `to` replies on that thread to its other participant, or to its successor
   once it has ended ([Broker API](#broker-api-daemon-to-broker)); an unknown thread is 404
   `unknown_thread`, and a thread whose other participant has no session is 404 `unknown_recipient`.
@@ -259,7 +263,9 @@ host calls `Store.Stats` for the same report from any start time.
   thread's sessions is two.
 - `unreached` counts the agents' sends the broker refused because what they named was no live
   session, `unknown_recipient`, or more than one, `ambiguous_title`: `unknownTitle` and
-  `ambiguousTitle` for a send to a title, `unknownRole` and `ambiguousRole` for one to a role. A
+  `ambiguousTitle` for a send to a title, `unknownRole` and `ambiguousRole` for one to a role. A send
+  to a role more than one session has picks one, so `ambiguousRole` counts only what a broker older
+  than this rule refused, and is otherwise zero. A
   refused send stores no message, so these count in neither `messages` nor `asks`. They are kept by
   the hour, so a period counts the whole of each hour it overlaps. `unreached` is absent, not zero,
   when the broker, or the daemon passing the report on, is older than protocol 2.7.
@@ -354,7 +360,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 |---|---|
 | `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title |
-| `send --role R [--group G] <text>` | Starts a thread with the session that has role R, in group G when given |
+| `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). The line it prints ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
 | `reply <thread> <text>` | Replies on a thread, to the other session or its successor. One whose other session has ended with no successor is refused (`session_ended`, exit 1) with a message naming it and the live sessions in its group with its role, to send to instead; the MCP `reply` tool answers the same |
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |

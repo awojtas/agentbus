@@ -57,7 +57,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case req.From["SPAMMY_SESSION_ID"] == "":
 			reply(403, wire.Error{Code: wire.ErrUnknownSender, Message: "this session isn't registered"})
-		case req.To == "bob" || req.Role == "sre":
+		case req.To == "bob":
 			reply(409, wire.Error{Code: wire.ErrAmbiguous, Message: `more than one session is titled "bob"`,
 				Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
 		case req.To != "" && !slices.ContainsFunc(d.live(), func(s wire.Session) bool { return s.Title == req.To || s.Host+"/"+s.Title == req.To }):
@@ -71,11 +71,14 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if th == "" {
 				th = "t1"
 			}
-			to := req.To
+			m := wire.Message{ID: req.ID, Thread: th, To: req.To, Text: req.Text, State: wire.StateDelivered}
 			if req.Role != "" {
-				to = "s2"
+				m.To, m.ToHost, m.ToTitle = "s2", "host2", "bob"
 			}
-			reply(200, wire.Message{ID: req.ID, Thread: th, To: to, Text: req.Text, State: wire.StateDelivered})
+			if req.Role == "sre" {
+				m.Picked = 2
+			}
+			reply(200, m)
 		}
 	case "/v1/inbox":
 		var req wire.InboxRequest
@@ -177,16 +180,17 @@ func TestList(t *testing.T) {
 
 func TestSendToARole(t *testing.T) {
 	d := start(t)
+	// A send by role names who it reached, since the sender didn't.
 	r := runCLI("", env, "send", "--role", "ci-engineer", "--group", "agentbus", "hi")
-	if r.code != 0 || !sentLine.MatchString(r.stdout) {
+	if r.code != 0 || !regexp.MustCompile(`^sent [0-9a-f]{32} · thread t1 · delivered · to host2/bob\n$`).MatchString(r.stdout) {
 		t.Fatalf("send --role = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	if got := d.sends[0]; got.Role != "ci-engineer" || got.Group != "agentbus" || got.To != "" || got.Text != "hi" {
 		t.Fatalf("daemon got %+v", got)
 	}
-	// An ambiguous role is refused with the candidates, as an ambiguous title is.
-	if r = runCLI("", env, "send", "--role", "sre", "hi"); r.code != 1 || !strings.Contains(r.stderr, "  host2/bob\n") {
-		t.Fatalf("ambiguous role = %d %q", r.code, r.stderr)
+	// A role more than one session has reaches the one the broker picked, and says it was picked.
+	if r = runCLI("", env, "send", "--role", "sre", "hi"); r.code != 0 || !strings.HasSuffix(r.stdout, " · to host2/bob (picked from 2 by role)\n") {
+		t.Fatalf("picked role = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	for _, args := range [][]string{
 		{"send", "--role", "sre", "bob", "hi"},

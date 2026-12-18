@@ -315,7 +315,7 @@ func (c *cli) send(args []string, reply bool) int {
 	fs := c.flags(name, synopsis)
 	var role, group string
 	if !reply {
-		fs.StringVar(&role, "role", "", "send to the session that has this role, instead of to a title")
+		fs.StringVar(&role, "role", "", "send to a session that has this role, instead of to a title")
 		fs.StringVar(&group, "group", "", "with --role, only a session in this group")
 	}
 	// A role takes the recipient's place, so the positionals are counted once the flags are known.
@@ -375,6 +375,12 @@ func (c *cli) send(args []string, reply bool) int {
 		line := fmt.Sprintf("sent %s · thread %s · %s", m.ID, m.Thread, m.State)
 		if m.Reason != "" {
 			line += " · " + m.Reason
+		}
+		if req.Role != "" && m.ToTitle != "" {
+			line += fmt.Sprintf(" · to %s/%s", m.ToHost, m.ToTitle)
+			if m.Picked > 1 {
+				line += fmt.Sprintf(" (picked from %d by role)", m.Picked)
+			}
 		}
 		fmt.Fprintln(c.stdout, line)
 		return nil

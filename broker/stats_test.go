@@ -200,7 +200,7 @@ func TestStatsCountsASuccessorsReplyAsAnAnswer(t *testing.T) {
 	}
 }
 
-// A send that names no live session, or more than one, is refused and stores no message; the report
+// A send that names no live session, or a title more than one has, is refused and stores no message; the report
 // still counts it, by reason and by whether it named a title or a role.
 func TestStatsCountsSendsThatReachedNoOne(t *testing.T) {
 	s := open(t)
@@ -225,7 +225,9 @@ func TestStatsCountsSendsThatReachedNoOne(t *testing.T) {
 
 	refused(base, wire.SendRequest{ID: "1", To: "secret-missing", Text: "x"}, wire.ErrUnknownTo)
 	refused(base.Add(time.Minute), wire.SendRequest{ID: "2", To: "beta", Text: "x"}, wire.ErrAmbiguous)
-	refused(base.Add(2*time.Minute), wire.SendRequest{ID: "3", Role: "ci-engineer", Text: "x"}, wire.ErrAmbiguous)
+	// A role more than one live session has picks one of them, so it reaches someone.
+	at(t, base.Add(2*time.Minute))
+	send(t, s, "a", wire.SendRequest{ID: "3", Role: "ci-engineer", Text: "x"})
 	refused(base.Add(3*time.Minute), wire.SendRequest{ID: "4", Role: "secret-role", Text: "x"}, wire.ErrUnknownTo)
 	refused(base.Add(4*time.Minute), wire.SendRequest{ID: "5", Role: "secret-role", Group: "g", Text: "x"}, wire.ErrUnknownTo)
 	// Refused for another reason: not counted.
@@ -233,12 +235,12 @@ func TestStatsCountsSendsThatReachedNoOne(t *testing.T) {
 	refused(base.Add(5*time.Minute), wire.SendRequest{ID: "7", Thread: "nope", Text: "x"}, wire.ErrUnknownThread)
 
 	st := stats(t, s, base.Add(10*time.Minute), time.Hour)
-	want := wire.UnreachedStats{UnknownTitle: 1, AmbiguousTitle: 1, UnknownRole: 2, AmbiguousRole: 1}
+	want := wire.UnreachedStats{UnknownTitle: 1, AmbiguousTitle: 1, UnknownRole: 2}
 	if st.Unreached == nil || *st.Unreached != want {
 		t.Fatalf("unreached = %+v, want %+v", st.Unreached, want)
 	}
-	if st.Messages.Sent != 0 || st.Asks.Asked != 0 {
-		t.Errorf("a refused send counted as sent: %+v", st)
+	if st.Messages.Sent != 1 || st.Asks.Asked != 1 {
+		t.Errorf("a refused send counted as sent, or the send by role not: %+v", st)
 	}
 	b, err := json.Marshal(st)
 	if err != nil {
