@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"time"
 
@@ -247,7 +248,9 @@ func (s *Store) thread(ctx context.Context, id string, limit int) (wire.ThreadVi
 }
 
 // post stores a person's message into thread, to the participant p.To names or to both, queued.
-// A person's post skips the rate limits, the turn cap and mutes, but not a recipient's full queue.
+// A person's post skips the rate limits, the turn cap and mutes, but not a recipient's full queue. A
+// post to two parties of which one has ended is stored for that one as failed; with no live recipient
+// it is refused.
 func (s *Store) post(ctx context.Context, thread string, p wire.PersonPost) ([]wire.Message, error) {
 	switch {
 	case p.ID == "":
@@ -276,12 +279,8 @@ func (s *Store) post(ctx context.Context, thread string, p wire.PersonPost) ([]w
 		if err != nil {
 			return nil, err
 		}
-		sess, err := s.successor(ctx, tx, party, "")
-		if err != nil {
-			return nil, err
-		}
-		if p.To == "" || p.To == party.ID || p.To == sess.ID || p.To == sess.Title || p.To == sess.Host+"/"+sess.Title {
-			parties = append(parties, sess)
+		if p.To == "" || p.To == party.ID || p.To == party.Title || p.To == party.Host+"/"+party.Title {
+			parties = append(parties, party)
 		}
 	}
 	ids := []string{p.ID}
@@ -299,17 +298,22 @@ func (s *Store) post(ctx context.Context, thread string, p wire.PersonPost) ([]w
 	if out, done, err := s.posted(ctx, tx, ids); done || err != nil {
 		return out, err
 	}
+	if !slices.ContainsFunc(parties, func(s wire.Session) bool { return s.Status != wire.StatusGone }) {
+		return nil, s.ended(ctx, tx, parties[0], "")
+	}
 	t := now()
 	var out []wire.Message
 	for i, to := range parties {
-		if err := checkQueue(ctx, tx, to); err != nil {
-			return nil, err
-		}
 		m := wire.Message{
 			ID: ids[i], Thread: thread, FromTitle: wire.Person, Person: true,
 			To: to.ID, ToHost: to.Host, ToTitle: to.Title,
 			Kind: wire.KindMessage, Text: p.Text, State: wire.StateQueued,
 			Sent: fromNanos(t), Updated: fromNanos(t),
+		}
+		if to.Status == wire.StatusGone {
+			m.State, m.Reason = wire.StateFailed, "the session has ended"
+		} else if err := checkQueue(ctx, tx, to); err != nil {
+			return nil, err
 		}
 		if err := insert(ctx, tx, m, t); err != nil {
 			return nil, err

@@ -245,9 +245,9 @@ const (
 	// ErrNotPerson is a post or a mute from a process whose environment names a registered session:
 	// those are a person's, not an agent's.
 	ErrNotPerson ErrorCode = "not_a_person"
-	// ErrEnded is a reply to a session that has ended with nothing to take its place; Candidates
-	// lists the live sessions in its group that share a role with it, any one of which may take the
-	// message instead.
+	// ErrEnded is a reply, or a person's post, to a session that has ended. Candidates lists the live
+	// sessions to start a new thread with instead: one with its host and title, and those in its group
+	// that share a role with it.
 	ErrEnded ErrorCode = "session_ended"
 	// ErrInternal is a failure on the answering end; its detail is in that end's log.
 	ErrInternal ErrorCode = "internal"
@@ -477,8 +477,7 @@ type MessageStats struct {
 }
 
 // DeliveryStats is how long the agents' messages sent in the period and now delivered waited, from
-// when each was first sent, so one sent on to a successor counts its whole wait. In seconds; the
-// figures are absent when nothing was delivered.
+// when each was sent. In seconds; the figures are absent when nothing was delivered.
 type DeliveryStats struct {
 	WaitMedianSeconds  float64 `json:"waitMedianSeconds,omitempty"`
 	WaitP90Seconds     float64 `json:"waitP90Seconds,omitempty"`

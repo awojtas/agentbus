@@ -571,7 +571,7 @@ func (h *harness) waitStateOf(t *testing.T, from, id string, want wire.State) wi
 
 func TestMessageBeingDeliveredIsntQueuedAgain(t *testing.T) {
 	d := &daemon{
-		seen:   map[string]time.Time{delivery(wire.Message{ID: "busy", To: "r"}): {}, delivery(wire.Message{ID: "old", To: "r"}): time.Now().Add(-2 * seenFor)},
+		seen:   map[string]time.Time{"busy": {}, "old": time.Now().Add(-2 * seenFor)},
 		queues: map[string][]wire.Message{}, running: map[string]bool{"r": true},
 	}
 	// The recipient's delivery is running, so enqueue only adds to its queue.
@@ -579,7 +579,7 @@ func TestMessageBeingDeliveredIsntQueuedAgain(t *testing.T) {
 	if q := d.queues["r"]; len(q) != 1 || q[0].ID != "old" {
 		t.Fatalf("queue = %+v, want only the message whose result is long past", q)
 	}
-	if _, ok := d.seen[delivery(wire.Message{ID: "busy", To: "r"})]; !ok {
+	if _, ok := d.seen["busy"]; !ok {
 		t.Error("forgot a message still being delivered")
 	}
 }
@@ -672,7 +672,7 @@ func TestASessionGetsItsOwnTitleBack(t *testing.T) {
 	s, err := h.cl.Register(context.Background(), wire.Registration{ID: "b2", Title: "bob", Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
 	if err != nil || s.Title != "bob-2" {
-		t.Fatalf("the successor registered as %q, %v; want bob-2", s.Title, err)
+		t.Fatalf("the restarted session registered as %q, %v; want bob-2", s.Title, err)
 	}
 	h.waitListedAs(t, "b2", "bob-2")
 	ask, err := h.send("m1", "bob-2", "which database?")
@@ -851,9 +851,9 @@ func TestStatsFromABrokerTooOld(t *testing.T) {
 }
 
 // A session that ends while a message waits for it is reported to the broker before the message's
-// failure, so the broker sends the message on to its successor, which this daemon then delivers to as
-// a new delivery. The successor is a restart that registered while its predecessor still counted.
-func TestAnEndedSessionIsReportedSoItsMessageReachesItsSuccessor(t *testing.T) {
+// failure, so a sender that hears of the failure finds the session ended. The message fails: it
+// doesn't go to a session with the same seat.
+func TestAnEndedSessionIsReportedBeforeItsMessageFails(t *testing.T) {
 	h := start(t)
 	h.register(t, wire.Registration{ID: "r1", Title: "recv", Group: "g", Roles: []string{"pm"}, Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
@@ -866,23 +866,14 @@ func TestAnEndedSessionIsReportedSoItsMessageReachesItsSuccessor(t *testing.T) {
 	}
 	h.claude.end()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: "s1"})
-		if err != nil || len(msgs) != 1 {
-			t.Fatalf("s1's inbox: %v, %v", msgs, err)
-		}
-		m := msgs[0]
-		if m.To == "r2" && m.State == wire.StateFailed {
-			if !strings.Contains(m.Reason, "can't deliver to other sessions") {
-				t.Fatalf("the successor's delivery: %s (%q)", m.State, m.Reason)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("m1 is %s (%q) to %s, want it sent on to r2 and delivered there", m.State, m.Reason, m.To)
-		}
-		time.Sleep(20 * time.Millisecond)
+	m := h.waitState(t, "m1", wire.StateFailed)
+	if m.To != "r1" || m.Reason != "the session has ended" {
+		t.Fatalf("m1 failed to %s (%q), want r1, which has ended", m.To, m.Reason)
+	}
+	_, err := h.cl.Send(context.Background(), wire.SendRequest{ID: "m2", From: wire.Identity{idVar: "s1"}, Thread: m.Thread, Text: "still there?"})
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrEnded || len(we.Candidates) != 1 || we.Candidates[0].ID != "r2" {
+		t.Fatalf("a reply once m1 failed: %v, want session_ended naming r2", err)
 	}
 }
 

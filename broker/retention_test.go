@@ -103,9 +103,11 @@ func TestRetentionKeepsGoneSessionsAKeptThreadNames(t *testing.T) {
 	restart(t, s, "host2", "c", "c2")  // c ends now, and its only thread goes quiet
 
 	// a's thread with bob is active yesterday; carol's thread isn't.
-	yesterday := start.Add(99 * day)
-	m := sendAt(t, s, yesterday, "a", wire.SendRequest{ID: "m3", Thread: ask.Thread, Text: "still there?"})
-	deliver(t, s, m.ID)
+	at(t, start.Add(99*day))
+	if _, err := s.post(context.Background(), ask.Thread, wire.PersonPost{ID: "m3", To: "alice", Text: "any news?"}); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, "m3")
 	r := prune(t, s, start.Add(100*day))
 
 	all := listed(t, s)
@@ -121,9 +123,9 @@ func TestRetentionKeepsGoneSessionsAKeptThreadNames(t *testing.T) {
 	if r.sessions != 1 {
 		t.Errorf("removed %+v, want one session", r)
 	}
-	back := send(t, s, "b2", wire.SendRequest{ID: "m4", Thread: ask.Thread, Text: "postgres"})
-	if back.To != "a" {
-		t.Errorf("the successor's reply on its predecessor's kept thread: %+v", back)
+	// The kept party is what a reply's refusal names.
+	if _, err := s.send(context.Background(), "a", wire.SendRequest{ID: "m4", Thread: ask.Thread, Text: "x"}); code(t, err) != wire.ErrEnded {
+		t.Errorf("a reply on the kept thread: %v, want %s", err, wire.ErrEnded)
 	}
 	page, err := s.threads(context.Background(), "host2/bob", "", 0)
 	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != ask.Thread {

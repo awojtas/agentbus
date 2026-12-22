@@ -11,8 +11,7 @@ import (
 )
 
 // Stats reports how the agents' messages sent from since until now fared, and how many messages a
-// person posted. An ask is a thread's first message, answered once its recipient, or the session that
-// took its place on the thread after a restart, sends on the thread.
+// person posted. An ask is a thread's first message, answered once its recipient sends on the thread.
 // A since before 1970, the zero time included, counts everything. A since before the retention
 // period (Store.SetRetention) starts, or before the database's history does, is moved to that start,
 // which the answer's Since says.
@@ -115,7 +114,7 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 	// Each ask with its recipient's first reply on the thread, if any.
 	rows, err = s.db.QueryContext(ctx, `SELECT a.sent, (SELECT min(r.sent) FROM messages r
 			WHERE r.thread = a.thread AND r.seq > a.seq AND r.person = 0
-				AND (r.from_id = a.to_id OR (r.from_host = a.to_host AND r.from_title = a.to_title)))
+				AND r.from_id = a.to_id)
 		FROM messages a
 		WHERE a.person = 0 AND a.sent >= ? AND a.seq = (SELECT min(seq) FROM messages WHERE thread = a.thread)`, from)
 	if err != nil {

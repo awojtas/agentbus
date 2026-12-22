@@ -225,26 +225,6 @@ func TestStatsCountsTheWaitToTheFirstDelivered(t *testing.T) {
 	}
 }
 
-// A message sent on to a successor has waited since it was first sent.
-func TestStatsCountsASuccessorsWaitFromTheFirstSend(t *testing.T) {
-	s := open(t)
-	register(t, s, "host1", "a", "alice")
-	register(t, s, "host2", "b1", "bob")
-	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	sendAt(t, s, base, "a", wire.SendRequest{ID: "m", To: "bob", Text: "x"})
-	restart(t, s, "host2", "b1", "b2")
-	at(t, base.Add(time.Minute))
-	if err := s.setState(context.Background(), "m", wire.StateFailed, "the session has ended"); err != nil {
-		t.Fatal(err)
-	}
-	deliverAt(t, s, base.Add(90*time.Second), "m")
-
-	st := stats(t, s, base.Add(time.Hour), 2*time.Hour)
-	if st.Messages.Delivered != 1 || st.Delivery.WaitMedianSeconds != 90 {
-		t.Errorf("messages = %+v, delivery = %+v; want one delivered after 90s", st.Messages, st.Delivery)
-	}
-}
-
 func TestSpread(t *testing.T) {
 	for _, c := range []struct {
 		secs                 []float64
@@ -288,21 +268,6 @@ func TestStatsRoute(t *testing.T) {
 
 // about reports whether d is want, give or take the moment between the route's clock reads.
 func about(d, want time.Duration) bool { return d >= want && d < want+time.Second }
-
-func TestStatsCountsASuccessorsReplyAsAnAnswer(t *testing.T) {
-	s := open(t)
-	register(t, s, "host1", "a", "alice")
-	register(t, s, "host2", "b1", "bob")
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	ask := sendAt(t, s, start, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "which database?"})
-	restart(t, s, "host2", "b1", "b2")
-	sendAt(t, s, start.Add(10*time.Second), "b2", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "postgres"})
-
-	st := stats(t, s, start.Add(time.Minute), time.Hour)
-	if st.Asks.Asked != 1 || st.Asks.Answered != 1 {
-		t.Fatalf("asks: %+v", st.Asks)
-	}
-}
 
 // A send that names no live session, or a title more than one has, is refused and stores no message; the report
 // still counts it, by reason and by whether it named a title or a role.
