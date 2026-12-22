@@ -356,7 +356,8 @@ every session's inbox for sends whose answer the daemon can no longer tell.
 Claude Code: the daemon reads the session's status from `sessions/<pid>.json` in Claude Code's
 configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`). `idle` and `shell` (at its prompt
 with background shells running) count as idle, since Claude Code runs a message as a turn in both;
-`busy`, `waiting` and any other status count as busy. It writes to its messaging socket as Spammy's [Delivery](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md#delivery)
+`busy`, `waiting` and any other status count as busy, and `waiting` (a permission or input prompt)
+is also reported as the session's `waiting`. It writes to its messaging socket as Spammy's [Delivery](https://github.com/awojtas/spammy-agent/blob/main/docs/inter-agent-messaging.md#delivery)
 describes, claiming no permission mode. It listens for receipts on `cc-socks/<its pid>.sock` in
 `$XDG_RUNTIME_DIR` (or `claude-<pid>.sock` in its own directory without one), since Claude Code
 writes a receipt only to the process that sent the message. A held receipt within 3 seconds makes
@@ -399,9 +400,9 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | Command | Does |
 |---|---|
 | `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
-| `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title |
+| `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. One that answers `queued` prints [why](#a-queued-send) on a second line |
 | `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). The line it prints ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
-| `reply <thread> <text>` | Replies on a thread, to the other session or its successor. One whose other session has ended with no successor is refused (`session_ended`, exit 1) with a message naming it and the live sessions in its group with its role, to send to instead; the MCP `reply` tool answers the same |
+| `reply <thread> <text>` | Replies on a thread, to the other session or its successor. One whose other session has ended with no successor is refused (`session_ended`, exit 1) with a message naming it and the live sessions in its group with its role, to send to instead; the MCP `reply` tool answers the same. One that answers `queued` prints [why](#a-queued-send) on a second line |
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
@@ -423,6 +424,23 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without
 network access); 2 usage; 3 the daemon isn't running.
+
+### A queued send
+
+A `send` or `reply` that answers `queued` prints a second line saying why the message waits, what
+happens next, and not to send it again, as the MCP tools do. The reason comes from the recipient in
+the sessions list, as its daemon last reported it, up to 30 seconds before:
+
+| Recipient | Second line |
+|---|---|
+| Busy | `queued: dev01/x is busy; it's delivered when its turn ends, so don't send it again` |
+| Busy, and `waiting` on a person's answer (Claude Code only) | `queued: dev01/x is waiting on a person; it's delivered once they answer and its turn ends, so …` |
+| Last reported over 30 seconds before the send, so at least two reports missed | `queued: dev01/x's workstation hasn't been heard from since 2026-12-20 12:59; it's delivered once the agentbus daemon there is back and the session is idle, so …` |
+| Ended | `queued: dev01/x has ended; it goes to the session that took its place, or a notice tells you it failed, so …` |
+| Listed idle or not at all, or the list can't be read | `queued: the broker holds it and delivers it when dev01/x is idle, so …` |
+
+Reading the list is extra: when it fails the send still exits 0. `--json` prints the `wire.Message`
+alone.
 
 Sessions are peers: any session can message any other, and every message is the same kind. `kind`
 is always `message`; it stays on the wire because earlier senders always send it.

@@ -187,6 +187,8 @@ existing version's.
 
 #### Protocol history
 
+- **2.10**: `waiting` in a report and a session: a busy session is stopped on a person's answer. A
+  daemon or broker before 2.10 leaves it out, so its sessions are only busy.
 - **2.9**: `GET /v1/threads` takes `failed`, a period, and then lists the agents' failed messages
   in it, one entry for each, with `last` the failed message. A broker before 2.9 refuses a 2.9
   daemon; through the daemon that is 501 `unsupported`, saying the broker is too old.
