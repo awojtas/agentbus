@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -15,12 +14,7 @@ import (
 
 func newServer(t *testing.T) (*Server, *client.Broker) {
 	t.Helper()
-	store, err := Open(filepath.Join(t.TempDir(), "bus.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	s := NewServer(store)
+	s := NewServer(open(t))
 	s.sendWait, s.pollWait = 200*time.Millisecond, 300*time.Millisecond
 	hs := httptest.NewServer(s.Handler())
 	t.Cleanup(hs.Close)

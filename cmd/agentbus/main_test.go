@@ -36,6 +36,9 @@ type fakeDaemon struct {
 
 var sent = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
+// brokerStart is where the fake broker's history starts: 84 hours before sent.
+var brokerStart = sent.Add(-84 * time.Hour)
+
 func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -50,6 +53,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, wire.Config{Protocol: wire.ProtocolVersion, Host: "host1", IdentityVars: []string{"SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
 	case "/v1/sessions":
 		reply(200, d.live())
+	case "/v1/threads":
+		reply(200, wire.ThreadPage{Threads: []wire.Thread{}, History: &wire.History{Since: brokerStart}})
 	case "/v1/send":
 		var req wire.SendRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)

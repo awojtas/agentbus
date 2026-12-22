@@ -48,7 +48,7 @@ func (d *threadsDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Last: wire.Message{FromTitle: wire.Person, Person: true, Text: "stop\nnow", Sent: sent}},
 			{ID: "t2", A: bob, B: alice, Messages: 1,
 				Last: wire.Message{FromHost: "host2", FromTitle: "bob", Text: "hi", Sent: sent}},
-		}, Next: "42"})
+		}, Next: "42", History: &wire.History{Since: brokerStart}})
 	case r.URL.Path == "/v1/threads/t1":
 		reply(200, wire.ThreadView{Thread: wire.Thread{ID: "t1", A: alice, B: bob, Messages: 2}, Messages: []wire.Message{
 			{ID: "m1", FromHost: "host1", FromTitle: "alice", ToHost: "host2", ToTitle: "bob", Text: "one\ntwo", State: wire.StateDelivered, Sent: sent},
@@ -93,7 +93,8 @@ func TestThreads(t *testing.T) {
 	when := sent.Local().Format("2006-01-02 15:04")
 	want := "t1  " + when + "  host1/alice ↔ host2/bob  3  muted  person: stop…\n" +
 		"t2  " + when + "  host2/bob ↔ host1/alice  1         bob: hi\n" +
-		"more: agentbus threads --session bob --limit 2 --before 42\n"
+		"more: agentbus threads --session bob --limit 2 --before 42\n" +
+		"history: since " + brokerStart.Local().Format("2006-01-02 15:04") + "\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("threads = %d %q %q, want %q", r.code, r.stdout, r.stderr, want)
 	}

@@ -337,6 +337,9 @@ type Thread struct {
 type ThreadPage struct {
 	Threads []Thread `json:"threads"`
 	Next    string   `json:"next,omitempty"`
+	// History is absent when the broker, or the daemon passing the page on, is from a release before
+	// it reported one.
+	History *History `json:"history,omitempty"`
 }
 
 // ThreadView is one thread with its messages, oldest first.
@@ -426,6 +429,20 @@ type Stats struct {
 	PersonMessages int `json:"personMessages"`
 	// Unreached is absent when the broker, or the daemon passing the report on, is older than protocol 2.7.
 	Unreached *UnreachedStats `json:"unreached,omitempty"`
+	// History is absent when the broker, or the daemon passing the report on, is from a release before
+	// it reported one.
+	History *History `json:"history,omitempty"`
+}
+
+// History is how far back the broker's database goes: it holds nothing sent before Since. A database
+// the broker created on a new volume, a moved host or after its file was deleted starts its history
+// then, and a report on a period that reaches further back covers only what it holds.
+type History struct {
+	Since time.Time `json:"since"`
+	// Upgraded says the database predates the broker recording when it was created, so Since is when
+	// the broker was upgraded to record it, or the oldest message or hour of unreached sends it holds if
+	// that is earlier, and the database may be older.
+	Upgraded bool `json:"upgraded,omitempty"`
 }
 
 // UnreachedStats counts the sends the broker refused because what they named was no live session,

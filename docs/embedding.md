@@ -46,7 +46,9 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 - Give it its own SQLite file. `Open` migrates it forward with `PRAGMA user_version`, so it can't
   share a file with the host's own migrated tables. Never delete it to upgrade: it holds the
-  messages.
+  messages. `Open` logs a warning through `slog`'s default logger, naming the path, when it creates
+  the file rather than opening one: on any start after the first, that means the history is lost,
+  and is worth an alert. `stats` and `threads` then say where the new history starts.
 - Mount `Handler` under a prefix with the prefix stripped (Spammy: `/bus`), and authenticate every
   request before it reaches the handler. The broker trusts the host name in each path.
 - Optionally, change the runaway-traffic limits ([`api.md`](api.md#local-api-cli-and-plugins-to-the-daemon))

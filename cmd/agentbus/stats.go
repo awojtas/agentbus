@@ -28,13 +28,17 @@ func (c *cli) stats(args []string) int {
 		if c.json {
 			return c.printJSON(st)
 		}
-		const when = "2006-01-02 15:04"
 		a, m := st.Asks, st.Messages
 		replies := "no replies"
 		if a.Answered > 0 {
 			replies = fmt.Sprintf("median %s, 90th percentile %s", seconds(a.ReplyMedianSeconds), seconds(a.ReplyP90Seconds))
 		}
 		fmt.Fprintf(c.stdout, "%s to %s\n", st.Since.Local().Format(when), st.Until.Local().Format(when))
+		// The broker counts from where its history starts, so the line above alone would read as the
+		// period asked for.
+		if h := st.History; h != nil && st.Until.Add(-*since).Before(h.Since) {
+			fmt.Fprintf(c.stdout, "history:     %s; the period before that isn't held\n", historySince(h))
+		}
 		fmt.Fprintf(c.stdout, "asks:        %d sent, %d answered, %d unanswered\n", a.Asked, a.Answered, a.Unanswered)
 		fmt.Fprintf(c.stdout, "reply time:  %s\n", replies)
 		fmt.Fprintf(c.stdout, "messages:    %d sent: %d delivered, %d queued, %d held, %d unconfirmed, %d failed, %d muted\n",
@@ -51,6 +55,17 @@ func (c *cli) stats(args []string) int {
 		}
 		return nil
 	})
+}
+
+const when = "2006-01-02 15:04"
+
+// historySince says where the broker's history starts.
+func historySince(h *wire.History) string {
+	s := "since " + h.Since.Local().Format(when)
+	if h.Upgraded {
+		s += " (its database is older than the broker's record of its start)"
+	}
+	return s
 }
 
 // period is a period as a person types it: 72h or 1h30m, not 72h0m0s.

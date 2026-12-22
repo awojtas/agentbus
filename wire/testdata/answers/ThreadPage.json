@@ -37,5 +37,9 @@
       }
     }
   ],
-  "next": "string"
+  "next": "string",
+  "history": {
+    "since": "2026-01-02T03:04:05Z",
+    "upgraded": true
+  }
 }

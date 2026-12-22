@@ -22,8 +22,10 @@ type statusReport struct {
 	CLIRelease     string `json:"cliRelease"`
 	CLIProtocol    string `json:"cliProtocol"`
 	Broker         bool   `json:"broker"`
-	Session        string `json:"session,omitempty"`
-	Problem        string `json:"problem,omitempty"`
+	// BrokerHistory is absent when the broker is from a release before it reported one.
+	BrokerHistory *wire.History `json:"brokerHistory,omitempty"`
+	Session       string        `json:"session,omitempty"`
+	Problem       string        `json:"problem,omitempty"`
 }
 
 // status checks, in the order each depends on the last, whether this session can send and receive:
@@ -53,7 +55,11 @@ func (c *cli) status(args []string) int {
 		fmt.Fprintf(c.stdout, "daemon   %s, agentbus %s, protocol %s (this CLI %s, %s)\n", r.Host, rel, r.DaemonProtocol, r.CLIRelease, r.CLIProtocol)
 	}
 	if r.Broker {
-		fmt.Fprintln(c.stdout, "broker   reachable")
+		history := ""
+		if r.BrokerHistory != nil {
+			history = ", history " + historySince(r.BrokerHistory)
+		}
+		fmt.Fprintf(c.stdout, "broker   reachable%s\n", history)
 	}
 	if r.Session != "" && r.OK {
 		fmt.Fprintf(c.stdout, "session  %s\n", r.Session)
@@ -109,6 +115,10 @@ func (c *cli) check(r *statusReport) int {
 			cfg.Host, err)
 	}
 	r.Broker = true
+	// The smallest read that carries the history start. Without it status still says what it can.
+	if page, err := cl.Threads(ctx, "", "", 1); err == nil {
+		r.BrokerHistory = page.History
+	}
 
 	me := caller(cfg, c.env)
 	if me == "" {
