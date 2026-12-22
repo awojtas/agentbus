@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -384,8 +385,51 @@ func (c *cli) send(args []string, reply bool) int {
 			}
 		}
 		fmt.Fprintln(c.stdout, line)
+		if m.State == wire.StateQueued {
+			fmt.Fprintf(c.stdout, "queued: %s, so don't send it again\n", whyQueued(ctx, cl, m))
+		}
 		return nil
 	})
+}
+
+const (
+	// lookupWait bounds reading the recipient's status: the send has already waited wire.SendWait.
+	lookupWait = 3 * time.Second
+	// reportGap is how long before a send its recipient's last report can be. A daemon reports every
+	// 30 seconds, and the send has itself waited wire.SendWait, so an older one means it missed two.
+	reportGap = 30 * time.Second
+)
+
+// whyQueued says why m is still queued, and what happens to it next.
+func whyQueued(ctx context.Context, cl *client.Client, m wire.Message) string {
+	to := m.ToHost + "/" + m.ToTitle
+	unknown := "the broker holds it and delivers it when " + to + " is idle"
+	ctx, cancel := context.WithTimeout(ctx, lookupWait)
+	defer cancel()
+	sessions, err := cl.Sessions(ctx)
+	if err != nil {
+		return unknown
+	}
+	i := slices.IndexFunc(sessions, func(s wire.Session) bool { return s.ID == m.To })
+	if i < 0 {
+		return unknown
+	}
+	s := sessions[i]
+	switch {
+	case s.Status == wire.StatusGone:
+		return to + " has ended; it goes to the session that took its place, or a notice tells you it failed"
+	// Both times are the broker's, so this workstation's clock doesn't matter.
+	case s.LastSeen.Before(m.Sent.Add(-reportGap)):
+		return fmt.Sprintf("%s's workstation hasn't been heard from since %s; it's delivered once the agentbus daemon there is back and the session is idle",
+			to, s.LastSeen.Local().Format("2006-01-02 15:04"))
+	case s.Status == wire.StatusBusy && s.Waiting:
+		return to + " is waiting on a person; it's delivered once they answer and its turn ends"
+	case s.Status == wire.StatusBusy:
+		return to + " is busy; it's delivered when its turn ends"
+	}
+	// Listed idle: its last report is from before it became busy, or a message ahead of this one is
+	// still being delivered.
+	return unknown
 }
 
 // suggest is the live sessions closest to to, a name no session has, or none when they can't be

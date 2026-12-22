@@ -32,6 +32,8 @@ type fakeDaemon struct {
 	inboxes []wire.InboxRequest
 	// sessions, when set, replaces the canned sessions.
 	sessions []wire.Session
+	// queue answers sends as queued, and noSessions then refuses to list sessions.
+	queue, noSessions bool
 }
 
 var sent = time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
@@ -52,6 +54,10 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/config":
 		reply(200, wire.Config{Protocol: wire.ProtocolVersion, Host: "host1", IdentityVars: []string{"SPAMMY_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET"}})
 	case "/v1/sessions":
+		if d.noSessions {
+			reply(502, wire.Error{Code: wire.ErrInternal, Message: "the broker can't be reached"})
+			return
+		}
 		reply(200, d.live())
 	case "/v1/threads":
 		reply(200, wire.ThreadPage{Threads: []wire.Thread{}, History: &wire.History{Since: brokerStart}})
@@ -82,6 +88,10 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if req.Role == "sre" {
 				m.Picked = 2
+			}
+			if d.queue {
+				m.State, m.Sent = wire.StateQueued, sent
+				m.To, m.ToHost, m.ToTitle = "s2", "host2", "bob"
 			}
 			reply(200, m)
 		}
@@ -244,6 +254,58 @@ func TestSend(t *testing.T) {
 	r = runCLI("", env, "send", "--", "host2/bob", "-5 degrees")
 	if r.code != 0 || d.sends[2].Text != "-5 degrees" {
 		t.Fatalf("send -- = %d %q, text %q", r.code, r.stderr, d.sends[2].Text)
+	}
+}
+
+func TestQueuedSaysWhy(t *testing.T) {
+	const again = ", so don't send it again\n"
+	bob := func(st wire.SessionStatus, waiting bool, seen time.Time) []wire.Session {
+		return []wire.Session{
+			// Another host's session with the recipient's title isn't the recipient.
+			{ID: "other", Host: "host1", Title: "bob", Status: wire.StatusIdle, LastSeen: sent},
+			{ID: "s2", Host: "host2", Title: "bob", Status: st, Waiting: waiting, LastSeen: seen},
+		}
+	}
+	lost := sent.Add(-10 * time.Minute)
+	unheard := "queued: host2/bob's workstation hasn't been heard from since " + lost.Local().Format("2006-01-02 15:04") +
+		"; it's delivered once the agentbus daemon there is back and the session is idle" + again
+	unknown := "queued: the broker holds it and delivers it when host2/bob is idle" + again
+	for _, tc := range []struct {
+		name     string
+		sessions []wire.Session
+		fails    bool
+		want     string
+	}{
+		{"busy", bob(wire.StatusBusy, false, sent), false, "queued: host2/bob is busy; it's delivered when its turn ends" + again},
+		{"waiting on a person", bob(wire.StatusBusy, true, sent), false,
+			"queued: host2/bob is waiting on a person; it's delivered once they answer and its turn ends" + again},
+		// One late report isn't an unreachable workstation.
+		{"a report late", bob(wire.StatusBusy, false, sent.Add(-20*time.Second)), false, "queued: host2/bob is busy; it's delivered when its turn ends" + again},
+		{"unreachable", bob(wire.StatusBusy, true, lost), false, unheard},
+		{"unreachable, last seen idle", bob(wire.StatusIdle, false, lost), false, unheard},
+		{"ended", bob(wire.StatusGone, false, lost), false,
+			"queued: host2/bob has ended; it goes to the session that took its place, or a notice tells you it failed" + again},
+		{"listed idle", bob(wire.StatusIdle, false, sent), false, unknown},
+		{"not listed", []wire.Session{}, false, unknown},
+		{"status can't be read", nil, true, unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := start(t)
+			d.queue, d.noSessions = true, tc.fails
+			for _, args := range [][]string{{"send", "--role", "sre", "hi"}, {"reply", "t9", "ok"}} {
+				d.sessions = tc.sessions
+				r := runCLI("", env, args...)
+				first, why, _ := strings.Cut(r.stdout, "\n")
+				if r.code != 0 || r.stderr != "" || !strings.HasPrefix(first, "sent ") || !strings.Contains(first, " · queued") || why != tc.want {
+					t.Errorf("%v = %d %q %q, want the reason %q", args, r.code, r.stdout, r.stderr, tc.want)
+				}
+			}
+			r := runCLI("", env, "reply", "t9", "ok", "--json")
+			var m wire.Message
+			if r.code != 0 || json.Unmarshal([]byte(r.stdout), &m) != nil || m.State != wire.StateQueued || m.Reason != "" {
+				t.Errorf("reply --json = %d %q", r.code, r.stdout)
+			}
+		})
 	}
 }
 

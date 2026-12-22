@@ -186,19 +186,26 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 
 // status is a registered session's state, from its harness.
 func (d *daemon) status(r wire.Registration) wire.SessionStatus {
+	st, _ := d.state(r)
+	return st
+}
+
+// state is status, and whether a busy session is stopped on a person's answer, which only Claude
+// Code says.
+func (d *daemon) state(r wire.Registration) (st wire.SessionStatus, waiting bool) {
 	switch r.Harness {
 	case wire.HarnessClaude:
-		return d.claude.status(r.Handle)
+		return d.claude.state(r.Handle)
 	case wire.HarnessCodex:
-		return d.codex.status(r.Handle)
+		return d.codex.status(r.Handle), false
 	case wire.HarnessOpenCode:
-		return d.openCode.status(r.Handle)
+		return d.openCode.status(r.Handle), false
 	}
 	// Other harnesses are listed while their process lives, and can't be delivered to.
 	if r.Handle.PID != 0 && !alive(r.Handle.PID) {
-		return wire.StatusGone
+		return wire.StatusGone, false
 	}
-	return wire.StatusIdle
+	return wire.StatusIdle, false
 }
 
 // retitle gives each live registration the title registering would give it now: its own once no
@@ -302,13 +309,13 @@ func (d *daemon) sync(ctx context.Context) error {
 	var reports []wire.Report
 	var gone []string
 	for _, r := range registered {
-		st := d.status(r)
+		st, waiting := d.state(r)
 		if st == wire.StatusGone {
 			gone = append(gone, r.ID)
 			continue
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st,
+			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st, Waiting: waiting,
 		})
 	}
 	if _, err := d.reg.remove(gone...); err != nil {
@@ -316,12 +323,12 @@ func (d *daemon) sync(ctx context.Context) error {
 	}
 	for _, r := range discovered {
 		// The host lists only the sessions it runs, so a discovered session isn't gone while listed.
-		st := d.status(r)
+		st, waiting := d.state(r)
 		if st == wire.StatusGone {
 			st = wire.StatusIdle
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st,
+			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st, Waiting: waiting,
 		})
 	}
 	return d.cfg.Broker.Sync(ctx, d.cfg.Host, reports)

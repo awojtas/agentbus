@@ -273,6 +273,24 @@ func initializeInstructions(t *testing.T) string {
 	return resp.Result.Instructions
 }
 
+func TestMCPQueuedSaysWhy(t *testing.T) {
+	d := startMCP(t)
+	d.queue = true
+	d.sessions = []wire.Session{{ID: "s2", Host: "host2", Title: "bob", Status: wire.StatusBusy, Waiting: true, LastSeen: sent}}
+	_, res := mcpCalls(t, env,
+		`{"name":"send","arguments":{"role":"ci-engineer","text":"hi"}}`,
+		`{"name":"reply","arguments":{"thread":"t9","text":"ok"}}`,
+	)
+	for i, r := range res {
+		if r.isError || !strings.HasSuffix(r.text, "\nqueued: host2/bob is waiting on a person; it's delivered once they answer and its turn ends, so don't send it again\n") {
+			t.Errorf("call %d = %+v", i, r)
+		}
+	}
+	if got := initializeInstructions(t); !strings.Contains(got, "A queued message is held until its recipient can take it, so don't send it again.") {
+		t.Errorf("instructions = %q", got)
+	}
+}
+
 // An agent told not to poll for a reply also needs to know a send that fails later comes back to it,
 // as instructions.Agent says.
 func TestMCPInstructionsSayAFailedSendComesBack(t *testing.T) {

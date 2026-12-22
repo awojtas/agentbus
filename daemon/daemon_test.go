@@ -311,6 +311,33 @@ func TestWaitsForABusySessionToBeIdle(t *testing.T) {
 	}
 }
 
+// The sessions list says a busy session is stopped on a person's answer, and stops saying so.
+func TestAWaitingSessionIsListedAsWaiting(t *testing.T) {
+	old := syncEvery
+	syncEvery = 50 * time.Millisecond
+	t.Cleanup(func() { syncEvery = old })
+	h := start(t)
+	for _, want := range []bool{true, false} {
+		h.claude.setStatus(map[bool]string{true: "waiting", false: "busy"}[want])
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			sessions, err := h.cl.Sessions(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if slices.ContainsFunc(sessions, func(s wire.Session) bool {
+				return s.Harness == wire.HarnessClaude && s.Status == wire.StatusBusy && s.Waiting == want
+			}) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no busy session is listed with waiting %t: %+v", want, sessions)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
 func TestEndedSessionIsNoLongerListed(t *testing.T) {
 	h := start(t)
 	h.register(t, wire.Registration{ID: "r2", Title: "ended", Harness: wire.HarnessClaude,

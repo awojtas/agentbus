@@ -11,7 +11,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.9"
+const ProtocolVersion = "2.10"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -61,14 +61,17 @@ const (
 
 // Session is a registered session as the broker lists it.
 type Session struct {
-	ID       string        `json:"id"`
-	Host     string        `json:"host"`
-	Title    string        `json:"title"`
-	Group    string        `json:"group,omitempty"`
-	Roles    []string      `json:"roles,omitempty"`
-	Harness  Harness       `json:"harness"`
-	Status   SessionStatus `json:"status"`
-	LastSeen time.Time     `json:"lastSeen"`
+	ID      string        `json:"id"`
+	Host    string        `json:"host"`
+	Title   string        `json:"title"`
+	Group   string        `json:"group,omitempty"`
+	Roles   []string      `json:"roles,omitempty"`
+	Harness Harness       `json:"harness"`
+	Status  SessionStatus `json:"status"`
+	// Waiting is a busy session stopped on a person's answer, such as a permission prompt. Only Claude
+	// Code says so; another harness's session is only busy.
+	Waiting  bool      `json:"waiting,omitempty"`
+	LastSeen time.Time `json:"lastSeen"`
 	// Muted is a session a person has muted: it can't send, and no other session can send to it.
 	Muted bool `json:"muted,omitempty"`
 }
@@ -278,6 +281,8 @@ type Report struct {
 	Roles   []string      `json:"roles,omitempty"`
 	Harness Harness       `json:"harness"`
 	Status  SessionStatus `json:"status"`
+	// Waiting is Session.Waiting.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // Post is a send the daemon has resolved to its sender's session ID.

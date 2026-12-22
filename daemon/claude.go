@@ -152,28 +152,37 @@ type claudeRecord struct {
 // status reads the session's state from Claude Code's own record of it. A record for another
 // socket means the pid now belongs to a different session.
 func (c *claude) status(h wire.Handle) wire.SessionStatus {
+	st, _ := c.state(h)
+	return st
+}
+
+// state is status, and whether a busy session is stopped on a person's answer.
+func (c *claude) state(h wire.Handle) (st wire.SessionStatus, waiting bool) {
 	if !alive(h.PID) {
-		return wire.StatusGone
+		return wire.StatusGone, false
 	}
 	data, err := os.ReadFile(filepath.Join(c.dir, "sessions", strconv.Itoa(h.PID)+".json"))
 	if err != nil {
 		// Claude Code writes the record soon after it starts; until then the session isn't ready.
-		return wire.StatusBusy
+		return wire.StatusBusy, false
 	}
 	var rec claudeRecord
 	if json.Unmarshal(data, &rec) != nil {
-		return wire.StatusBusy
+		return wire.StatusBusy, false
 	}
 	if rec.Socket != "" && rec.Socket != h.ClaudeSocket {
-		return wire.StatusGone
+		return wire.StatusGone, false
 	}
 	switch rec.Status {
 	// shell is at the prompt with background shells running, and takes a message as a turn at once.
 	case "idle", "shell":
-		return wire.StatusIdle
+		return wire.StatusIdle, false
+	// A permission or input prompt.
+	case "waiting":
+		return wire.StatusBusy, true
 	}
-	// waiting (a permission or input prompt) and any status Claude Code adds later stay busy.
-	return wire.StatusBusy
+	// Any status Claude Code adds later stays busy.
+	return wire.StatusBusy, false
 }
 
 // deliver writes m to the session's socket and waits briefly for a receipt.

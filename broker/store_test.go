@@ -145,6 +145,26 @@ func TestSyncHost(t *testing.T) {
 		t.Fatalf("registered: %v", got)
 	}
 
+	// Waiting on a person goes with the report that says so, and with the session's end.
+	waiting := report("a", "alpha", wire.StatusBusy)
+	waiting.Waiting = true
+	for _, c := range []struct {
+		reports []wire.Report
+		want    bool
+	}{
+		{[]wire.Report{waiting}, true},
+		{nil, false},
+		{[]wire.Report{waiting}, true},
+		{[]wire.Report{report("a", "alpha", wire.StatusBusy)}, false},
+	} {
+		if err := s.syncHost(ctx, "host1", c.reports); err != nil {
+			t.Fatal(err)
+		}
+		if a := listed(t, s)["a"]; a.Waiting != c.want {
+			t.Fatalf("after %+v: %+v, want waiting %t", c.reports, a, c.want)
+		}
+	}
+
 	// A later sync replaces a session's details, and a session it leaves out has ended.
 	if err := s.syncHost(ctx, "host1", []wire.Report{{ID: "a", Title: "gamma", Group: "g", Harness: wire.HarnessCodex, Status: wire.StatusIdle}}); err != nil {
 		t.Fatal(err)

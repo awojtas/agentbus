@@ -22,21 +22,22 @@ func TestClaudeStatus(t *testing.T) {
 	for _, tc := range []struct {
 		status string
 		want   wire.SessionStatus
+		wait   bool
 	}{
-		{"idle", wire.StatusIdle},
+		{"idle", wire.StatusIdle, false},
 		// At its prompt with background shells running: it takes a message as a turn.
-		{"shell", wire.StatusIdle},
-		{"busy", wire.StatusBusy},
-		{"waiting", wire.StatusBusy},
-		{"something-new", wire.StatusBusy},
-		{"", wire.StatusBusy},
+		{"shell", wire.StatusIdle, false},
+		{"busy", wire.StatusBusy, false},
+		{"waiting", wire.StatusBusy, true},
+		{"something-new", wire.StatusBusy, false},
+		{"", wire.StatusBusy, false},
 	} {
 		data := `{"status":"` + tc.status + `","messagingSocketPath":"/run/cc.sock"}`
 		if err := os.WriteFile(record, []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := c.status(h); got != tc.want {
-			t.Errorf("status %q read as %s, want %s", tc.status, got, tc.want)
+		if got, wait := c.state(h); got != tc.want || wait != tc.wait {
+			t.Errorf("status %q read as %s, waiting %t; want %s, %t", tc.status, got, wait, tc.want, tc.wait)
 		}
 	}
 }
