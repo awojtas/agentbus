@@ -67,6 +67,7 @@ Commands:
   status                   whether this session can send and receive, and if not, what to fix
   stats [--since 24h]      how many messages were sent, delivered and answered, and how fast
   broker [--keep 90d]      run the broker in the foreground (setup keeps it running)
+  broker backup <file>     copy the broker's database to a new file while it runs
   daemon                   run the daemon in the foreground (setup keeps it running)
   version                  this build's version and protocol
 

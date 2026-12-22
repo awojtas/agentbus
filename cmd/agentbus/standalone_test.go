@@ -97,3 +97,39 @@ func TestServeFollowsAnUpgrade(t *testing.T) {
 		t.Fatalf("serve = %d, stopped %v; want %d and stopped", code, stopped, exitUpgraded)
 	}
 }
+
+func TestBrokerBackup(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
+	out := filepath.Join(t.TempDir(), "copy.db")
+	if code, _, stderr := runStandalone("broker", "backup", out); code != exitRefused || !strings.Contains(stderr, "no broker database") {
+		t.Fatalf("backup with no broker: exit %d, %q", code, stderr)
+	}
+
+	dir := filepath.Join(home, "agentbus", "broker")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := broker.Open(filepath.Join(dir, "broker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	code, stdout, stderr := runStandalone("broker", "backup", out)
+	if code != exitOK || !strings.Contains(stdout, out) || !strings.Contains(stdout, "0 threads") {
+		t.Fatalf("backup: exit %d, %q, %q", code, stdout, stderr)
+	}
+	c, err := broker.Open(out)
+	if err != nil {
+		t.Fatalf("opening the copy: %v", err)
+	}
+	c.Close()
+	if code, _, stderr := runStandalone("broker", "backup", out); code != exitRefused || !strings.Contains(stderr, "exists") {
+		t.Fatalf("backup over a file: exit %d, %q", code, stderr)
+	}
+	if code, _, _ := runStandalone("broker", "backup"); code != exitUsage {
+		t.Fatalf("backup with no file: exit %d", code)
+	}
+}

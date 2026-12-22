@@ -59,7 +59,10 @@ func (k *keepFlag) Set(s string) error {
 const joinCheckWait = 15 * time.Second
 
 func (c *cli) broker(args []string) int {
-	fs := c.flags("broker", "[--listen ADDR] [--keep 90d] [--log FILE]")
+	if len(args) > 0 && args[0] == "backup" {
+		return c.brokerBackup(args[1:])
+	}
+	fs := c.flags("broker", "[--listen ADDR] [--keep 90d] [--log FILE] | backup <file>")
 	listen := fs.String("listen", fmt.Sprintf(":%d", standalone.Port), "the address to serve on")
 	keep := keepFlag(broker.DefaultRetention)
 	fs.Var(&keep, "keep", keepUsage)
@@ -75,6 +78,23 @@ func (c *cli) broker(args []string) int {
 		}
 		return standalone.ServeBroker(ctx, ln, log, time.Duration(keep))
 	})
+}
+
+func (c *cli) brokerBackup(args []string) int {
+	fs := c.flags("broker backup", "<file>")
+	pos, code := c.parse(fs, args, 1)
+	if code >= 0 {
+		return code
+	}
+	path, threads, err := standalone.BackupBroker(context.Background(), pos[0])
+	if err != nil {
+		return c.refuse("broker backup", err)
+	}
+	return c.answer("broker backup", struct {
+		Path    string `json:"path"`
+		Threads int    `json:"threads"`
+	}{path, threads},
+		fmt.Sprintf("backed up %d threads to %s", threads, path))
 }
 
 // brokerServiceFlags are the flags the broker service runs the broker with.
