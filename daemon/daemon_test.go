@@ -851,14 +851,14 @@ func TestStatsFromABrokerTooOld(t *testing.T) {
 }
 
 // A session that ends while a message waits for it is reported to the broker before the message's
-// failure, so the broker sends the message on to the seat's successor, which this daemon then
-// delivers to as a new delivery.
+// failure, so the broker sends the message on to its successor, which this daemon then delivers to as
+// a new delivery. The successor is a restart that registered while its predecessor still counted.
 func TestAnEndedSessionIsReportedSoItsMessageReachesItsSuccessor(t *testing.T) {
 	h := start(t)
 	h.register(t, wire.Registration{ID: "r1", Title: "recv", Group: "g", Roles: []string{"pm"}, Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
-	h.register(t, wire.Registration{ID: "r2", Title: "recv-relaunched", Group: "g", Roles: []string{"pm"}, Harness: wire.HarnessOther})
-	h.waitListed(t, "recv-relaunched")
+	h.register(t, wire.Registration{ID: "r2", Title: "recv", Group: "g", Roles: []string{"pm"}, Harness: wire.HarnessOther})
+	h.waitListed(t, "recv-2")
 	h.claude.setStatus("busy")
 	go h.send("m1", "recv", "hi")
 	for !h.listedIn(t, "s1", "m1") {
