@@ -141,23 +141,127 @@ func TestStatsSortsStatesAndAPersonsPosts(t *testing.T) {
 	}
 }
 
-func TestReplyPercentiles(t *testing.T) {
+// deliverAt records id as delivered as if at when.
+func deliverAt(t *testing.T, s *Store, when time.Time, id string) {
+	t.Helper()
+	at(t, when)
+	deliver(t, s, id)
+}
+
+func TestStatsReportsHowLongMessagesWaited(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host2", "b", "beta")
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	// Nothing delivered: reported, with no figures.
+	first := sendAt(t, s, base, "a", wire.SendRequest{ID: "queued", To: "beta", Text: "x"})
+	st := stats(t, s, base.Add(time.Minute), time.Hour)
+	if st.Delivery == nil || *st.Delivery != (wire.DeliveryStats{}) {
+		t.Fatalf("nothing delivered: delivery = %+v, want it empty", st.Delivery)
+	}
+	if b, err := json.Marshal(st.Delivery); err != nil || string(b) != "{}" {
+		t.Errorf("nothing delivered: %s, %v; want no figures", b, err)
+	}
+
+	// Sent before the period, though delivered in it.
+	sendAt(t, s, base.Add(-2*time.Hour), "a", wire.SendRequest{ID: "old", To: "beta", Text: "x"})
+	deliverAt(t, s, base, "old")
+	for i, wait := range []time.Duration{3 * time.Second, 12 * time.Minute, 5 * time.Second} {
+		id := fmt.Sprint("m", i)
+		sendAt(t, s, base, "a", wire.SendRequest{ID: id, To: "beta", Text: "x"})
+		deliverAt(t, s, base.Add(wait), id)
+	}
+	// Neither a person's post nor a message that failed is counted.
+	at(t, base)
+	posts, err := s.post(ctx, first.Thread, wire.PersonPost{ID: "p", To: "beta", Text: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliverAt(t, s, base.Add(40*time.Minute), posts[0].ID)
+	sendAt(t, s, base, "a", wire.SendRequest{ID: "failed", To: "beta", Text: "x"})
+	at(t, base.Add(45*time.Minute))
+	if err := s.setState(ctx, "failed", wire.StateFailed, "because"); err != nil {
+		t.Fatal(err)
+	}
+
+	st = stats(t, s, base.Add(time.Hour), time.Hour)
+	want := wire.DeliveryStats{WaitMedianSeconds: 5, WaitP90Seconds: 720, WaitLongestSeconds: 720}
+	if st.Delivery == nil || *st.Delivery != want {
+		t.Errorf("delivery = %+v, want %+v", st.Delivery, want)
+	}
+}
+
+// A daemon reports a result again when the broker's answer to it was lost, and when Claude Code's
+// receipt comes after the daemon took the message as delivered. Neither is a later delivery; one
+// that follows a hold is.
+func TestStatsCountsTheWaitToTheFirstDelivered(t *testing.T) {
+	s := open(t)
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host2", "b", "beta")
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	sendAt(t, s, base, "a", wire.SendRequest{ID: "m", To: "beta", Text: "x"})
+	set := func(after time.Duration, st wire.State, reason string) {
+		t.Helper()
+		at(t, base.Add(after))
+		if err := s.setState(context.Background(), "m", st, reason); err != nil {
+			t.Fatal(err)
+		}
+	}
+	longest := func() float64 {
+		t.Helper()
+		return stats(t, s, base.Add(time.Hour), 2*time.Hour).Delivery.WaitLongestSeconds
+	}
+	set(3*time.Second, wire.StateDelivered, "")
+	set(5*time.Minute, wire.StateDelivered, "a late receipt")
+	if got := longest(); got != 3 {
+		t.Errorf("reported delivered twice: waited %vs, want 3", got)
+	}
+	set(6*time.Minute, wire.StateHeld, "")
+	set(10*time.Minute, wire.StateDelivered, "")
+	if got := longest(); got != 600 {
+		t.Errorf("held, then delivered: waited %vs, want 600", got)
+	}
+}
+
+// A message sent on to a successor has waited since it was first sent.
+func TestStatsCountsASuccessorsWaitFromTheFirstSend(t *testing.T) {
+	s := open(t)
+	register(t, s, "host1", "a", "alice")
+	register(t, s, "host2", "b1", "bob")
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	sendAt(t, s, base, "a", wire.SendRequest{ID: "m", To: "bob", Text: "x"})
+	restart(t, s, "host2", "b1", "b2")
+	at(t, base.Add(time.Minute))
+	if err := s.setState(context.Background(), "m", wire.StateFailed, "the session has ended"); err != nil {
+		t.Fatal(err)
+	}
+	deliverAt(t, s, base.Add(90*time.Second), "m")
+
+	st := stats(t, s, base.Add(time.Hour), 2*time.Hour)
+	if st.Messages.Delivered != 1 || st.Delivery.WaitMedianSeconds != 90 {
+		t.Errorf("messages = %+v, delivery = %+v; want one delivered after 90s", st.Messages, st.Delivery)
+	}
+}
+
+func TestSpread(t *testing.T) {
 	for _, c := range []struct {
-		secs        []float64
-		median, p90 float64
+		secs                 []float64
+		median, p90, longest float64
 	}{
-		{nil, 0, 0},
-		{[]float64{7}, 7, 7},
-		{[]float64{30, 10}, 20, 30},
-		{[]float64{5, 1, 3}, 3, 5},
-		{[]float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, 5.5, 9},
+		{nil, 0, 0, 0},
+		{[]float64{7}, 7, 7, 7},
+		{[]float64{30, 10}, 20, 30, 30},
+		{[]float64{5, 1, 3}, 3, 5, 5},
+		{[]float64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}, 5.5, 9, 10},
 	} {
 		var ds []time.Duration
 		for _, s := range c.secs {
 			ds = append(ds, time.Duration(s*float64(time.Second)))
 		}
-		if m, p := replyTimes(ds); m != c.median || p != c.p90 {
-			t.Errorf("replyTimes(%v) = %v, %v; want %v, %v", c.secs, m, p, c.median, c.p90)
+		if m, p, l := spread(ds); m != c.median || p != c.p90 || l != c.longest {
+			t.Errorf("spread(%v) = %v, %v, %v; want %v, %v, %v", c.secs, m, p, l, c.median, c.p90, c.longest)
 		}
 	}
 }

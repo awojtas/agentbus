@@ -714,7 +714,9 @@ func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, e
 	return "", errors.New("broker: no free thread id")
 }
 
-// setState records a message's delivery state and the reason for it.
+// setState records a message's delivery state and the reason for it. A daemon can report a state
+// again, as when the broker's answer was lost, so updated stays when the message first reached it:
+// Stats counts a delivered message's wait to then.
 func (s *Store) setState(ctx context.Context, id string, st wire.State, reason string) error {
 	switch st {
 	case wire.StateQueued, wire.StateDelivered, wire.StateHeld, wire.StateFailed, wire.StateUnconfirmed:
@@ -734,7 +736,8 @@ func (s *Store) setState(ctx context.Context, id string, st wire.State, reason s
 			return tx.Commit()
 		}
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE messages SET state = ?, reason = ?, updated = ? WHERE id = ?`, string(st), reason, now(), id)
+	res, err := tx.ExecContext(ctx, `UPDATE messages SET state = ?1, reason = ?2,
+		updated = CASE WHEN state = ?1 THEN updated ELSE ?3 END WHERE id = ?4`, string(st), reason, now(), id)
 	if err != nil {
 		return err
 	}

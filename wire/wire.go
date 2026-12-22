@@ -424,6 +424,9 @@ type Stats struct {
 	Until    time.Time    `json:"until"`
 	Messages MessageStats `json:"messages"`
 	Asks     AskStats     `json:"asks"`
+	// Delivery is absent when the broker, or the daemon passing the report on, is from a release before
+	// it reported one.
+	Delivery *DeliveryStats `json:"delivery,omitempty"`
 	// PersonMessages is how many messages a person posted; a post to both of a thread's sessions is
 	// two. They count in neither Messages nor Asks.
 	PersonMessages int `json:"personMessages"`
@@ -466,6 +469,15 @@ type MessageStats struct {
 	// session before they were delivered.
 	Failed int `json:"failed"`
 	Muted  int `json:"muted"`
+}
+
+// DeliveryStats is how long the agents' messages sent in the period and now delivered waited, from
+// when each was first sent, so one sent on to a successor counts its whole wait. In seconds; the
+// figures are absent when nothing was delivered.
+type DeliveryStats struct {
+	WaitMedianSeconds  float64 `json:"waitMedianSeconds,omitempty"`
+	WaitP90Seconds     float64 `json:"waitP90Seconds,omitempty"`
+	WaitLongestSeconds float64 `json:"waitLongestSeconds,omitempty"`
 }
 
 // AskStats counts the threads started in the period. A thread's first message is its ask, answered

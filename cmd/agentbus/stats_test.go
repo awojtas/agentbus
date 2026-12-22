@@ -43,6 +43,7 @@ var report = wire.Stats{
 	Until:     sent,
 	Messages:  wire.MessageStats{Sent: 5, Delivered: 4, Queued: 1},
 	Asks:      wire.AskStats{Asked: 3, Answered: 2, Unanswered: 1, ReplyMedianSeconds: 20, ReplyP90Seconds: 90.4},
+	Delivery:  &wire.DeliveryStats{WaitMedianSeconds: 3, WaitP90Seconds: 133, WaitLongestSeconds: 732},
 	Unreached: &wire.UnreachedStats{UnknownTitle: 2, AmbiguousTitle: 1, AmbiguousRole: 1},
 }
 
@@ -53,6 +54,7 @@ func TestStats(t *testing.T) {
 	want := sent.Add(-24*time.Hour).Local().Format("2006-01-02 15:04") + " to " + sent.Local().Format("2006-01-02 15:04") + "\n" +
 		"asks:        3 sent, 2 answered, 1 unanswered\n" +
 		"reply time:  median 20s, 90th percentile 1m30s\n" +
+		"delivery:    median 3s, 90th percentile 2m13s, longest 12m12s\n" +
 		"messages:    5 sent: 4 delivered, 1 queued, 0 held, 0 unconfirmed, 0 failed, 0 muted\n" +
 		"unreached:   4 sends reached no one: 2 unknown title, 1 ambiguous title, 0 unknown role, 1 ambiguous role\n" +
 		"a person:    0 messages posted\n"
@@ -66,6 +68,31 @@ func TestStats(t *testing.T) {
 	d.report.Asks = wire.AskStats{Asked: 1, Unanswered: 1}
 	if r := runCLI("", personEnv, "stats"); !strings.Contains(r.stdout, "reply time:  no replies\n") || d.queries[1] != "since=24h0m0s" {
 		t.Errorf("stats with nothing answered, by default the last day: %+v, queries %q", r, d.queries)
+	}
+}
+
+func TestStatsDeliveryWait(t *testing.T) {
+	none := report
+	none.Messages = wire.MessageStats{Sent: 1, Queued: 1}
+	none.Delivery = &wire.DeliveryStats{}
+	startStats(t, &statsDaemon{report: none})
+	if r := runCLI("", personEnv, "stats"); r.code != exitOK || !strings.Contains(r.stdout, "\ndelivery:    no deliveries\n") {
+		t.Errorf("stats with nothing delivered = %+v", r)
+	}
+	if r := runCLI("", personEnv, "stats", "--json"); r.code != exitOK || strings.Contains(r.stdout, "wait") {
+		t.Errorf("stats --json with nothing delivered = %+v, want no figures", r)
+	}
+
+	// An older broker's report, whether or not it delivered anything, says nothing of the wait.
+	for _, m := range []wire.MessageStats{report.Messages, none.Messages} {
+		older := report
+		older.Messages, older.Delivery = m, nil
+		startStats(t, &statsDaemon{report: older})
+		for _, args := range [][]string{{"stats"}, {"stats", "--json"}} {
+			if r := runCLI("", personEnv, args...); r.code != exitOK || strings.Contains(r.stdout, "delivery") {
+				t.Errorf("%v from an older broker = %+v, want no delivery", args, r)
+			}
+		}
 	}
 }
 
