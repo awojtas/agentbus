@@ -72,6 +72,49 @@ func TestSendAnswersTheDeliveryResult(t *testing.T) {
 	}
 }
 
+func TestSendByRoleAnswersHowManyItPickedFrom(t *testing.T) {
+	for name, deliver := range map[string]bool{"once delivered": true, "when the wait times out": false} {
+		t.Run(name, func(t *testing.T) {
+			s, b := newServer(t)
+			ctx := context.Background()
+			ci := func(id string) wire.Report {
+				return wire.Report{ID: id, Title: "ci-" + id, Group: "g", Roles: []string{"ci-engineer"},
+					Harness: wire.HarnessClaude, Status: wire.StatusIdle}
+			}
+			if err := b.Sync(ctx, "h3", []wire.Report{ci("c1"), ci("c2")}); err != nil {
+				t.Fatal(err)
+			}
+			if deliver {
+				s.sendWait = 5 * time.Second
+				go func() {
+					msgs, _, err := b.Pending(ctx, "h3", "")
+					for err == nil && len(msgs) == 0 {
+						time.Sleep(10 * time.Millisecond)
+						msgs, _, err = b.Pending(ctx, "h3", "")
+					}
+					if err == nil {
+						err = b.SetState(ctx, msgs[0].ID, wire.StateUpdate{State: wire.StateDelivered})
+					}
+					if err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			m, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", Role: "ci-engineer", Group: "g", Text: "hi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := wire.StateQueued
+			if deliver {
+				want = wire.StateDelivered
+			}
+			if m.State != want || m.Picked != 2 {
+				t.Fatalf("answered %s, picked from %d; want %s, picked from 2", m.State, m.Picked, want)
+			}
+		})
+	}
+}
+
 func TestPendingHoldsUntilAChange(t *testing.T) {
 	_, b := newServer(t)
 	ctx := context.Background()

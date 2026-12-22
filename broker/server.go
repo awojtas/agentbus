@@ -156,6 +156,8 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.changes.bump()
+	// Only the answer to the send carries Picked; a re-read stored copy doesn't, so put it back.
+	picked := m.Picked
 	t := time.NewTimer(s.sendWait)
 	defer t.Stop()
 	for m.State == wire.StateQueued {
@@ -165,6 +167,7 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, err)
 			return
 		}
+		m.Picked = picked
 		if m.State != wire.StateQueued {
 			break
 		}
