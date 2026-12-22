@@ -22,9 +22,9 @@ concurrency:
 permissions:
   contents: read
 
-# The Linux jobs use the homelab runners to conserve Actions minutes. To move them to GitHub's
+# The test job uses the homelab runners to conserve Actions minutes. To move it to GitHub's
 # runners, set the repository variable RUNNER to "ubuntu-latest", quotes included, as it is read
-# as JSON. Dependabot and fork PRs always run on GitHub's runners.
+# as JSON. Dependabot and fork PRs always run on GitHub's runners, as do the other jobs.
 jobs:
   test:
     runs-on: ${{ (github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER || '["self-hosted","homelab","e2e"]') }}
@@ -104,7 +104,9 @@ jobs:
 
   release:
     needs: [test, test-windows]
-    runs-on: ${{ (github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-latest' || fromJSON(vars.RUNNER || '["self-hosted","homelab","e2e"]') }}
+    # GitHub's runner, not the homelab's, whose artifact uploads go to a cache in the lab: with that
+    # host off, a release whose tests passed failed here.
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
@@ -115,10 +117,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-          cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: |
             go.sum
             .github/workflows/publish.yml
+      - run: find "$(go env GOCACHE)" -type f -exec touch {} +
 
       # Each push to main is the next release, tagged once its package is built: the next major when
       # it is breaking, else the next minor (scripts/nextversion). A re-run keeps the tag the commit
@@ -178,7 +180,7 @@ jobs:
 
       # The tag's GitHub Release gets each platform's archive and checksums.txt, the way in without
       # npm (docs/releasing.md). A re-run uploads only what is missing, then checks the Release's
-      # checksums.txt against this build's. curl, not gh: the homelab runners have no gh.
+      # checksums.txt against this build's.
       - name: GitHub Release
         if: github.ref == 'refs/heads/main'
         env:

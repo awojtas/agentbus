@@ -43,7 +43,7 @@ for target in "${targets[@]}"; do
   name="agentbus_${version#v}_${goos}_${goarch}"
   cp LICENSE "$dir/"
   if [ "$goos" = windows ]; then
-    # Python, not zip: zip isn't on the release runners.
+    # Python, not zip: zip isn't on every machine that builds a release.
     python3 - "release-dist/$name.zip" "$dir" <<'PY'
 import os, sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
