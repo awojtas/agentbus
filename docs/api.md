@@ -201,7 +201,8 @@ variables. No other command reads the token.
 `broker.db` is the broker's whole history, in WAL mode, so copying the file alone can miss what is
 still in `broker.db-wal` or catch a write halfway through. `agentbus broker backup <file>`, run as
 the user the broker runs as, writes a consistent copy to `<file>` while the broker keeps serving
-(`Store.Backup`, SQLite's `VACUUM INTO`), refuses a `<file>` that already exists, and prints the
+(`Store.Backup`, SQLite's `VACUUM INTO`), readable by that user only, refuses a `<file>` that
+already exists, and prints the
 copy's path and how many threads it holds; `--json` prints `{path, threads}`. When and where to keep
 copies is the host's to decide.
 

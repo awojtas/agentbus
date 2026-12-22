@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,6 +89,13 @@ func TestBackupWhileSending(t *testing.T) {
 		t.Fatalf("backup: %v", err)
 	}
 
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the copy's mode is %v; want user-only", fi.Mode())
+	}
 	c, err := Open(path)
 	if err != nil {
 		t.Fatalf("opening the copy: %v", err)

@@ -18,13 +18,21 @@ func (s *Store) Backup(ctx context.Context, path string) (threads int, err error
 	if strings.ContainsRune(path, '?') {
 		return 0, fmt.Errorf("broker: backup path %q contains '?'", path)
 	}
-	// VACUUM INTO writes into an existing empty file, so it can't be left to refuse one.
-	if _, err := os.Lstat(path); err == nil {
+	// The copy holds every message, so it is made user-only before VACUUM INTO, which writes into an
+	// empty file but would create a missing one by the umask. On Windows it takes its folder's DACL.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
 		return 0, fmt.Errorf("broker: %s already exists", path)
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(path)
 		return 0, err
 	}
 	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+		os.Remove(path)
 		return 0, fmt.Errorf("broker: backing up to %s: %w", path, err)
 	}
 	db, err := sql.Open("sqlite", path)
