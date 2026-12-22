@@ -286,7 +286,7 @@ func TestMCPQueuedSaysWhy(t *testing.T) {
 			t.Errorf("call %d = %+v", i, r)
 		}
 	}
-	if got := initializeInstructions(t); !strings.Contains(got, "A queued message is held until its recipient can take it, so don't send it again.") {
+	if got := initializeInstructions(t); !strings.Contains(got, "A queued message arrives once its recipient can take it, so don't send it again.") {
 		t.Errorf("instructions = %q", got)
 	}
 }
