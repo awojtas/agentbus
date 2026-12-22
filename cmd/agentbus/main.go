@@ -417,7 +417,7 @@ func whyQueued(ctx context.Context, cl *client.Client, m wire.Message) string {
 	s := sessions[i]
 	switch {
 	case s.Status == wire.StatusGone:
-		return to + " has ended; it goes to the session that took its place, or a notice tells you it failed"
+		return to + " has ended; no other session gets it, and a notice tells you when it fails"
 	// Both times are the broker's, so this workstation's clock doesn't matter.
 	case s.LastSeen.Before(m.Sent.Add(-reportGap)):
 		return fmt.Sprintf("%s's workstation hasn't been heard from since %s; it's delivered once the agentbus daemon there is back and the session is idle",

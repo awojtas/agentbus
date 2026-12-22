@@ -19,7 +19,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/awojtas/agentbus/v3/wire"
 	_ "modernc.org/sqlite"
@@ -437,11 +436,15 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		} else if err != nil {
 			return wire.Message{}, err
 		}
-		other, err := s.otherParty(ctx, tx, sender, a, b)
-		if err != nil {
-			return wire.Message{}, err
-		}
-		if other == "" {
+		// A session is a party by its ID alone: one that restarts, or runs Claude Code's /clear, is a
+		// new session, with none of its threads.
+		var other string
+		switch sender.ID {
+		case a:
+			other = b
+		case b:
+			other = a
+		default:
 			return wire.Message{}, refuse(wire.ErrUnknownThread, "no thread %q of yours", thread)
 		}
 		if muted {
@@ -450,14 +453,8 @@ func (s *Store) send(ctx context.Context, from string, req wire.SendRequest) (wi
 		if recipient, err = s.session(ctx, tx, other, wire.ErrUnknownTo); err != nil {
 			return wire.Message{}, err
 		}
-		if recipient, err = s.successor(ctx, tx, recipient, sender.ID); err != nil {
-			return wire.Message{}, err
-		}
 		if recipient.Status == wire.StatusGone {
 			return wire.Message{}, s.ended(ctx, tx, recipient, sender.ID)
-		}
-		if recipient.ID == sender.ID {
-			return wire.Message{}, refuse(wire.ErrSelf, "a session can't message itself")
 		}
 	}
 
@@ -502,98 +499,47 @@ func (s *Store) countUnreached(ctx context.Context, refusal error, byRole bool, 
 		ON CONFLICT (hour, reason, by_role) DO UPDATE SET n = n + 1`, hour, string(we.Code), byRole)
 }
 
-// otherParty is the party of the thread between a and b that sender isn't, or "" when sender is in
-// neither. A party is matched by ID, or, once it has ended, by the host and title of the session that
-// took its place after a restart or a Claude Code /clear, or by being its successor by seat.
-func (s *Store) otherParty(ctx context.Context, q querier, sender wire.Session, a, b string) (string, error) {
-	switch sender.ID {
-	case a:
-		return b, nil
-	case b:
-		return a, nil
-	}
-	for _, p := range [][2]string{{a, b}, {b, a}} {
-		party, err := s.session(ctx, q, p[0], wire.ErrUnknownThread)
-		var we *wire.Error
-		if errors.As(err, &we) {
-			continue
-		} else if err != nil {
-			return "", err
-		}
-		if party.Status != wire.StatusGone {
-			continue
-		}
-		if party.Host == sender.Host && party.Title == sender.Title {
-			return p[1], nil
-		}
-		// The other party is left out of the seat's holders, as a sender is when it replies.
-		if next, err := s.successor(ctx, q, party, p[1]); err == nil && next.ID == sender.ID {
-			return p[1], nil
-		} else if err != nil && !errors.As(err, &we) {
-			return "", err
-		}
-	}
-	return "", nil
-}
-
-// successor is the session that took party's place once it ended: the live session with its host
-// and title, or else the one live session on its host, other than sender, in its group with one of
-// its roles, as a seat relaunched under a new title is. It is party itself when party hasn't ended or
-// nothing took its place. Two sessions with the role are no successor, since the message would be
-// a guess between them. Nor is any session by role when party shared its role as it ended, as a
-// repo's workers do: a stop or merge meant for one would act on another's work.
-func (s *Store) successor(ctx context.Context, q querier, party wire.Session, sender string) (wire.Session, error) {
-	if party.Status != wire.StatusGone {
-		return party, nil
-	}
-	next, err := s.one(ctx, q, fmt.Sprintf("live session is %s/%s", party.Host, party.Title), "end all but one",
-		`status != ? AND host = ? AND title = ?`, string(wire.StatusGone), party.Host, party.Title)
-	var we *wire.Error
-	if !errors.As(err, &we) || we.Code != wire.ErrUnknownTo {
-		return next, err
-	}
-	seats, err := s.holders(ctx, q, party, sender, party.Host)
-	if err != nil || len(seats) != 1 {
-		return party, err
-	}
-	if shared, err := s.sharedRole(ctx, q, party); err != nil || shared {
-		return party, err
-	}
-	return seats[0], nil
-}
-
-// withRole is the condition that a session has one of the roles in a JSON array.
-const withRole = `EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value IN (SELECT value FROM json_each(?)))`
-
-// sharedRole reports whether another session on party's host, in its group with one of its roles,
-// was registered by the last report that had party and has been seen since. Every session that ran
-// beside party as it ended is one, including a live one that a single report missed.
-func (s *Store) sharedRole(ctx context.Context, q querier, party wire.Session) (bool, error) {
-	roles, err := json.Marshal(nonNil(party.Roles))
+// ended refuses a message to party, which has ended, naming the live sessions other than sender that
+// the sender could start a new thread with. Nothing goes to one of them unasked: the broker can't tell
+// a relaunched seat from the next of a repo's workers, whom a stop or merge wasn't meant for.
+func (s *Store) ended(ctx context.Context, q querier, party wire.Session, sender string) error {
+	seats, err := s.holders(ctx, q, party, sender)
 	if err != nil {
-		return false, err
+		return err
 	}
-	ended := party.LastSeen.UnixNano()
-	var shared bool
-	err = q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions
-		WHERE id != ? AND host = ? AND grp = ? AND first_seen <= ? AND last_seen >= ? AND `+withRole+`)`,
-		party.ID, party.Host, party.Group, ended, ended, string(roles)).Scan(&shared)
-	return shared, err
+	name := party.Host + "/" + party.Title
+	has := "its host and title"
+	if len(party.Roles) > 0 {
+		has += " or its role " + strings.Join(party.Roles, " or ")
+		if party.Group != "" {
+			has += " in group " + party.Group
+		}
+	}
+	if len(seats) == 0 {
+		return refuse(wire.ErrEnded, "%s has ended, and no live session has %s; start a new thread with send", name, has)
+	}
+	names := make([]string, len(seats))
+	for i, sess := range seats {
+		names[i] = sess.Host + "/" + sess.Title
+	}
+	e := refuse(wire.ErrEnded, "%s has ended; the live sessions with %s: %s. Send to one of them to start a new thread",
+		name, has, strings.Join(names, ", "))
+	e.Candidates = seats
+	return e
 }
 
-// holders is the live sessions other than sender in party's group that have one of its roles, on
-// host when it is set.
-func (s *Store) holders(ctx context.Context, q querier, party wire.Session, sender, host string) ([]wire.Session, error) {
-	if len(party.Roles) == 0 {
-		return nil, nil
-	}
-	roles, err := json.Marshal(party.Roles)
+// holders is the live sessions other than sender that hold party's seat: one with its host and title,
+// first, and those in its group, on any host, with one of its roles.
+func (s *Store) holders(ctx context.Context, q querier, party wire.Session, sender string) ([]wire.Session, error) {
+	roles, err := json.Marshal(nonNil(party.Roles))
 	if err != nil {
 		return nil, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
-		WHERE status != ? AND id != ? AND grp = ? AND (? = '' OR host = ?) AND `+withRole+`
-		ORDER BY host, title, id`, string(wire.StatusGone), sender, party.Group, host, host, string(roles))
+		WHERE status != ?1 AND id != ?2 AND ((host = ?3 AND title = ?4) OR (grp = ?5 AND EXISTS (
+			SELECT 1 FROM json_each(sessions.roles) WHERE value IN (SELECT value FROM json_each(?6)))))
+		ORDER BY (host = ?3 AND title = ?4) DESC, host, title, id`,
+		string(wire.StatusGone), sender, party.Host, party.Title, party.Group, string(roles))
 	if err != nil {
 		return nil, err
 	}
@@ -607,34 +553,6 @@ func (s *Store) holders(ctx context.Context, q querier, party wire.Session, send
 		out = append(out, sess)
 	}
 	return out, rows.Err()
-}
-
-// ended refuses a reply to party, which has ended with nothing to take its place, naming the live
-// sessions on any host that hold its role in its group, so the sender can start a thread with one.
-func (s *Store) ended(ctx context.Context, q querier, party wire.Session, sender string) error {
-	seats, err := s.holders(ctx, q, party, sender, "")
-	if err != nil {
-		return err
-	}
-	name := party.Host + "/" + party.Title
-	if len(party.Roles) == 0 {
-		return refuse(wire.ErrEnded, "%s has ended, and no live session has taken its place; start a new thread with send", name)
-	}
-	role := fmt.Sprintf("role %s", strings.Join(party.Roles, " or "))
-	if party.Group != "" {
-		role += fmt.Sprintf(" in group %s", party.Group)
-	}
-	if len(seats) == 0 {
-		return refuse(wire.ErrEnded, "%s has ended, and no live session has its %s; start a new thread with send", name, role)
-	}
-	names := make([]string, len(seats))
-	for i, sess := range seats {
-		names[i] = sess.Host + "/" + sess.Title
-	}
-	e := refuse(wire.ErrEnded, "%s has ended; the live sessions with its %s: %s. Send to one of them to start a new thread",
-		name, role, strings.Join(names, ", "))
-	e.Candidates = seats
-	return e
 }
 
 // checkQueue refuses a message to recipient when it already has wire.MaxQueued waiting.
@@ -745,20 +663,7 @@ func (s *Store) setState(ctx context.Context, id string, st wire.State, reason s
 	default:
 		return refuse(wire.ErrBadRequest, "unknown state %q", st)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if st == wire.StateFailed {
-		if moved, err := s.forward(ctx, tx, id); err != nil || moved {
-			if err != nil {
-				return err
-			}
-			return tx.Commit()
-		}
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE messages SET state = ?1, reason = ?2,
+	res, err := s.db.ExecContext(ctx, `UPDATE messages SET state = ?1, reason = ?2,
 		updated = CASE WHEN state = ?1 THEN updated ELSE ?3 END WHERE id = ?4`, string(st), reason, now(), id)
 	if err != nil {
 		return err
@@ -768,123 +673,12 @@ func (s *Store) setState(ctx context.Context, id string, st wire.State, reason s
 	} else if n == 0 {
 		return refuse(wire.ErrNotFound, "no message %q", id)
 	}
-	return tx.Commit()
-}
-
-// forward sends the waiting message id on to its recipient's successor, queued, when the recipient
-// has ended since it was sent and something has taken its place, and reports whether it did. A
-// daemon fails a message whose session ended before it was delivered; this is what the sender would
-// have got by replying after the end.
-func (s *Store) forward(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
-	m, err := scanMessage(tx.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE id = ?`, id))
-	if errors.Is(err, sql.ErrNoRows) || err == nil && m.State != wire.StateQueued && m.State != wire.StateHeld {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	to, err := s.session(ctx, tx, m.To, wire.ErrUnknownTo)
-	var we *wire.Error
-	if errors.As(err, &we) || err == nil && to.Status != wire.StatusGone {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	next, err := s.successor(ctx, tx, to, m.From)
-	if errors.As(err, &we) || err == nil && (next.ID == to.ID || next.ID == m.From || next.Muted) {
-		return false, nil
-	} else if err != nil {
-		return false, err
-	}
-	if err := checkQueue(ctx, tx, next); err != nil {
-		return false, nil
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE messages SET to_id = ?, to_host = ?, to_title = ?, state = ?, reason = '', updated = ?
-		WHERE id = ?`, next.ID, next.Host, next.Title, string(wire.StateQueued), now(), id)
-	return err == nil, err
+	return nil
 }
 
 // pending lists the queued messages for sessions on host, oldest first.
-// A successor's first message on a thread starts with what came before it.
 func (s *Store) pending(ctx context.Context, host string) ([]wire.Message, error) {
-	msgs, err := s.queryMessages(ctx, `WHERE state = ? AND to_host = ? ORDER BY seq`, string(wire.StateQueued), host)
-	if err != nil {
-		return nil, err
-	}
-	for i := range msgs {
-		if msgs[i].Text, err = s.withContext(ctx, msgs[i]); err != nil {
-			return nil, err
-		}
-	}
-	return msgs, nil
-}
-
-// maxQuoted bounds how much of the message before a successor's first one it is shown.
-const maxQuoted = 1000
-
-// withContext is m's text, led, when m is the first its recipient has on a thread that was with an
-// earlier session of the same host and title, by the thread's message before it: that session's
-// context, which the recipient would have needed, went with it.
-func (s *Store) withContext(ctx context.Context, m wire.Message) (string, error) {
-	// The newest message before m on its thread, when m's recipient isn't one of the thread's parties
-	// and isn't in any message before m.
-	before, err := scanMessage(s.db.QueryRowContext(ctx, `WITH m AS (SELECT seq FROM messages WHERE id = ?)
-		SELECT `+messageCols+` FROM messages
-		WHERE thread = ? AND seq < (SELECT seq FROM m)
-			AND NOT EXISTS (SELECT 1 FROM threads WHERE id = ? AND ? IN (a, b))
-			AND NOT EXISTS (SELECT 1 FROM messages e WHERE e.thread = ? AND e.seq < (SELECT seq FROM m) AND ? IN (e.from_id, e.to_id))
-		ORDER BY seq DESC LIMIT 1`, m.ID, m.Thread, m.Thread, m.To, m.Thread, m.To))
-	if errors.Is(err, sql.ErrNoRows) {
-		return m.Text, nil
-	} else if err != nil {
-		return "", err
-	}
-	who := "from a person"
-	if !before.Person {
-		who = "from " + before.FromHost + "/" + before.FromTitle
-	}
-	earlier, err := s.earlier(ctx, m)
-	if err != nil {
-		return "", err
-	}
-	quoted := before.Text
-	if len(quoted) > maxQuoted {
-		cut := maxQuoted
-		for cut > 0 && !utf8.RuneStart(quoted[cut]) {
-			cut--
-		}
-		quoted = quoted[:cut] + "…"
-	}
-	return fmt.Sprintf("[this thread was with an earlier session titled %s, which has ended; "+
-		"the thread's message before this one, %s: %q]\n%s", earlier, who, quoted, m.Text), nil
-}
-
-// earlier is the host/title of the party of m's thread whose place m's recipient took: the party that
-// is neither m's sender nor a session with its host and title.
-func (s *Store) earlier(ctx context.Context, m wire.Message) (string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT host, title FROM sessions
-		WHERE id IN (SELECT a FROM threads WHERE id = ? UNION SELECT b FROM threads WHERE id = ?)
-			AND id != ? AND NOT (host = ? AND title = ?)`, m.Thread, m.Thread, m.From, m.FromHost, m.FromTitle)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	var found []string
-	for rows.Next() {
-		var host, title string
-		if err := rows.Scan(&host, &title); err != nil {
-			return "", err
-		}
-		found = append(found, host+"/"+title)
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	if len(found) != 1 {
-		// A person's post, or a sender that took its party's place by seat, matches both: the
-		// recipient's own title is right after a restart, whose successor keeps it.
-		return m.ToHost + "/" + m.ToTitle, nil
-	}
-	return found[0], nil
+	return s.queryMessages(ctx, `WHERE state = ? AND to_host = ? ORDER BY seq`, string(wire.StateQueued), host)
 }
 
 // maxInboxLimit means defaultInboxLimit or maxInboxLimit.

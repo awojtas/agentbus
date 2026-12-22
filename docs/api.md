@@ -67,7 +67,7 @@ registration whose title another live session on the host already has gets the f
 `-3`… after it, and the answer's `title` is the one it got. A registration whose title is free gets
 it, whatever suffix the session had before. The daemon remembers the title each session asked for,
 and once no other live session on the host holds it, its next sweep gives the session that title
-back, as after a restart or `/clear` whose successor registered while its predecessor still counted
+back, as when a restart or `/clear` registers a new session while the old one still counts
 as live; until then the session keeps its suffix. Threads follow the session, not its title.
 Sessions the host lists (`Config.Discover`) are taken as titled.
 
@@ -87,12 +87,13 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
   registration. The answer's `toHost` and `toTitle` name the pick, and `picked` says how many it was
   picked from (absent when only one had the role). A `group` without a `role` is 400 `bad_request`,
   as is giving more than one of `to`, `role` and `thread`.
-- `thread` instead of `to` replies on that thread to its other participant, or to its successor
-  once it has ended ([Broker API](#broker-api-daemon-to-broker)); an unknown thread is 404
-  `unknown_thread`, and a thread whose other participant has no session is 404 `unknown_recipient`.
-  A participant that has ended with no successor is 409 `session_ended`: nothing is stored, and the
-  message names it and the live sessions in its group with one of its roles, which are also the
-  error's `candidates`, so the sender can start a thread with one.
+- `thread` instead of `to` replies on that thread to its other participant; an unknown thread, or one
+  the sender isn't in, is 404 `unknown_thread`, and a thread whose other participant has no session
+  is 404 `unknown_recipient`.
+  A participant that has ended is 409 `session_ended`, even when it was restarted
+  ([Broker API](#broker-api-daemon-to-broker)): nothing is stored, and the message names it and the
+  live sessions the sender could start a new thread with, which are also the error's `candidates`:
+  one with its host and title, and those in its group, on any host, with one of its roles.
 - Text over `wire.MaxText` bytes is 413 `too_large`. A session messaging itself is 400 `self`.
 - A recipient that already has `wire.MaxQueued` messages in state `queued` is 429 `queue_full`,
   whether the send starts a thread or replies; it takes messages again once the daemon reports a
@@ -154,35 +155,23 @@ does on `/deliveries`, and the broker takes it as given.
 | `POST /v1/mute` | `wire.Mute` | 204 |
 | `GET /v1/stats[?since=D]` | | `wire.Stats` ([Stats](#stats)) |
 
-A thread is between two sessions, `a` and `b`, by ID, but it follows a session across a restart
-or a Claude Code `/clear`, which gives the session a new ID on the same host with the same title.
-A party that has ended has a successor: the live session with its host and title, or, with none,
-the one live session on its host, other than the sender, in its group with one of its roles, as a
-seat relaunched under a new title is. Two live sessions with its title are 409 `ambiguous_title`;
-two with its role are no successor, so a message is never guessed onto one of them, and a party with
-no roles has no successor by role. Nor has a party that shared its role as it ended: if another
-session on its host and in its group with one of its roles was already registered, as with a repo's
-workers, no session takes its place by role, neither that one nor one started later. A session
-registered before the broker recorded when each was first seen counts as already registered.
+A thread is between two sessions, `a` and `b`, by ID, and nothing inherits it. A session that
+restarts, or runs Claude Code's `/clear`, has a new ID and so is a new session: it starts fresh
+threads, even under the same host and title. The broker can't tell a relaunched seat from the next of
+a repo's workers, so it never guesses that one session stands for another:
 
-A `send` on a thread whose other party has ended goes to its successor, or, with none, is refused
-with 409 `session_ended` (`/v1/send` above). A message already waiting for a party that then ends
-goes the same way when its daemon reports it `failed`: with a successor, the broker sends it on,
-`queued` to the successor, rather than recording the failure.
-A successor may `send` on the thread as the party could; a session with only the
-title, on another host, is 404 `unknown_thread`. The thread stays one thread, its `a` and `b`
-unchanged. This matches on what a session claims, as a sender's identity always is
-([Security](../AGENTS.md#security)), so a thread isn't pinned to one process.
+- A `send` on a thread whose other party has ended is refused with 409 `session_ended`
+  (`/v1/send` above), naming the live sessions to start a new thread with.
+- A message already waiting for a party that then ends is recorded `failed` when its daemon reports
+  it so, and goes to no other session.
+- A `send` on the thread from any session but its two is 404 `unknown_thread`.
+
+A thread follows its sessions by ID, not title, so a session whose title changes keeps its threads.
 
 `pending` without `since` answers at once. With `since`, the version the last answer carried, it
 waits up to `wire.PollWait` for a send or state change, then answers. The version is an in-memory
 counter, so after a broker restart a daemon's `since` doesn't match and the next poll answers at
 once.
-
-The first message a successor gets on a thread starts, in `pending`'s answer only, with a line
-naming the earlier session and quoting the thread's message before it, up to 1000 bytes: the
-earlier session's context went with it, and the successor can't read the thread. The thread holds
-the text as sent.
 
 ### Standalone broker
 
@@ -253,9 +242,9 @@ daemons hold, so there a person reaches them through the CLI and their workstati
   or none is `wire.MaxThreadPage`. `since` holds it as on `pending`, so a page can wait for the
   thread to change without polling. An unknown thread is 404 `unknown_thread`.
 - `post` is a person's message into the thread, to the session `to` names (its ID, title or
-  `host/title`, which must be one of the thread's two, or the ID of the session that took one's
-  place) or, without `to`, one to each. A party that has ended is replaced by its successor, as on
-  `send`. Each is
+  `host/title`, which must be one of the thread's two) or, without `to`, one to each. A post to a
+  session that has ended is 409 `session_ended`, as on `send`; without `to`, that is only when both
+  have, and otherwise the ended one's message is stored as `failed`. Each is
   queued and delivered like an agent's, with `person: true`, no `from` and `fromTitle` `person`;
   with both, their IDs are the post's `id` with `-1` and `-2`, in the order of `a` and `b`. A
   repeated `id` is the same post. The recipient reads it marked as from a person, and its reply on
@@ -294,13 +283,13 @@ host calls `Store.Stats` for the same report from any start time.
 - `messages` counts the agents' messages sent in the period by the state each is in now. `failed`
   leaves out `muted`, the ones that failed because a person muted their thread or a session first.
 - `asks` counts the threads started in the period. A thread's first message is its ask; it is
-  answered once its recipient, or its successor, sends on the thread, and the reply time runs from the ask to that
+  answered once its recipient sends on the thread, and the reply time runs from the ask to that
   first reply. A person's post on the thread doesn't answer it. `replyMedianSeconds` and
   `replyP90Seconds` (nearest rank) are absent when nothing was answered.
 - `delivery` is how long the agents' messages sent in the period and now `delivered` waited to reach
   a session: `waitMedianSeconds`, `waitP90Seconds` (nearest rank) and `waitLongestSeconds`, all
-  absent when nothing was delivered. A wait runs from when the message was first sent, including for
-  one sent on to a successor, to when the broker first recorded it `delivered`, so it includes the
+  absent when nothing was delivered. A wait runs from when the message was sent to when the broker
+  first recorded it `delivered`, so it includes the
   time its recipient was busy or its owner held it. A daemon reporting `delivered` again doesn't
   lengthen it. `delivery` itself is absent when the broker, or the daemon passing the report on, is
   from a release before it reported one, and the CLI then prints no `delivery:` line.
@@ -338,8 +327,8 @@ before the first report, so a restarted daemon knows its discovered sessions fir
 Delivery: the daemon long-polls `pending` and keeps one queue per recipient, delivering in order and
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
 until the broker takes or refuses it, or the daemon stops; an `internal` error or a non-JSON answer
-from something in front of the broker is retried, not taken as a refusal. A message is remembered, with its recipient, for an hour so a poll answered before its result
-landed doesn't deliver it twice; one the broker sent on to a successor is a new delivery. It delivers to Claude Code, Codex and OpenCode; a message to any
+from something in front of the broker is retried, not taken as a refusal. A message is remembered for
+an hour so a poll answered before its result landed doesn't deliver it twice. It delivers to Claude Code, Codex and OpenCode; a message to any
 other harness fails with the reason.
 
 Follow-up: a send by one of the host's sessions that answers `queued` or `held` is followed, so its
@@ -407,7 +396,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. One that answers `queued` prints [why](#a-queued-send) on a second line |
 | `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). The line it prints ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
-| `reply <thread> <text>` | Replies on a thread, to the other session or its successor. One whose other session has ended with no successor is refused (`session_ended`, exit 1) with a message naming it and the live sessions in its group with its role, to send to instead; the MCP `reply` tool answers the same. One that answers `queued` prints [why](#a-queued-send) on a second line |
+| `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One that answers `queued` prints [why](#a-queued-send) on a second line |
 | `inbox [--limit N]` | The caller's recent messages and their states |
 | `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
@@ -441,7 +430,7 @@ the sessions list, as its daemon last reported it, up to 30 seconds before:
 | Busy | `queued: dev01/x is busy; it's delivered when its turn ends, so don't send it again` |
 | Busy, and `waiting` on a person's answer (Claude Code only) | `queued: dev01/x is waiting on a person; it's delivered once they answer and its turn ends, so …` |
 | Last reported over 30 seconds before the send, so at least two reports missed | `queued: dev01/x's workstation hasn't been heard from since 2026-12-20 12:59; it's delivered once the agentbus daemon there is back and the session is idle, so …` |
-| Ended | `queued: dev01/x has ended; it goes to the session that took its place, or a notice tells you it failed, so …` |
+| Ended | `queued: dev01/x has ended; no other session gets it, and a notice tells you when it fails, so …` |
 | Listed idle or not at all, or the list can't be read | `queued: the broker holds it and delivers it when dev01/x is idle, so …` |
 
 Reading the list is extra: when it fails the send still exits 0. `--json` prints the `wire.Message`
@@ -576,4 +565,4 @@ open with `PRAGMA user_version`, so it can't share a file with a host's own migr
 stores a session's handle. A sender ID with no session is `unknown_sender`; a recipient with no
 session, whether named by `to` or as the other participant of a reply's thread, is
 `unknown_recipient`, as is a role no live session other than the sender has. A reply to a party
-that has ended with no successor is `session_ended`. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message; a person's posts into it don't change them.
+that has ended is `session_ended`. An unknown message ID is `not_found`. A thread has exactly two participants, fixed by its first message; a person's posts into it don't change them.

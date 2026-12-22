@@ -284,7 +284,7 @@ func TestQueuedSaysWhy(t *testing.T) {
 		{"unreachable", bob(wire.StatusBusy, true, lost), false, unheard},
 		{"unreachable, last seen idle", bob(wire.StatusIdle, false, lost), false, unheard},
 		{"ended", bob(wire.StatusGone, false, lost), false,
-			"queued: host2/bob has ended; it goes to the session that took its place, or a notice tells you it failed" + again},
+			"queued: host2/bob has ended; no other session gets it, and a notice tells you when it fails" + again},
 		{"listed idle", bob(wire.StatusIdle, false, sent), false, unknown},
 		{"not listed", []wire.Session{}, false, unknown},
 		{"status can't be read", nil, true, unknown},

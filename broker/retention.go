@@ -150,7 +150,8 @@ func (s *Store) removeThreads(ctx context.Context, cut int64, ids []string) (thr
 }
 
 // removeSessions removes, in batches, the sessions that ended before cut and that no thread or
-// message names, so every thread still kept keeps its parties and a successor still finds it.
+// message names, so every thread still kept keeps its parties, and a reply to one that has
+// ended is refused by name.
 func (s *Store) removeSessions(ctx context.Context, cut int64) (int, error) {
 	var total int
 	for {

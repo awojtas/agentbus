@@ -334,19 +334,39 @@ func TestThreadRoutes(t *testing.T) {
 	}
 }
 
-func TestAPersonsPostFollowsARestartedParty(t *testing.T) {
+// A post named to a party that has ended is refused, and one to both reaches the live party, with the
+// other's recorded as failed.
+func TestAPersonsPostToAnEndedParty(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	register(t, s, "host1", "a", "alice")
 	register(t, s, "host2", "b1", "bob")
 	th := send(t, s, "a", wire.SendRequest{ID: "m1", To: "bob", Text: "which database?"}).Thread
+	deliver(t, s, "m1")
 	restart(t, s, "host2", "b1", "b2")
 
-	for _, to := range []string{"bob", "b2"} {
-		msgs, err := s.post(ctx, th, wire.PersonPost{ID: "p-" + to, To: to, Text: "use postgres"})
-		if err != nil || len(msgs) != 1 || msgs[0].To != "b2" {
-			t.Fatalf("post to %s: %+v, %v", to, msgs, err)
-		}
+	_, err := s.post(ctx, th, wire.PersonPost{ID: "p1", To: "bob", Text: "use postgres"})
+	if we := refusal(t, err, wire.ErrEnded); len(we.Candidates) != 1 || we.Candidates[0].ID != "b2" {
+		t.Fatalf("candidates %+v, want b2", we.Candidates)
+	}
+	_, err = s.post(ctx, th, wire.PersonPost{ID: "p2", To: "b2", Text: "use postgres"})
+	refusal(t, err, wire.ErrUnknownTo)
+
+	msgs, err := s.post(ctx, th, wire.PersonPost{ID: "p3", Text: "stop"})
+	if err != nil || len(msgs) != 2 || msgs[0].To != "a" || msgs[0].State != wire.StateQueued ||
+		msgs[1].To != "b1" || msgs[1].State != wire.StateFailed || msgs[1].Reason != "the session has ended" {
+		t.Fatalf("post to both: %+v, %v", msgs, err)
+	}
+	if p, err := s.pending(ctx, "host2"); err != nil || len(p) != 0 {
+		t.Fatalf("pending: %+v, %v", p, err)
+	}
+
+	end(t, s, "host1", "a")
+	_, err = s.post(ctx, th, wire.PersonPost{ID: "p4", Text: "stop"})
+	refusal(t, err, wire.ErrEnded)
+	// A post already made is still the same post once its parties have ended.
+	if again, err := s.post(ctx, th, wire.PersonPost{ID: "p3", Text: "stop"}); err != nil || len(again) != 2 {
+		t.Fatalf("repeated post: %+v, %v", again, err)
 	}
 }
 
@@ -402,10 +422,10 @@ func TestAMuteFollowsTheSession(t *testing.T) {
 		t.Fatal("a mute didn't follow bob across a restart")
 	}
 	if _, err := s.send(ctx, "b2", wire.SendRequest{ID: "m1", To: "alice", Text: "x"}); code(t, err) != wire.ErrMuted {
-		t.Errorf("a send from bob's successor: %v, want muted", err)
+		t.Errorf("a send from the restarted bob: %v, want muted", err)
 	}
 	if _, err := s.send(ctx, "a", wire.SendRequest{ID: "m2", To: "bob", Text: "x"}); code(t, err) != wire.ErrMuted {
-		t.Errorf("a send to bob's successor: %v, want muted", err)
+		t.Errorf("a send to the restarted bob: %v, want muted", err)
 	}
 
 	for _, name := range []string{"bob", "host2/bob"} {
@@ -424,7 +444,7 @@ func TestAMuteFollowsTheSession(t *testing.T) {
 		}
 	}
 
-	// Unmuting the live session by ID lets it through, and its successor starts unmuted.
+	// Unmuting the live session by ID lets it through, and the session that restarts it starts unmuted.
 	if err := s.mute(ctx, wire.Mute{Session: "b2", Muted: false}); err != nil {
 		t.Fatal(err)
 	}
