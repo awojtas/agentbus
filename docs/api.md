@@ -292,6 +292,13 @@ host calls `Store.Stats` for the same report from any start time.
   answered once its recipient, or its successor, sends on the thread, and the reply time runs from the ask to that
   first reply. A person's post on the thread doesn't answer it. `replyMedianSeconds` and
   `replyP90Seconds` (nearest rank) are absent when nothing was answered.
+- `delivery` is how long the agents' messages sent in the period and now `delivered` waited to reach
+  a session: `waitMedianSeconds`, `waitP90Seconds` (nearest rank) and `waitLongestSeconds`, all
+  absent when nothing was delivered. A wait runs from when the message was first sent, including for
+  one sent on to a successor, to when the broker first recorded it `delivered`, so it includes the
+  time its recipient was busy or its owner held it. A daemon reporting `delivered` again doesn't
+  lengthen it. `delivery` itself is absent when the broker, or the daemon passing the report on, is
+  from a release before it reported one, and the CLI then prints no `delivery:` line.
 - `personMessages` counts the messages a person posted, apart from the agents': a post to both of a
   thread's sessions is two.
 - `unreached` counts the agents' sends the broker refused because what they named was no live
@@ -411,7 +418,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |
 | `mute <thread>`, `mute --session S` | Mutes a thread, or a session by title, `host/title` or ID. Refused from inside an agent session |
 | `unmute <thread>`, `unmute --session S` | Undoes `mute` |
-| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: asks sent, answered and unanswered, the reply time's median and 90th percentile, messages by state, and a person's posts ([Stats](#stats)). When D reaches before the broker's history starts, the period starts there and a line says so: `history:     since 2026-12-20 12:59; the period before that isn't held`. When any failed, it ends with the `threads --failed` command that lists them |
+| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: asks sent, answered and unanswered, the reply time's median and 90th percentile, how long messages waited to be delivered (median, 90th percentile and longest), messages by state, and a person's posts ([Stats](#stats)). When D reaches before the broker's history starts, the period starts there and a line says so: `history:     since 2026-12-20 12:59; the period before that isn't held`. When any failed, it ends with the `threads --failed` command that lists them |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without

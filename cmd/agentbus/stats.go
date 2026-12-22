@@ -41,6 +41,14 @@ func (c *cli) stats(args []string) int {
 		}
 		fmt.Fprintf(c.stdout, "asks:        %d sent, %d answered, %d unanswered\n", a.Asked, a.Answered, a.Unanswered)
 		fmt.Fprintf(c.stdout, "reply time:  %s\n", replies)
+		if d := st.Delivery; d != nil {
+			delivery := "no deliveries"
+			if m.Delivered > 0 {
+				delivery = fmt.Sprintf("median %s, 90th percentile %s, longest %s",
+					seconds(d.WaitMedianSeconds), seconds(d.WaitP90Seconds), seconds(d.WaitLongestSeconds))
+			}
+			fmt.Fprintf(c.stdout, "delivery:    %s\n", delivery)
+		}
 		fmt.Fprintf(c.stdout, "messages:    %d sent: %d delivered, %d queued, %d held, %d unconfirmed, %d failed, %d muted\n",
 			m.Sent, m.Delivered, m.Queued, m.Held, m.Unconfirmed, m.Failed, m.Muted)
 		unreached := "not reported: the broker or daemon is older than protocol 2.7"
@@ -73,7 +81,7 @@ func period(d time.Duration) string {
 	return seconds(d.Seconds())
 }
 
-// seconds is a reply time as a person reads it: 20s, 1m30s, 2h, or 350ms under a second.
+// seconds is a reply time or a wait as a person reads it: 20s, 1m30s, 2h, or 350ms under a second.
 func seconds(s float64) string {
 	d := time.Duration(s * float64(time.Second))
 	if d < time.Second {

@@ -68,6 +68,13 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 		return st, err
 	}
 
+	waits, err := s.waits(ctx, from)
+	if err != nil {
+		return st, err
+	}
+	st.Delivery = &wire.DeliveryStats{}
+	st.Delivery.WaitMedianSeconds, st.Delivery.WaitP90Seconds, st.Delivery.WaitLongestSeconds = spread(waits)
+
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE person = 1 AND sent >= ?`, from).
 		Scan(&st.PersonMessages); err != nil {
 		return st, err
@@ -132,15 +139,35 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 	}
 	st.Asks.Answered = len(replies)
 	st.Asks.Unanswered = st.Asks.Asked - st.Asks.Answered
-	st.Asks.ReplyMedianSeconds, st.Asks.ReplyP90Seconds = replyTimes(replies)
+	st.Asks.ReplyMedianSeconds, st.Asks.ReplyP90Seconds, _ = spread(replies)
 	return st, nil
 }
 
-// replyTimes is ds' median and 90th percentile (nearest rank), in seconds, or zeros when ds is empty.
-func replyTimes(ds []time.Duration) (median, p90 float64) {
+// waits is how long each of the agents' messages sent since from and now delivered took to arrive.
+func (s *Store) waits(ctx context.Context, from int64) ([]time.Duration, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT updated - sent FROM messages WHERE person = 0 AND sent >= ? AND state = ?`,
+		from, string(wire.StateDelivered))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []time.Duration
+	for rows.Next() {
+		var wait int64
+		if err := rows.Scan(&wait); err != nil {
+			return nil, err
+		}
+		out = append(out, time.Duration(max(wait, 0)))
+	}
+	return out, rows.Err()
+}
+
+// spread is ds' median, 90th percentile (nearest rank) and longest, in seconds, or zeros when ds is
+// empty.
+func spread(ds []time.Duration) (median, p90, longest float64) {
 	n := len(ds)
 	if n == 0 {
-		return 0, 0
+		return 0, 0, 0
 	}
 	sorted := append([]time.Duration(nil), ds...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
@@ -148,5 +175,5 @@ func replyTimes(ds []time.Duration) (median, p90 float64) {
 	if n%2 == 0 {
 		median = (sorted[n/2-1] + sorted[n/2]).Seconds() / 2
 	}
-	return median, sorted[int(math.Ceil(0.9*float64(n)))-1].Seconds()
+	return median, sorted[int(math.Ceil(0.9*float64(n)))-1].Seconds(), sorted[n-1].Seconds()
 }
