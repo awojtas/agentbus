@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"math"
 	"sort"
 	"strconv"
@@ -76,7 +77,8 @@ func (l Limits) resolve() Limits {
 // SetLimits replaces the store's limits. Call it before serving: it isn't safe alongside a send.
 func (s *Store) SetLimits(l Limits) { s.limits = l.resolve() }
 
-// Open opens the database at path, creating it if need be, and migrates it forward.
+// Open opens the database at path, creating it if need be, and migrates it forward. Creating one
+// logs a warning naming path: a broker that expected its database and found none has lost its history.
 func Open(path string) (*Store, error) {
 	if strings.ContainsRune(path, '?') {
 		return nil, fmt.Errorf("broker: database path %q contains '?'", path)
@@ -90,9 +92,13 @@ func Open(path string) (*Store, error) {
 	}
 	s := &Store{db: db, limits: defaultLimits}
 	s.retention.Store(int64(DefaultRetention))
-	if err := s.migrate(); err != nil {
+	created, err := s.migrate()
+	if err != nil {
 		db.Close()
 		return nil, err
+	}
+	if created {
+		slog.Warn("agentbus broker: created a new database, so the broker's history starts now", "path", path)
 	}
 	return s, nil
 }
@@ -106,49 +112,70 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-func (s *Store) migrate() error {
+// migrate brings the schema up to date and reports whether the database was new: it held no schema.
+func (s *Store) migrate() (created bool, err error) {
 	files, err := fs.Glob(migrations, "migrations/*.sql")
 	if err != nil {
-		return err
+		return false, err
 	}
 	sort.Strings(files)
 	for i, f := range files {
 		n, _, _ := strings.Cut(strings.TrimPrefix(f, "migrations/"), "_")
 		if v, err := strconv.Atoi(n); err != nil || v != i+1 {
-			return fmt.Errorf("broker: migration %s is out of sequence", f)
+			return false, fmt.Errorf("broker: migration %s is out of sequence", f)
 		}
 	}
 
 	var current int
 	if err := s.db.QueryRow("PRAGMA user_version").Scan(&current); err != nil {
-		return err
+		return false, err
 	}
 	if current > len(files) {
-		return fmt.Errorf("broker: database schema version %d is newer than this build knows (%d)", current, len(files))
+		return false, fmt.Errorf("broker: database schema version %d is newer than this build knows (%d)", current, len(files))
 	}
 	for v := current + 1; v <= len(files); v++ {
 		body, err := migrations.ReadFile(files[v-1])
 		if err != nil {
-			return err
+			return false, err
 		}
 		tx, err := s.db.Begin()
 		if err != nil {
-			return err
+			return false, err
 		}
 		if _, err := tx.Exec(string(body)); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("broker: migration %s: %w", files[v-1], err)
+			return false, fmt.Errorf("broker: migration %s: %w", files[v-1], err)
 		}
 		// PRAGMA takes no bound parameters; v is this package's own integer.
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
 			tx.Rollback()
-			return err
+			return false, err
 		}
 		if err := tx.Commit(); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	created = current == 0
+	// Kept out of the migration so the row holds this clock's time. A database that predates the
+	// table, or whose migration committed before this ran, holds no time it was created.
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO history (id, started, upgraded) VALUES (1, ?, ?)`, now(), !created); err != nil {
+		return false, err
+	}
+	return created, nil
+}
+
+// history is how far back the database goes: when it was created, or its oldest message if that is
+// earlier, as in a database upgraded to record its start.
+func (s *Store) history(ctx context.Context) (*wire.History, error) {
+	var since int64
+	var h wire.History
+	err := s.db.QueryRowContext(ctx, `SELECT min(started, coalesce((SELECT sent FROM messages ORDER BY seq LIMIT 1), started)),
+		upgraded FROM history`).Scan(&since, &h.Upgraded)
+	if err != nil {
+		return nil, err
+	}
+	h.Since = fromNanos(since)
+	return &h, nil
 }
 
 func refuse(code wire.ErrorCode, format string, args ...any) *wire.Error {

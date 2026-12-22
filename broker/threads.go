@@ -132,7 +132,8 @@ func (s *Store) listing(ctx context.Context, session, before string) (int64, str
 
 // page reads rows of a thread and a message's seq, one more than limit when there is a next page,
 // into a page of the threads' summaries, whose Next is the last listed seq. With at, each
-// summary's Last is the message at that seq rather than the thread's newest.
+// summary's Last is the message at that seq rather than the thread's newest. The page says how far
+// back the broker's history goes, so a short list isn't taken for the whole of it.
 func (s *Store) page(ctx context.Context, rows *sql.Rows, limit int, at bool) (wire.ThreadPage, error) {
 	// The cursor is each seq as listed: read again, a thread that has since moved on would move the
 	// next page back over threads already shown.
@@ -173,7 +174,9 @@ func (s *Store) page(ctx context.Context, rows *sql.Rows, limit int, at bool) (w
 		}
 		page.Threads = append(page.Threads, t)
 	}
-	return page, nil
+	var err error
+	page.History, err = s.history(ctx)
+	return page, err
 }
 
 // summary is thread id as a list shows it. Its reads aren't one transaction, so the retention pass

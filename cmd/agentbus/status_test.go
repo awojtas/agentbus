@@ -37,7 +37,8 @@ func TestStatusOK(t *testing.T) {
 	if r.code != exitOK || r.stderr != "" {
 		t.Fatalf("status = %d %q %q", r.code, r.stdout, r.stderr)
 	}
-	for _, want := range []string{"host1/alice", "host1", "protocol " + wire.ProtocolVersion, "this CLI " + version + ", " + wire.ProtocolVersion} {
+	for _, want := range []string{"host1/alice", "host1", "protocol " + wire.ProtocolVersion, "this CLI " + version + ", " + wire.ProtocolVersion,
+		"broker   reachable, history since " + brokerStart.Local().Format("2006-01-02 15:04") + "\n"} {
 		if !strings.Contains(r.stdout, want) {
 			t.Errorf("status output %q lacks %q", r.stdout, want)
 		}
@@ -54,7 +55,12 @@ func TestStatusJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
 		t.Fatalf("status --json printed %q: %v", r.stdout, err)
 	}
-	want := statusReport{OK: true, Host: "host1", DaemonProtocol: wire.ProtocolVersion, CLIRelease: version, CLIProtocol: wire.ProtocolVersion, Broker: true, Session: "host1/alice"}
+	want := statusReport{OK: true, Host: "host1", DaemonProtocol: wire.ProtocolVersion, CLIRelease: version, CLIProtocol: wire.ProtocolVersion, Broker: true,
+		BrokerHistory: &wire.History{Since: brokerStart}, Session: "host1/alice"}
+	if got.BrokerHistory == nil || !got.BrokerHistory.Since.Equal(brokerStart) {
+		t.Fatalf("status --json history = %+v, want since %v", got.BrokerHistory, brokerStart)
+	}
+	got.BrokerHistory = want.BrokerHistory
 	if got != want {
 		t.Fatalf("status --json = %+v, want %+v", got, want)
 	}

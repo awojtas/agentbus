@@ -15,9 +15,20 @@ import (
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
+// open is a new store whose history starts long before any time a test sets the clock to, so a
+// report over the test's times isn't cut short at the store's creation.
 func open(t *testing.T) *Store {
 	t.Helper()
+	return openAt(t, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// openAt is a new store created at created.
+func openAt(t *testing.T, created time.Time) *Store {
+	t.Helper()
+	was := now
+	now = func() int64 { return created.UnixNano() }
 	s, err := Open(filepath.Join(t.TempDir(), "broker.db"))
+	now = was
 	if err != nil {
 		t.Fatal(err)
 	}

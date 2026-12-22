@@ -148,3 +148,30 @@ func TestStatsPointsAtTheFailedMessages(t *testing.T) {
 		t.Errorf("stats with nothing failed points at the failed list: %q", r.stdout)
 	}
 }
+
+// A period that reaches before the broker's history starts is cut short there, and stats says so.
+func TestStatsSaysWhereTheHistoryStarts(t *testing.T) {
+	held := report
+	held.Since, held.History = brokerStart, &wire.History{Since: brokerStart}
+	startStats(t, &statsDaemon{report: held})
+	start := brokerStart.Local().Format("2006-01-02 15:04")
+	r := runCLI("", personEnv, "stats", "--since", "108h")
+	if want := start + " to " + sent.Local().Format("2006-01-02 15:04") + "\nhistory:     since " + start +
+		"; the period before that isn't held\n"; r.code != exitOK || !strings.HasPrefix(r.stdout, want) {
+		t.Errorf("stats --since 108h = %+v, want it to start %q", r, want)
+	}
+	if r := runCLI("", personEnv, "stats", "--since", "24h"); strings.Contains(r.stdout, "history") {
+		t.Errorf("stats over a period the broker holds = %q, want no history line", r.stdout)
+	}
+
+	held.History.Upgraded = true
+	startStats(t, &statsDaemon{report: held})
+	if r := runCLI("", personEnv, "stats", "--since", "108h"); !strings.Contains(r.stdout, "history:     since "+start+" (its database is older") {
+		t.Errorf("stats from an upgraded database = %q", r.stdout)
+	}
+	r = runCLI("", personEnv, "stats", "--since", "108h", "--json")
+	var st wire.Stats
+	if err := json.Unmarshal([]byte(r.stdout), &st); err != nil || st.History == nil || !st.History.Since.Equal(brokerStart) || !st.History.Upgraded {
+		t.Errorf("stats --json = %q, %v", r.stdout, err)
+	}
+}

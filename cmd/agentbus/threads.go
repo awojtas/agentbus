@@ -67,8 +67,15 @@ func (c *cli) threads(args []string) int {
 			page.Threads = nonNil(page.Threads)
 			return c.printJSON(page)
 		}
+		// What the broker doesn't hold isn't listed, so say how far back the list can go.
+		history := func() {
+			if h := page.History; h != nil {
+				fmt.Fprintf(c.stdout, "history: %s\n", historySince(h))
+			}
+		}
 		if len(page.Threads) == 0 {
 			fmt.Fprintln(c.stdout, "(No threads)")
+			history()
 			return nil
 		}
 		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
@@ -93,6 +100,7 @@ func (c *cli) threads(args []string) int {
 			}
 			fmt.Fprintf(c.stdout, "more: %s --before %s\n", more, page.Next)
 		}
+		history()
 		return nil
 	})
 }
