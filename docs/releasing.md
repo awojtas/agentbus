@@ -6,6 +6,10 @@ Each push to `main` that changes more than docs is the next release: the `Publis
 
 To move a workstation or a host onto a release, see [`upgrading.md`](upgrading.md).
 
+## Where the jobs run
+
+In `Publish`, only `test` runs on the homelab runners, to conserve Actions minutes; the repository variable `RUNNER` moves it (see the comment in `publish.yml`). `test-windows`, `release` and `publish-npm` run on GitHub's. `release` does because the homelab runners send artifact uploads to a cache in the lab, so one lab machine being off stopped releases whose tests had passed. `release` still waits for `test`, so with no homelab runner up, a release waits until one is back or `RUNNER` is changed and the run started again.
+
 ## Version numbers
 
 `scripts/nextversion` picks the tag. A push is the next **major** (`v1.0.0`, then `v2.0.0`) when either:
