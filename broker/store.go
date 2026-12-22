@@ -164,12 +164,15 @@ func (s *Store) migrate() (created bool, err error) {
 	return created, nil
 }
 
-// history is how far back the database goes: when it was created, or its oldest message if that is
-// earlier, as in a database upgraded to record its start.
+// history is how far back the database goes: when it was created, or what it holds from earlier, as
+// a database upgraded to record its start does: its oldest message, or its oldest hour of unreached
+// sends. A new database's oldest hour starts before it was created, so only an upgraded one's counts.
 func (s *Store) history(ctx context.Context) (*wire.History, error) {
 	var since int64
 	var h wire.History
-	err := s.db.QueryRowContext(ctx, `SELECT min(started, coalesce((SELECT sent FROM messages ORDER BY seq LIMIT 1), started)),
+	err := s.db.QueryRowContext(ctx, `SELECT min(started,
+			coalesce((SELECT sent FROM messages ORDER BY seq LIMIT 1), started),
+			CASE WHEN upgraded THEN coalesce((SELECT hour FROM unreached ORDER BY hour LIMIT 1), started) ELSE started END),
 		upgraded FROM history`).Scan(&since, &h.Upgraded)
 	if err != nil {
 		return nil, err

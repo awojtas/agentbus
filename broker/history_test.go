@@ -109,3 +109,33 @@ func TestAnUpgradedDatabaseSaysItsHistoryStartIsInferred(t *testing.T) {
 		t.Errorf("upgrading a database warned: %q", buf.String())
 	}
 }
+
+// An upgraded database's unreached sends from before its oldest message are still held, so its history
+// reaches back to their hour; a new database's history doesn't move back to the hour it was created in.
+func TestAnUpgradedDatabasesHistoryHoldsItsUnreachedSends(t *testing.T) {
+	s := openV015(t)
+	ctx := context.Background()
+	early := v015Day.Add(-3 * time.Hour)
+	if _, err := s.db.Exec(`INSERT INTO unreached (hour, reason, by_role, n) VALUES (?, ?, 0, 2)`,
+		early.UnixNano(), string(wire.ErrUnknownTo)); err != nil {
+		t.Fatal(err)
+	}
+	if h := history(t, s); !h.Since.Equal(early) {
+		t.Errorf("history since %v, want the unreached hour %v", h.Since, early)
+	}
+	s.SetRetention(0)
+	st, err := s.Stats(ctx, early.Add(-24*time.Hour))
+	if err != nil || st.Unreached.UnknownTitle != 2 {
+		t.Errorf("stats = %+v, %v; want the 2 unreached sends counted", st.Unreached, err)
+	}
+
+	created := time.Date(2026, 12, 20, 12, 59, 0, 0, time.UTC)
+	n := openAt(t, created)
+	if _, err := n.db.Exec(`INSERT INTO unreached (hour, reason, by_role, n) VALUES (?, ?, 0, 1)`,
+		created.Truncate(time.Hour).UnixNano(), string(wire.ErrUnknownTo)); err != nil {
+		t.Fatal(err)
+	}
+	if h := history(t, n); !h.Since.Equal(created) {
+		t.Errorf("new database's history since %v, want %v", h.Since, created)
+	}
+}

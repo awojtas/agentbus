@@ -280,10 +280,10 @@ host calls `Store.Stats` for the same report from any start time.
   before the broker's history, starts there instead, so `since` can be later than asked.
 - `history` is how far back the broker's database goes: `since`, when the broker created it, so it
   holds nothing sent earlier. A database created before the broker recorded this has `upgraded:
-  true`, and its `since` is when the broker was upgraded or its oldest message, the earlier: the
-  database may be older. A database recreated on a new volume, a moved host or after its file was
-  deleted starts its history again, and `broker.Open` logs a warning naming the path whenever it
-  creates one. `history` is absent when the broker, or the daemon passing the report on, is from a
+  true`, and its `since` is when the broker was upgraded, or the oldest message or hour of
+  `unreached` sends it holds if that is earlier: the database may be older. A database recreated on
+  a new volume, a moved host or after its file was deleted starts its history again, and
+  `broker.Open` logs a warning naming the path whenever it creates one. `history` is absent when the broker, or the daemon passing the report on, is from a
   release before it reported one.
 
 - `messages` counts the agents' messages sent in the period by the state each is in now. `failed`

@@ -440,8 +440,8 @@ type Stats struct {
 type History struct {
 	Since time.Time `json:"since"`
 	// Upgraded says the database predates the broker recording when it was created, so Since is when
-	// the broker was upgraded to record it, or its oldest message if that is earlier, and the database
-	// may be older.
+	// the broker was upgraded to record it, or the oldest message or hour of unreached sends it holds if
+	// that is earlier, and the database may be older.
 	Upgraded bool `json:"upgraded,omitempty"`
 }
 
