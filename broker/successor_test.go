@@ -201,3 +201,82 @@ func TestAQueuedMessageFollowsItsRecipientsSuccessor(t *testing.T) {
 		t.Fatalf("a message with no successor: %+v", m)
 	}
 }
+
+// A session that was already running beside the one that ended is another worker, not the one that
+// took its place, so neither a reply nor a message already waiting goes to it.
+func TestASessionAlreadyRunningIsntTheSuccessor(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	register(t, s, "dev01", "c", "coordinator-dev01")
+	join(t, s, "dev01", seat("w1", "spammy-943", "spammy-tickets", "engineer"))
+	join(t, s, "dev01", seat("w2", "spammy-891", "spammy-tickets", "engineer"))
+	ask := send(t, s, "w1", wire.SendRequest{ID: "m1", To: "coordinator-dev01", Text: "PR open"})
+	deliver(t, s, "m1")
+	waiting := send(t, s, "c", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "revert it"})
+	end(t, s, "dev01", "w1")
+
+	if err := s.setState(ctx, waiting.ID, wire.StateFailed, "the session has ended"); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := s.message(ctx, waiting.ID); m.State != wire.StateFailed || m.To != "w1" {
+		t.Fatalf("the waiting message after its recipient ended: %+v", m)
+	}
+	_, err := s.send(ctx, "c", wire.SendRequest{ID: "m3", Thread: ask.Thread, Text: "merge it"})
+	we := refusal(t, err, wire.ErrEnded)
+	if got, want := titles(we.Candidates), []string{"dev01/spammy-891"}; !slices.Equal(got, want) {
+		t.Fatalf("candidates %v, want %v", got, want)
+	}
+	if p, err := s.pending(ctx, "dev01"); err != nil || len(p) != 0 {
+		t.Fatalf("pending: %+v, %v", p, err)
+	}
+	// Nor may it speak on the thread as the one that ended.
+	_, err = s.send(ctx, "w2", wire.SendRequest{ID: "m4", Thread: ask.Thread, Text: "x"})
+	refusal(t, err, wire.ErrUnknownThread)
+}
+
+// Workers that share a role run beside each other, so the next one to start takes no one's place,
+// even once it is the only one left.
+func TestAWorkerStartedLaterIsntTheSuccessorOfOneOfSeveral(t *testing.T) {
+	s := open(t)
+	register(t, s, "dev01", "c", "coordinator-dev01")
+	join(t, s, "dev01", seat("w1", "spammy-943", "spammy-tickets", "engineer"))
+	join(t, s, "dev01", seat("w2", "spammy-891", "spammy-tickets", "engineer"))
+	ask := send(t, s, "c", wire.SendRequest{ID: "m1", To: "spammy-943", Text: "x"})
+	end(t, s, "dev01", "w1")
+	end(t, s, "dev01", "w2")
+	join(t, s, "dev01", seat("w3", "spammy-960", "spammy-tickets", "engineer"))
+
+	_, err := s.send(context.Background(), "c", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "x"})
+	refusal(t, err, wire.ErrEnded)
+}
+
+// A session missing from one report and back in the next was first registered when it first was.
+func TestASessionBackAfterAMissedReportIsntTheSuccessor(t *testing.T) {
+	s := open(t)
+	register(t, s, "dev01", "c", "coordinator-dev01")
+	join(t, s, "dev01", seat("w2", "spammy-891", "spammy-tickets", "engineer"))
+	end(t, s, "dev01", "w2")
+	join(t, s, "dev01", seat("w1", "spammy-943", "spammy-tickets", "engineer"))
+	ask := send(t, s, "c", wire.SendRequest{ID: "m1", To: "spammy-943", Text: "x"})
+	end(t, s, "dev01", "w1")
+	join(t, s, "dev01", seat("w2", "spammy-891", "spammy-tickets", "engineer"))
+
+	_, err := s.send(context.Background(), "c", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "x"})
+	refusal(t, err, wire.ErrEnded)
+}
+
+// A database from before first_seen can't say when its sessions started, so none takes a place by role.
+func TestASessionFromBeforeFirstSeenIsntTheSuccessor(t *testing.T) {
+	s := open(t)
+	register(t, s, "dev01", "c", "coordinator-dev01")
+	join(t, s, "dev01", seat("w1", "spammy-943", "spammy-tickets", "engineer"))
+	ask := send(t, s, "c", wire.SendRequest{ID: "m1", To: "spammy-943", Text: "x"})
+	end(t, s, "dev01", "w1")
+	join(t, s, "dev01", seat("w2", "spammy-891", "spammy-tickets", "engineer"))
+	if _, err := s.db.Exec(`UPDATE sessions SET first_seen = 0`); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := s.send(context.Background(), "c", wire.SendRequest{ID: "m2", Thread: ask.Thread, Text: "x"})
+	refusal(t, err, wire.ErrEnded)
+}

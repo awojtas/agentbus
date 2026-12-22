@@ -160,10 +160,15 @@ A party that has ended has a successor: the live session with its host and title
 the one live session on its host, other than the sender, in its group with one of its roles, as a
 seat relaunched under a new title is. Two live sessions with its title are 409 `ambiguous_title`;
 two with its role are no successor, so a message is never guessed onto one of them, and a party with
-no roles has no successor by role. A `send` on a thread whose other party has ended goes to its
-successor, or, with none, is refused with 409 `session_ended` (`/v1/send` above). A message already
-waiting for a party that then ends goes the same way when its daemon reports it `failed`: with a
-successor, the broker sends it on, `queued` to the successor, rather than recording the failure.
+no roles has no successor by role. Nor has a party that shared its role as it ended: if another
+session on its host and in its group with one of its roles was already registered, as with a repo's
+workers, no session takes its place by role, neither that one nor one started later. A session
+registered before the broker recorded when each was first seen counts as already registered.
+
+A `send` on a thread whose other party has ended goes to its successor, or, with none, is refused
+with 409 `session_ended` (`/v1/send` above). A message already waiting for a party that then ends
+goes the same way when its daemon reports it `failed`: with a successor, the broker sends it on,
+`queued` to the successor, rather than recording the failure.
 A successor may `send` on the thread as the party could; a session with only the
 title, on another host, is 404 `unknown_thread`. The thread stays one thread, its `a` and `b`
 unchanged. This matches on what a session claims, as a sender's identity always is

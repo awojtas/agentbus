@@ -540,7 +540,8 @@ func (s *Store) otherParty(ctx context.Context, q querier, sender wire.Session, 
 // and title, or else the one live session on its host, other than sender, in its group with one of
 // its roles, as a seat relaunched under a new title is. It is party itself when party hasn't ended or
 // nothing took its place. Two sessions with the role are no successor, since the message would be
-// a guess between them.
+// a guess between them. Nor is any session by role when party shared its role as it ended, as a
+// repo's workers do: a stop or merge meant for one would act on another's work.
 func (s *Store) successor(ctx context.Context, q querier, party wire.Session, sender string) (wire.Session, error) {
 	if party.Status != wire.StatusGone {
 		return party, nil
@@ -555,7 +556,29 @@ func (s *Store) successor(ctx context.Context, q querier, party wire.Session, se
 	if err != nil || len(seats) != 1 {
 		return party, err
 	}
+	if shared, err := s.sharedRole(ctx, q, party); err != nil || shared {
+		return party, err
+	}
 	return seats[0], nil
+}
+
+// withRole is the condition that a session has one of the roles in a JSON array.
+const withRole = `EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value IN (SELECT value FROM json_each(?)))`
+
+// sharedRole reports whether another session on party's host, in its group with one of its roles,
+// was registered by the last report that had party and has been seen since. Every session that ran
+// beside party as it ended is one, including a live one that a single report missed.
+func (s *Store) sharedRole(ctx context.Context, q querier, party wire.Session) (bool, error) {
+	roles, err := json.Marshal(nonNil(party.Roles))
+	if err != nil {
+		return false, err
+	}
+	ended := party.LastSeen.UnixNano()
+	var shared bool
+	err = q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions
+		WHERE id != ? AND host = ? AND grp = ? AND first_seen <= ? AND last_seen >= ? AND `+withRole+`)`,
+		party.ID, party.Host, party.Group, ended, ended, string(roles)).Scan(&shared)
+	return shared, err
 }
 
 // holders is the live sessions other than sender in party's group that have one of its roles, on
@@ -569,8 +592,7 @@ func (s *Store) holders(ctx context.Context, q querier, party wire.Session, send
 		return nil, err
 	}
 	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
-		WHERE status != ? AND id != ? AND grp = ? AND (? = '' OR host = ?)
-			AND EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value IN (SELECT value FROM json_each(?)))
+		WHERE status != ? AND id != ? AND grp = ? AND (? = '' OR host = ?) AND `+withRole+`
 		ORDER BY host, title, id`, string(wire.StatusGone), sender, party.Group, host, host, string(roles))
 	if err != nil {
 		return nil, err
@@ -920,13 +942,13 @@ func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report
 		// A new session starts as muted as the newest ended one of its host and title, the session it
 		// takes the place of after a restart or /clear, so a person's mute follows the session.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO sessions (id, host, title, grp, roles, harness, status, waiting, last_seen, muted)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT muted FROM sessions
+			INSERT INTO sessions (id, host, title, grp, roles, harness, status, waiting, first_seen, last_seen, muted)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT muted FROM sessions
 				WHERE host = ? AND title = ? AND status = ? AND id != ? ORDER BY last_seen DESC, rowid DESC LIMIT 1), 0))
 			ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
 				roles = excluded.roles, harness = excluded.harness, status = excluded.status,
 				waiting = excluded.waiting, last_seen = excluded.last_seen`,
-			r.ID, host, r.Title, r.Group, string(roles), string(r.Harness), string(r.Status), r.Waiting, t,
+			r.ID, host, r.Title, r.Group, string(roles), string(r.Harness), string(r.Status), r.Waiting, t, t,
 			host, r.Title, string(wire.StatusGone), r.ID)
 		if err != nil {
 			return err
