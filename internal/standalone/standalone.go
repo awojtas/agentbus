@@ -304,6 +304,31 @@ func BrokerJoin(baseURL string) (Join, error) {
 	return j, j.check()
 }
 
+// BackupBroker writes a consistent copy of the standalone broker's database to path, a new file,
+// while the broker runs, and returns the copy's path and how many threads it holds.
+func BackupBroker(ctx context.Context, path string) (string, int, error) {
+	base, err := Dir()
+	if err != nil {
+		return "", 0, err
+	}
+	db := filepath.Join(base, brokerDir, dbFile)
+	if _, err := os.Stat(db); err != nil {
+		return "", 0, fmt.Errorf("no broker database at %s: is this the machine that runs the broker?", db)
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", 0, err
+	}
+	// Open migrates forward as the broker does when it starts; the standalone broker restarts onto
+	// an upgraded binary by itself, so a newer CLI doesn't leave it on a schema it doesn't know for long.
+	store, err := broker.Open(db)
+	if err != nil {
+		return "", 0, err
+	}
+	defer store.Close()
+	threads, err := store.Backup(ctx, path)
+	return path, threads, err
+}
+
 // ServeBroker serves the Broker API on ln over TLS, refusing a request without the broker's secret,
 // until ctx ends. Its database and keys are in the broker folder of Dir. It keeps a thread for keep
 // after its last message (broker.Store.SetRetention); zero keeps everything.

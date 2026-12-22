@@ -196,6 +196,28 @@ its name and expiry don't matter. `agentbus setup` saves the token with the host
 `CODEX_THREAD_ID`, `OPENCODE_SESSION_ID` and `CLAUDE_CODE_MESSAGING_SOCKET` as its identity
 variables. No other command reads the token.
 
+#### Backing up and restoring
+
+`broker.db` is the broker's whole history, in WAL mode, so copying the file alone can miss what is
+still in `broker.db-wal` or catch a write halfway through. `agentbus broker backup <file>`, run as
+the user the broker runs as, writes a consistent copy to `<file>` while the broker keeps serving
+(`Store.Backup`, SQLite's `VACUUM INTO`), readable by that user only, refuses a `<file>` that
+already exists, and prints the
+copy's path and how many threads it holds; `--json` prints `{path, threads}`. When and where to keep
+copies is the host's to decide.
+
+To restore, stop the broker (`systemctl --user stop agentbus-broker`, or on Windows `schtasks /End
+/TN agentbus-broker`), put the copy in place of `broker.db`, delete any `broker.db-wal` and
+`broker.db-shm` beside it, and start it again (`systemctl --user start agentbus-broker`, or
+`schtasks /Run /TN agentbus-broker`). The file is:
+
+- Linux: `~/.config/agentbus/broker/broker.db` (`$XDG_CONFIG_HOME/agentbus/broker/broker.db` when
+  that is set)
+- Windows: `%APPDATA%\agentbus\broker\broker.db`
+
+A copy from an older release opens in a newer one, which migrates it forward; a copy from a newer
+release is refused by an older one.
+
 ### A person's threads
 
 The `threads`, `post` and `mute` routes are for a person watching the agents: a host shows them in
@@ -370,6 +392,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host, release and protocol next to the CLI's (`unknown` for a daemon too old to report its release), the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. `--json` prints one object, `{ok, host, daemonRelease, daemonProtocol, cliRelease, cliProtocol, broker, session, problem}`, without `daemonRelease` when the daemon doesn't report it, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
 | `broker [--listen ADDR] [--keep 90d] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default; the service setup installs runs it. `--keep` is how long it keeps a thread after the thread's last message, in days (`90d`, the default) or as a Go duration (`720h`); a thread quiet that long is removed, and `0` keeps everything. A host embedding the broker sets the period with `Store.SetRetention`. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
+| `broker backup <file>` | Writes a consistent copy of the standalone broker's database to a new file while the broker runs, and prints its path and how many threads it holds ([Backing up and restoring](#backing-up-and-restoring)) |
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted; the service setup installs runs it |
 | `version` | This build's release and the protocol it speaks: `v3.1.0 (protocol 2.8)`. The release is the one the build was stamped with, else the agentbus module's version in the binary's build info, whether agentbus is the binary's own module (`go install …@v3.1.0`) or a host's dependency; `dev` when neither knows. The MCP server reports the same. `--json` prints `{version, protocol}`. Doesn't need the daemon |
 | `threads [--session S] [--limit N] [--before C]`, `threads --failed [--since D] [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted`, and the newest message's sender and first line. A page with more after it ends with the command that gets it. `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line. `--failed` instead lists each agent's message sent in the last D (default `24h`, as for `stats`) that failed, newest first, one line each: thread ID, when it was sent, sender → recipient, why it failed, and its first line; `--json` prints the page, each entry's `last` the failed message |

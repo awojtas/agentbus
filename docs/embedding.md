@@ -31,7 +31,7 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 | Package | Promised |
 |---|---|
-| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Store.SetRetention`, `Store.Stats`, `Limits` |
+| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Backup`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Store.SetRetention`, `Store.Stats`, `Limits` |
 | `daemon` | `Run`, `Config` |
 | `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
 | `local` | `Dir`, `Client`, `Listen`, `ErrNotRunning`, `ErrBlocked`, `ErrLocked` |
@@ -61,6 +61,10 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
   that don't stall a send, and logs what it removed to `slog`'s default logger. Change the period
   with `Store.SetRetention` before `NewServer`; zero keeps everything. The standalone broker takes it
   as `agentbus broker --keep 90d`, which `broker install` carries into the service.
+- Back the file up, if the host wants a copy, with `Store.Backup(ctx, path)`: it writes a consistent
+  copy to a new, user-only file while the broker serves, and returns how many threads the copy holds. Copying
+  the file itself can miss what is still in its `-wal` file. Restore by closing the store, putting the
+  copy in place of the file (and removing any `-wal` and `-shm` beside it), and opening it again.
 - Deploy a new broker before, or with, the daemons that talk to it (see
   [Versions running together](#versions-running-together)).
 
