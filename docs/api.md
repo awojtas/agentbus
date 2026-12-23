@@ -491,7 +491,11 @@ it once per process, and one process holds several sessions, so the plugin learn
 it registers each top-level session as OpenCode reports it, under `AGENTBUS_TITLE` when it is set
 where OpenCode was started, otherwise the name of the session's folder, and unregisters a deleted
 one. Its `shell.env` hook gives each command `OPENCODE_SESSION_ID`, the top-level session's ID even
-in a subagent's session. It long-polls `/v1/deliveries/next` with its
+in a subagent's session. Its `experimental.chat.system.transform` hook adds `instructions.Agent` to
+the system prompt of each request, since OpenCode builds that afresh each time. It adds nothing when
+the prompt already holds the text, in any release's wording, as when a host placed it in OpenCode's
+`AGENTS.md`; in a subagent's session, which would never see a reply; or when OpenCode gives no
+session ID. It long-polls `/v1/deliveries/next` with its
 process's ID and the sessions idle now, which also sets their status (a registered session it leaves
 out is busy). The daemon hands each message to one poll only, and only to one that lists its
 recipient as idle, as the text the other harnesses get. The plugin prompts the session with
@@ -651,7 +655,7 @@ already set up, and prints what it did to each item: `added`, `unchanged`, `skip
 |---|---|
 | Claude Code | A `SessionStart` hook, `agentbus hook claude`, in `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`; the [MCP server](#mcp-server), through `claude mcp add` |
 | Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, replacing the rule an earlier release's setup wrote; a file setup didn't write, or one changed since, is left alone, and `skipped` when it lacks the current rule; the MCP server's table in `config.toml` there |
-| OpenCode | The plugin, as `opencode install` writes it |
+| OpenCode | The plugin, as `opencode install` writes it, which also gives agents [the instructions](#daemon) |
 
 Codex runs a hook only once someone trusts it: at its next start it shows "Hooks need review", and
 "Trust all and continue" trusts them. Trusted hooks run outside Codex's sandbox.
