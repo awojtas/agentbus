@@ -101,6 +101,11 @@ type daemon struct {
 	seen    map[string]time.Time
 	queues  map[string][]wire.Message
 	running map[string]bool
+	// reports is each message's results still to reach the broker, oldest first, with an entry while
+	// sendReports runs for it.
+	reports map[string][]wire.StateUpdate
+	// early is the receipts that came for a message still being delivered, which follow its result.
+	early map[string][]wire.StateUpdate
 	// wg is the loops and deliveries that can report a result.
 	wg sync.WaitGroup
 	// reporting is the results on their way to the broker. A late receipt can bring one at any time,
@@ -138,12 +143,13 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		syncNow: make(chan struct{}, 1), synced: make(chan struct{}),
 		codex: &codex{log: log, poll: codexPoll},
 		seen:  map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
+		reports: map[string][]wire.StateUpdate{}, early: map[string][]wire.StateUpdate{},
 		reportBackoff: time.Second, reportBackoffMax: time.Minute,
 	}
 	d.openCode = newOpenCode(d.requestSync)
 	d.claude = &claude{
 		dir: claudeConfigDir, receiptPath: claudeReceiptPath(dir), log: log,
-		late: d.report, waiting: map[string]chan receipt{},
+		late: d.lateReceipt, waiting: map[string]chan receipt{},
 	}
 	d.retitle()
 
@@ -471,9 +477,6 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 			d.mu.Unlock()
 			continue
 		}
-		d.mu.Lock()
-		d.seen[m.ID] = time.Now()
-		d.mu.Unlock()
 		if st == wire.StateFailed && !d.live(m.To) {
 			// The broker learns of the end now rather than at the next sync, so once the sender hears
 			// of the failure, a reply on the thread is refused rather than queued to fail as well.
@@ -481,8 +484,36 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 				d.log.Warn("agentbus: reporting an ended session to the broker", "id", m.To, "err", err)
 			}
 		}
-		d.report(m.ID, st, reason)
+		d.delivered(m.ID, st, reason)
 	}
+}
+
+// delivered reports the result of a message's delivery, then any receipts that overtook it.
+func (d *daemon) delivered(id string, st wire.State, reason string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.seen[id] = time.Now()
+	d.reportLocked(id, wire.StateUpdate{State: st, Reason: reason})
+	for _, u := range d.early[id] {
+		d.reportLocked(id, u)
+	}
+	delete(d.early, id)
+}
+
+// lateReceipt reports a receipt its delivery didn't take, once the delivery's own result has been.
+func (d *daemon) lateReceipt(id string, st wire.State, reason string) {
+	if isNotice(id) {
+		// The broker never had it.
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	u := wire.StateUpdate{State: st, Reason: reason}
+	if t, ok := d.seen[id]; ok && t.IsZero() {
+		d.early[id] = append(d.early[id], u)
+		return
+	}
+	d.reportLocked(id, u)
 }
 
 // live reports whether the session id is registered or listed here and hasn't ended.
@@ -546,57 +577,74 @@ func (d *daemon) finishReports() {
 	d.reporting.Wait()
 }
 
-// report records a delivery result at the broker, retrying until the broker takes or refuses it, or
-// a stopping daemon's time runs out: the result is what keeps the broker from handing the message
-// out again.
-func (d *daemon) report(id string, st wire.State, reason string) {
-	if isNotice(id) {
-		// A late Claude Code receipt for a notice, which the broker never had.
-		return
-	}
-	d.mu.Lock()
+// reportLocked queues a delivery result for the broker. A message's results go one at a time, in
+// order, since the broker keeps the last it is given.
+func (d *daemon) reportLocked(id string, u wire.StateUpdate) {
 	if d.reportsDone {
-		d.mu.Unlock()
-		d.log.Error("agentbus: a delivery result came after the daemon stopped reporting", "id", id, "state", st)
+		d.log.Error("agentbus: a delivery result came after the daemon stopped reporting", "id", id, "state", u.State)
 		return
 	}
-	d.reporting.Add(1)
-	d.mu.Unlock()
-	go func() {
-		defer d.reporting.Done()
-		backoff := d.reportBackoff
-		stopping := d.ctx.Done()
-		for first := true; ; first = false {
-			ctx, cancel := context.WithTimeout(d.reportCtx, 10*time.Second)
-			err := d.cfg.Broker.SetState(ctx, id, wire.StateUpdate{State: st, Reason: reason})
-			cancel()
-			if err == nil {
-				return
-			}
-			if refused(err) {
-				d.log.Warn("agentbus: broker refused a delivery result", "id", id, "state", st, "err", err)
-				return
-			}
-			if first {
-				d.log.Warn("agentbus: retrying a delivery result the broker didn't take", "id", id, "state", st, "err", err)
-			}
-			t := time.NewTimer(backoff)
-			select {
-			case <-t.C:
-				backoff = min(backoff*2, d.reportBackoffMax)
-			case <-stopping:
-				// The backoff may be longer than the time left, so try now and back off afresh.
-				stopping = nil
-				backoff = d.reportBackoff
-			case <-d.reportCtx.Done():
-			}
-			t.Stop()
-			if d.reportCtx.Err() != nil {
-				d.log.Error("agentbus: daemon stopped before a delivery result reached the broker", "id", id, "state", st, "err", err)
-				return
-			}
+	q, sending := d.reports[id]
+	d.reports[id] = append(q, u)
+	if !sending {
+		d.reporting.Add(1)
+		go d.sendReports(id)
+	}
+}
+
+// sendReports sends message id's results to the broker until none is left.
+func (d *daemon) sendReports(id string) {
+	defer d.reporting.Done()
+	for {
+		d.mu.Lock()
+		q := d.reports[id]
+		if len(q) == 0 {
+			delete(d.reports, id)
+			d.mu.Unlock()
+			return
 		}
-	}()
+		d.reports[id] = q[1:]
+		d.mu.Unlock()
+		d.sendReport(id, q[0])
+	}
+}
+
+// sendReport records a delivery result at the broker, retrying until the broker takes or refuses it,
+// or a stopping daemon's time runs out: the result is what keeps the broker from handing the message
+// out again.
+func (d *daemon) sendReport(id string, u wire.StateUpdate) {
+	backoff := d.reportBackoff
+	stopping := d.ctx.Done()
+	for first := true; ; first = false {
+		ctx, cancel := context.WithTimeout(d.reportCtx, 10*time.Second)
+		err := d.cfg.Broker.SetState(ctx, id, u)
+		cancel()
+		if err == nil {
+			return
+		}
+		if refused(err) {
+			d.log.Warn("agentbus: broker refused a delivery result", "id", id, "state", u.State, "err", err)
+			return
+		}
+		if first {
+			d.log.Warn("agentbus: retrying a delivery result the broker didn't take", "id", id, "state", u.State, "err", err)
+		}
+		t := time.NewTimer(backoff)
+		select {
+		case <-t.C:
+			backoff = min(backoff*2, d.reportBackoffMax)
+		case <-stopping:
+			// The backoff may be longer than the time left, so try now and back off afresh.
+			stopping = nil
+			backoff = d.reportBackoff
+		case <-d.reportCtx.Done():
+		}
+		t.Stop()
+		if d.reportCtx.Err() != nil {
+			d.log.Error("agentbus: daemon stopped before a delivery result reached the broker", "id", id, "state", u.State, "err", err)
+			return
+		}
+	}
 }
 
 // refused reports whether the broker turned a request down rather than failing to answer it: a

@@ -427,8 +427,10 @@ before the first report, so a restarted daemon knows its discovered sessions fir
 Delivery: the daemon long-polls `pending` and keeps one queue per recipient, delivering in order and
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
 until the broker takes or refuses it, or the daemon has stopped; an `internal` error or a non-JSON answer
-from something in front of the broker is retried, not taken as a refusal. A message is remembered for
-an hour so a poll answered before its result landed doesn't deliver it twice.
+from something in front of the broker is retried, not taken as a refusal. A message's results go one
+at a time, in the order they came, so a `held` that had to be retried never replaces the outcome after
+it. A message is remembered for an hour so a poll answered before its result landed doesn't deliver
+it twice.
 
 The recipient reads a message as one header line, then its text. From an agent, and from a person:
 

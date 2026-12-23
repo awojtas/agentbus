@@ -39,7 +39,8 @@ type claude struct {
 	// only to the process that sent the message, so the sender and this listener share a process.
 	receiptPath string
 	log         *slog.Logger
-	// late gets a receipt that arrives after its delivery returned: a held message's outcome.
+	// late gets a receipt its delivery didn't return, such as a held message's outcome. It can come
+	// before the delivery has returned.
 	late func(id string, st wire.State, reason string)
 
 	mu      sync.Mutex
@@ -112,18 +113,24 @@ func (c *claude) readReceipts(conn net.Conn) {
 		if json.Unmarshal(sc.Bytes(), &r) != nil || r.Type != "control" || r.Action != "peer_message_status" || r.Orig == "" {
 			continue
 		}
-		c.mu.Lock()
-		ch, ok := c.waiting[r.Orig]
-		c.mu.Unlock()
-		if ok {
-			select {
-			case ch <- r:
-				continue
-			default:
-			}
+		if c.take(r) {
+			continue
 		}
 		st, reason := receiptState(r)
 		c.late(r.Orig, st, reason)
+	}
+}
+
+// take hands r to the delivery waiting for it, and reports whether one was. Sending under mu keeps
+// a receipt from reaching a delivery that has stopped looking.
+func (c *claude) take(r receipt) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case c.waiting[r.Orig] <- r:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -199,6 +206,13 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 		c.mu.Lock()
 		delete(c.waiting, m.ID)
 		c.mu.Unlock()
+		// One taken since this last looked would otherwise be lost.
+		select {
+		case r := <-ch:
+			st, reason := receiptState(r)
+			c.late(m.ID, st, reason)
+		default:
+		}
 	}()
 
 	const stopped = "the daemon stopped before Claude Code answered"

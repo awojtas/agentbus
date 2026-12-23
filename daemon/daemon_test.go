@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,20 @@ type fakeClaude struct {
 
 	mu       sync.Mutex
 	receipts []string
+	// from and id are the last message's receipt socket and ID.
+	from, id string
+}
+
+// shortReceiptWait is claudeReceiptWait in tests, most of which send no receipt and so wait it out.
+const shortReceiptWait = 300 * time.Millisecond
+
+func init() { claudeReceiptWait = shortReceiptWait }
+
+// longReceiptWait gives a receipt all the time it needs on a loaded machine. A test whose first
+// receipt matters calls it before starting a daemon.
+func longReceiptWait(t *testing.T) {
+	claudeReceiptWait = time.Minute
+	t.Cleanup(func() { claudeReceiptWait = shortReceiptWait })
 }
 
 func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
@@ -120,20 +135,29 @@ func (f *fakeClaude) serve(conn net.Conn) {
 	}
 	f.mu.Lock()
 	receipts := f.receipts
+	f.from, _ = lines[1]["from"].(string)
+	f.id, _ = lines[1]["msg_id"].(string)
 	f.mu.Unlock()
-	from, _ := lines[1]["from"].(string)
-	id, _ := lines[1]["msg_id"].(string)
 	for _, st := range receipts {
-		time.Sleep(50 * time.Millisecond)
-		c, err := net.Dial("unix", strings.TrimPrefix(from, "uds:"))
-		if err != nil {
-			f.t.Errorf("dial the receipt socket %q: %v", from, err)
-			return
-		}
-		json.NewEncoder(c).Encode(map[string]any{"type": "control", "action": "peer_message_status",
-			"status": st, "reason": "because " + st, "orig_msg_id": id, "msgV": 1})
-		c.Close()
+		f.receipt(st)
 	}
+}
+
+// receipt sends a receipt for the last message, and returns once the daemon has read it.
+func (f *fakeClaude) receipt(st string) {
+	f.mu.Lock()
+	from, id := f.from, f.id
+	f.mu.Unlock()
+	c, err := net.Dial("unix", strings.TrimPrefix(from, "uds:"))
+	if err != nil {
+		f.t.Errorf("dial the receipt socket %q: %v", from, err)
+		return
+	}
+	defer c.Close()
+	json.NewEncoder(c).Encode(map[string]any{"type": "control", "action": "peer_message_status",
+		"status": st, "reason": "because " + st, "orig_msg_id": id, "msgV": 1})
+	c.(*net.UnixConn).CloseWrite()
+	io.Copy(io.Discard, c)
 }
 
 type harness struct {
@@ -165,7 +189,6 @@ func startWith(t *testing.T, discover func(context.Context) ([]wire.Registration
 // startFronted starts a daemon as startWith does, with front, when not nil, in front of the broker.
 func startFronted(t *testing.T, discover func(context.Context) ([]wire.Registration, error), front func(http.Handler) http.Handler) *harness {
 	t.Helper()
-	claudeReceiptWait = 300 * time.Millisecond
 	// The daemon's directory is where endpoint.Dir finds it, so a client that finds it the same way,
 	// as the OpenCode plugin does, reaches it.
 	rt := shortDir(t)
@@ -279,8 +302,9 @@ func TestDeliversToAnIdleClaudeSession(t *testing.T) {
 }
 
 func TestHeldMessageReportsItsOutcome(t *testing.T) {
+	longReceiptWait(t)
 	h := start(t)
-	h.claude.answerWith("held", "delivered")
+	h.claude.answerWith("held")
 	m, err := h.send("m1", "recv", "hi")
 	if err != nil {
 		t.Fatal(err)
@@ -288,10 +312,84 @@ func TestHeldMessageReportsItsOutcome(t *testing.T) {
 	if m.State != wire.StateHeld || m.Reason != "because held" {
 		t.Fatalf("state = %s (%q), want held", m.State, m.Reason)
 	}
+	h.claude.receipt("delivered")
 	h.waitState(t, "m1", wire.StateDelivered)
 }
 
+// The broker keeps the last state it is given, so a held report it didn't take at first mustn't
+// reach it after the outcome that followed.
+func TestAHeldReportRetriedDoesNotOverwriteTheOutcome(t *testing.T) {
+	longReceiptWait(t)
+	var mu sync.Mutex
+	var took []wire.State
+	refusedHeld := false
+	h := startFronted(t, nil, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/state") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			var u wire.StateUpdate
+			json.Unmarshal(body, &u)
+			mu.Lock()
+			defer mu.Unlock()
+			if u.State == wire.StateHeld && !refusedHeld {
+				refusedHeld = true
+				http.Error(w, "bad gateway", http.StatusBadGateway)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			next.ServeHTTP(w, r)
+			took = append(took, u.State)
+		})
+	})
+	h.claude.answerWith("held", "delivered")
+	if _, err := h.send("m1", "recv", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		got := slices.Clone(took)
+		mu.Unlock()
+		if len(got) == 2 {
+			if want := []wire.State{wire.StateHeld, wire.StateDelivered}; !slices.Equal(got, want) {
+				t.Fatalf("the broker took %v, want %v", got, want)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the broker took %v, want two reports", got)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	h.waitState(t, "m1", wire.StateDelivered)
+}
+
+// The session's owner can answer before the delivery that was held has reported that it was.
+func TestAReceiptThatOvertakesItsDeliveryIsReportedAfterIt(t *testing.T) {
+	took := make(chan wire.State, 2)
+	bs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var u wire.StateUpdate
+		json.NewDecoder(r.Body).Decode(&u)
+		took <- u.State
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer bs.Close()
+	d, _ := bareDaemon(t)
+	d.reportCtx, d.cfg.Broker = context.Background(), client.NewBroker(bs.Client(), bs.URL, "")
+	d.seen["m1"] = time.Time{}
+	d.lateReceipt("m1", wire.StateDelivered, "")
+	d.delivered("m1", wire.StateHeld, "")
+	d.reporting.Wait()
+	if first, second := <-took, <-took; first != wire.StateHeld || second != wire.StateDelivered {
+		t.Fatalf("the broker took %s then %s, want held then delivered", first, second)
+	}
+}
+
 func TestDeniedMessageFails(t *testing.T) {
+	longReceiptWait(t)
 	h := start(t)
 	h.claude.answerWith("held", "denied")
 	if _, err := h.send("m1", "recv", "hi"); err != nil {
@@ -442,6 +540,9 @@ func reportTo(t *testing.T, answer func(attempt int, w http.ResponseWriter)) (d 
 	d = &daemon{
 		ctx: ctx, reportCtx: reportCtx, cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")},
 		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		seen:          map[string]time.Time{},
+		reports:       map[string][]wire.StateUpdate{},
+		early:         map[string][]wire.StateUpdate{},
 		reportBackoff: time.Millisecond, reportBackoffMax: 5 * time.Millisecond,
 	}
 	return d, stop, giveUp, attempts
@@ -462,7 +563,7 @@ func TestReportRetriesUntilTheBrokerTakesIt(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})
-	d.report("m1", wire.StateDelivered, "")
+	d.delivered("m1", wire.StateDelivered, "")
 	deadline := time.After(10 * time.Second)
 	for {
 		select {
@@ -486,7 +587,7 @@ func TestReportStopsWhenTheBrokerRefuses(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrNotFound, Message: "no such message"})
 	})
-	d.report("m1", wire.StateDelivered, "")
+	d.delivered("m1", wire.StateDelivered, "")
 	<-attempts
 	select {
 	case i := <-attempts:
@@ -502,7 +603,7 @@ func TestReportOutlivesTheDaemonUntilItsTimeIsUp(t *testing.T) {
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 	})
 	d.reportBackoff, d.reportBackoffMax = time.Hour, time.Hour
-	d.report("m1", wire.StateDelivered, "")
+	d.delivered("m1", wire.StateDelivered, "")
 	<-attempts
 	stop()
 	select {
@@ -517,7 +618,7 @@ func TestReportOutlivesTheDaemonUntilItsTimeIsUp(t *testing.T) {
 		t.Fatalf("attempt %d after the time to report ran out", i)
 	case <-time.After(50 * time.Millisecond):
 	}
-	d.report("m2", wire.StateDelivered, "")
+	d.delivered("m2", wire.StateDelivered, "")
 	select {
 	case i := <-attempts:
 		t.Fatalf("attempt %d for a result that came after the daemon finished reporting", i)
@@ -563,12 +664,8 @@ func (h *harness) gotOnly(t *testing.T, id string) {
 }
 
 func TestRestartInTheReceiptWaitDeliversOnce(t *testing.T) {
+	longReceiptWait(t)
 	h := start(t)
-	// Set between daemons, since a running one reads it.
-	h.stop()
-	claudeReceiptWait = time.Minute
-	h.restart()
-	h.waitListed(t, "recv")
 	sent := h.sendAsync(t, "m1", "recv", "hi")
 	h.gotOnly(t, "m1")
 	h.stop()
@@ -579,7 +676,8 @@ func TestRestartInTheReceiptWaitDeliversOnce(t *testing.T) {
 		t.Errorf("send answered %s, want unconfirmed", m.State)
 	}
 
-	claudeReceiptWait = 300 * time.Millisecond
+	// Set between daemons, since a running one reads it.
+	claudeReceiptWait = shortReceiptWait
 	h.restart()
 	h.waitListed(t, "recv")
 	if _, err := h.send("m2", "recv", "again"); err != nil {
