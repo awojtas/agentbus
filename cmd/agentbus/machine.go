@@ -261,9 +261,10 @@ func saveBrokerChoices(b brokerChoices) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// setupUndo removes what setup installed: the harnesses' set-up, the services, the join and the
-// broker's remembered flags. It
-// keeps the broker's keys, so a broker set up again takes the tokens workstations already hold.
+// setupUndo removes what setup installed: the harnesses' set-up, the services and the join. It
+// keeps the broker's keys, so a broker set up again takes the tokens workstations already hold, and
+// its messages. While there are messages it keeps the broker's remembered flags too: set up again
+// without its --keep, the broker would prune them to the default retention at once.
 func (c *cli) setupUndo() int {
 	steps, err := undoHarnesses()
 	for _, command := range []string{"daemon", "broker"} {
@@ -274,18 +275,37 @@ func (c *cli) setupUndo() int {
 	if lerr := standalone.Leave(); lerr != nil {
 		err = errors.Join(err, lerr)
 	}
-	if path, perr := brokerChoicesPath(); perr != nil {
-		err = errors.Join(err, perr)
-	} else if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-		err = errors.Join(err, rerr)
+	dir, db, keys, kerr := standalone.KeptBroker()
+	if kerr != nil {
+		err = errors.Join(err, kerr)
+	} else if !db {
+		if path, perr := brokerChoicesPath(); perr != nil {
+			err = errors.Join(err, perr)
+		} else if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			err = errors.Join(err, rerr)
+		}
 	}
+	out := c.stdout
 	if c.json {
+		out = c.stderr // standard output is the steps, kept parseable
 		if perr := c.printJSON(nonNil(steps)); perr != nil {
 			return c.refuse("setup", perr)
 		}
 	} else {
 		c.printSteps(steps, true)
 		fmt.Fprintln(c.stdout, "Stopped and removed the daemon and broker services, if they were installed, and left the broker.")
+	}
+	var kept string
+	switch {
+	case db && keys:
+		kept = "messages and secret"
+	case db:
+		kept = "messages"
+	case keys:
+		kept = "secret"
+	}
+	if kept != "" {
+		fmt.Fprintf(out, "Kept the broker's %s in %s; `agentbus setup broker` uses them again.\n", kept, dir)
 	}
 	if err != nil {
 		return c.refuse("setup", err)

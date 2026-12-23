@@ -26,7 +26,7 @@ const maxHookInput = 64 << 10
 // nothing ([Setup](docs/api.md#setup)).
 func (c *cli) setupCmd(args []string) int {
 	fs := c.flags("setup", "[broker [--keep 90d] [--url URL] | workstation <token>] [--host NAME] [--undo]")
-	undo := fs.Bool("undo", false, "remove everything setup installed")
+	undo := fs.Bool("undo", false, "remove what setup installed, keeping the broker's messages and secret")
 	pubURL := fs.String("url", "", fmt.Sprintf("for a broker, the URL workstations reach it at (default https://<this machine's name>:%d)", standalone.Port))
 	keep := keepFlag(broker.DefaultRetention)
 	fs.Var(&keep, "keep", "for a broker, "+keepUsage)

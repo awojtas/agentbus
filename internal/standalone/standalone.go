@@ -304,6 +304,31 @@ func BrokerJoin(baseURL string) (Join, error) {
 	return j, j.check()
 }
 
+// KeptBroker is the broker's folder and which of its database and keys it holds, whether or not a
+// broker is set up. It makes neither the folder nor the keys.
+func KeptBroker() (dir string, db, keys bool, err error) {
+	base, err := Dir()
+	if err != nil {
+		return "", false, false, err
+	}
+	dir = filepath.Join(base, brokerDir)
+	if db, err = exists(filepath.Join(dir, dbFile)); err != nil {
+		return "", false, false, err
+	}
+	if keys, err = exists(filepath.Join(dir, keysFile)); err != nil {
+		return "", false, false, err
+	}
+	return dir, db, keys, nil
+}
+
+func exists(path string) (bool, error) {
+	_, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // BackupBroker writes a consistent copy of the standalone broker's database to path, a new file,
 // while the broker runs, and returns the copy's path and how many threads it holds.
 func BackupBroker(ctx context.Context, path string) (string, int, error) {

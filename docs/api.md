@@ -532,7 +532,12 @@ A broker's setup runs the broker with `--keep` when it is given one, and ends wi
 workstations, `https://<this machine's name>:7300` unless `--url` says otherwise. It keeps `--keep`
 and `--url` in `broker-setup.json` in the configuration folder, so a later setup without them uses
 them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses}`.
-`--undo` removes the harnesses' set-up, both services and the join, and keeps the broker's keys.
+Going back to the default retention takes `--keep 90d`.
+
+`--undo` removes the harnesses' set-up, both services and the join. It keeps the `broker` folder,
+which holds the broker's messages and keys, and prints its path when either is there, on standard
+error with `--json`. While `broker.db` is there it also keeps `broker-setup.json`: a broker set up
+again without its `--keep` would prune the history to the default 90 days at once.
 
 ### Upgrades
 
