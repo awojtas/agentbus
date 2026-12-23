@@ -296,7 +296,11 @@ func (c *cli) list(args []string) int {
 			if s.Host == cfg.Host && s.ID == me {
 				you = "\t(you)"
 			}
-			line := fmt.Sprintf("%s/%s\t%s\t%s", s.Host, s.Title, s.Harness, s.Status)
+			status := string(s.Status)
+			if s.Unheard {
+				status += ", not heard from since " + s.LastSeen.Local().Format("2006-01-02 15:04")
+			}
+			line := fmt.Sprintf("%s/%s\t%s\t%s", s.Host, s.Title, s.Harness, status)
 			if s.Group != "" || len(s.Roles) > 0 || you != "" || s.Purpose != "" {
 				line += "\t" + s.Group + "\t" + strings.Join(s.Roles, ",")
 			}

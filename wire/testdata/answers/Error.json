@@ -15,6 +15,7 @@
       "status": "sessionstatus",
       "waiting": true,
       "lastSeen": "2026-01-02T03:04:05Z",
+      "unheard": true,
       "muted": true
     }
   ]

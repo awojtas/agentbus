@@ -188,6 +188,8 @@ existing version's.
 
 #### Protocol history
 
+- **Unchanged at 2.11**: `unheard` in a listed session: its workstation has stopped reporting. Only
+  answers carry it; an older broker or daemon leaves it out.
 - **Unchanged at 2.10**: a session that has ended has no successor, by title or role. A reply to it is
   always 409 `session_ended`, whose `candidates` also has the live session with its host and title,
   and a message waiting for it fails. No request or answer changed shape.

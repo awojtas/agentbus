@@ -76,6 +76,9 @@ type Session struct {
 	// Code says so; another harness's session is only busy.
 	Waiting  bool      `json:"waiting,omitempty"`
 	LastSeen time.Time `json:"lastSeen"`
+	// Unheard is a session that hasn't ended but whose host has stopped reporting, so Status is only
+	// what it last was. The broker sets it, since LastSeen is by the broker's clock.
+	Unheard bool `json:"unheard,omitempty"`
 	// Muted is a session a person has muted: it can't send, and no other session can send to it.
 	Muted bool `json:"muted,omitempty"`
 }
