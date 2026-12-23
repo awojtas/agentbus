@@ -79,13 +79,15 @@ func TestRetentionKeepsAThreadWithAMessageStillWaiting(t *testing.T) {
 		threads = append(threads, m.Thread)
 	}
 	prune(t, s, start.Add(200*day))
-	for i, st := range []wire.State{wire.StateQueued, wire.StateHeld, wire.StateUnconfirmed} {
+	for i, st := range []wire.State{wire.StateQueued, wire.StateHeld} {
 		if !hasThread(t, s, threads[i]) {
 			t.Errorf("an old thread with a %s message was removed", st)
 		}
 	}
-	if hasThread(t, s, threads[3]) {
-		t.Errorf("an old thread whose message failed is still kept")
+	for i, st := range []wire.State{wire.StateUnconfirmed, wire.StateFailed} {
+		if hasThread(t, s, threads[2+i]) {
+			t.Errorf("an old thread whose message is %s is still kept", st)
+		}
 	}
 }
 

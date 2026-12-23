@@ -663,12 +663,24 @@ func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, e
 
 // setState records a message's delivery state and the reason for it. A daemon can report a state
 // again, as when the broker's answer was lost, so updated stays when the message first reached it:
-// Stats counts a delivered message's wait to then.
+// Stats counts a delivered message's wait to then. One reported held after its recipient ended, as
+// when the report was retried, is stored as settleHeld leaves it.
 func (s *Store) setState(ctx context.Context, id string, st wire.State, reason string) error {
 	switch st {
 	case wire.StateQueued, wire.StateDelivered, wire.StateHeld, wire.StateFailed, wire.StateUnconfirmed:
 	default:
 		return refuse(wire.ErrBadRequest, "unknown state %q", st)
+	}
+	if st == wire.StateHeld {
+		// Should the recipient end between this and the update, the next report from any host settles it.
+		var ended bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages m JOIN sessions s ON s.id = m.to_id
+			WHERE m.id = ? AND s.status = ?)`, id, string(wire.StatusGone)).Scan(&ended); err != nil {
+			return err
+		}
+		if ended {
+			st, reason = wire.StateUnconfirmed, heldEndedReason
+		}
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE messages SET state = ?1, reason = ?2,
 		updated = CASE WHEN state = ?1 THEN updated ELSE ?3 END WHERE id = ?4`, string(st), reason, now(), id)
@@ -681,6 +693,19 @@ func (s *Store) setState(ctx context.Context, id string, st wire.State, reason s
 		return refuse(wire.ErrNotFound, "no message %q", id)
 	}
 	return nil
+}
+
+// heldEndedReason is why a held message whose recipient ended is unconfirmed.
+const heldEndedReason = "the session ended while the message was held for its owner's approval, so whether it was approved isn't known"
+
+// settleHeld makes each message held for a session that has ended unconfirmed, and returns how many
+// it settled: nobody can approve one now. It isn't failed, since the receipt of an approval goes only
+// to the daemon process that delivered the message, so one approved after that daemon restarted
+// still reads held.
+func (s *Store) settleHeld(ctx context.Context) (int, error) {
+	return affected(s.db.ExecContext(ctx, `UPDATE messages SET state = ?, reason = ?, updated = ?
+		WHERE state = ? AND to_id IN (SELECT id FROM sessions WHERE status = ?)`,
+		string(wire.StateUnconfirmed), heldEndedReason, now(), string(wire.StateHeld), string(wire.StatusGone)))
 }
 
 // pending lists the queued messages for sessions on host, oldest first.

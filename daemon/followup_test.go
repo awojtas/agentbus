@@ -161,6 +161,35 @@ func TestDeniedAfterHeldGivesANotice(t *testing.T) {
 	}
 }
 
+// Nobody can approve a held message once its session has ended, so its sender hears that instead.
+func TestHeldMessageWhoseRecipientEndsGivesOneNotice(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	old := syncEvery
+	syncEvery = 50 * time.Millisecond
+	t.Cleanup(func() { syncEvery = old })
+	h := start(t)
+	alice := h.alice(t)
+	h.claude.answerWith("held")
+	if m := h.sendFrom(t, alice, "m1", "recv"); m.State != wire.StateHeld {
+		t.Fatalf("state = %s, want held", m.State)
+	}
+	h.claude.end()
+	d, ok := h.nextWithin(t, 5*time.Second, alice)
+	if !ok {
+		t.Fatal("no notice")
+	}
+	for _, want := range []string{"[agentbus notice", "couldn't confirm", "h1/recv", "isn't known"} {
+		if !strings.Contains(d.Text, want) {
+			t.Errorf("notice lacks %q:\n%s", want, d.Text)
+		}
+	}
+	h.result(t, wire.DeliveryResult{ID: d.ID, State: wire.StateDelivered})
+	if again, ok := h.nextWithin(t, time.Second, alice); ok {
+		t.Fatalf("a second notice: %+v", again)
+	}
+}
+
 // records keeps the log records above debug.
 type records struct {
 	mu   sync.Mutex
