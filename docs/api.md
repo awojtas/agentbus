@@ -73,7 +73,9 @@ Sessions the host lists (`Config.Discover`) are taken as titled.
 
 A registration's `group` and `roles` are the host's or the session's to choose, such as the project
 and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRoles` roles, each 1 to
-`wire.MaxName` bytes, as its ID, title and group are at most `wire.MaxName`; more is 400 `bad_request`.
+`wire.MaxName` bytes, as its ID, title and group are at most `wire.MaxName`; more is 400 `bad_request`. Its optional
+`purpose` says what it is working on, in one printable line of at most `wire.MaxName`, for an agent
+choosing whom to message; every session can read it, as it can a title.
 
 `/v1/send`:
 
@@ -408,12 +410,12 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 
 | Command | Does |
 |---|---|
-| `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
+| `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`, then its purpose if it has one. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. One that answers `queued` prints [why](#a-queued-send) on a second line |
 | `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). The line it prints ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
 | `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One that answers `queued` prints [why](#a-queued-send) on a second line |
 | `inbox [--limit N]` | The caller's recent messages and their states |
-| `register --harness H [--title T] [--group G] [--role R]... [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
+| `register --harness H [--title T] [--group G] [--role R]... [--purpose P] [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
 | `mcp` | Serves `list`, `send`, `reply` and `inbox` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `setup`, `setup broker [--keep 90d] [--url URL]`, `setup workstation <token>`, `setup --undo` | Sets this machine up as the broker or a workstation, doing only what isn't done yet, or with `--undo` removes everything it set up ([Setup](#setup)) |

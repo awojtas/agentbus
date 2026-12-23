@@ -328,7 +328,7 @@ func (d *daemon) sync(ctx context.Context) error {
 			continue
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st, Waiting: waiting,
+			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Purpose: r.Purpose, Harness: r.Harness, Status: st, Waiting: waiting,
 		})
 	}
 	if _, err := d.reg.remove(gone...); err != nil {
@@ -341,7 +341,7 @@ func (d *daemon) sync(ctx context.Context) error {
 			st = wire.StatusIdle
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Harness: r.Harness, Status: st, Waiting: waiting,
+			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Purpose: r.Purpose, Harness: r.Harness, Status: st, Waiting: waiting,
 		})
 	}
 	return d.cfg.Broker.Sync(ctx, d.cfg.Host, reports)

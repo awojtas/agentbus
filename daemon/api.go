@@ -69,7 +69,7 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// shouldn't wait on the broker.
 	d.requestSync()
 	httpx.JSON(w, http.StatusOK, wire.Session{
-		ID: reg.ID, Host: d.cfg.Host, Title: reg.Title, Group: reg.Group, Roles: reg.Roles, Harness: reg.Harness,
+		ID: reg.ID, Host: d.cfg.Host, Title: reg.Title, Group: reg.Group, Roles: reg.Roles, Purpose: reg.Purpose, Harness: reg.Harness,
 		Status: d.status(reg), LastSeen: time.Now().UTC(),
 	})
 }
@@ -85,6 +85,9 @@ func validRegistration(r wire.Registration) error {
 		return bad(fmt.Sprintf("a group is at most %d bytes", wire.MaxName))
 	}
 	if err := wire.ValidRoles(r.Roles); err != nil {
+		return bad(err.Error())
+	}
+	if err := wire.ValidPurpose(r.Purpose); err != nil {
 		return bad(err.Error())
 	}
 	switch r.Harness {

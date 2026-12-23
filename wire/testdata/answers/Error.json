@@ -10,6 +10,7 @@
       "roles": [
         "string"
       ],
+      "purpose": "string",
       "harness": "harness",
       "status": "sessionstatus",
       "waiting": true,

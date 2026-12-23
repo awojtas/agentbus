@@ -189,7 +189,7 @@ var now = func() int64 { return time.Now().UnixNano() }
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 
-const sessionCols = `id, host, title, grp, roles, harness, status, waiting, last_seen, muted`
+const sessionCols = `id, host, title, grp, roles, purpose, harness, status, waiting, last_seen, muted`
 
 type scanner interface{ Scan(...any) error }
 
@@ -197,7 +197,7 @@ func scanSession(r scanner) (wire.Session, error) {
 	var s wire.Session
 	var seen int64
 	var roles string
-	if err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &roles, &s.Harness, &s.Status, &s.Waiting, &seen, &s.Muted); err != nil {
+	if err := r.Scan(&s.ID, &s.Host, &s.Title, &s.Group, &roles, &s.Purpose, &s.Harness, &s.Status, &s.Waiting, &seen, &s.Muted); err != nil {
 		return s, err
 	}
 	s.LastSeen = fromNanos(seen)
@@ -713,6 +713,9 @@ func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report
 		default:
 			return refuse(wire.ErrBadRequest, "a reported session is idle or busy, not %q", r.Status)
 		}
+		if err := wire.ValidPurpose(r.Purpose); err != nil {
+			return refuse(wire.ErrBadRequest, "%v", err)
+		}
 		if err := wire.ValidRoles(r.Roles); err != nil {
 			return refuse(wire.ErrBadRequest, "session %s: %v", r.ID, err)
 		}
@@ -736,13 +739,13 @@ func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report
 		// A new session starts as muted as the newest ended one of its host and title, the session it
 		// takes the place of after a restart or /clear, so a person's mute follows the session.
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO sessions (id, host, title, grp, roles, harness, status, waiting, first_seen, last_seen, muted)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT muted FROM sessions
+			INSERT INTO sessions (id, host, title, grp, roles, purpose, harness, status, waiting, first_seen, last_seen, muted)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, coalesce((SELECT muted FROM sessions
 				WHERE host = ? AND title = ? AND status = ? AND id != ? ORDER BY last_seen DESC, rowid DESC LIMIT 1), 0))
 			ON CONFLICT (id) DO UPDATE SET host = excluded.host, title = excluded.title, grp = excluded.grp,
-				roles = excluded.roles, harness = excluded.harness, status = excluded.status,
+				roles = excluded.roles, purpose = excluded.purpose, harness = excluded.harness, status = excluded.status,
 				waiting = excluded.waiting, last_seen = excluded.last_seen`,
-			r.ID, host, r.Title, r.Group, string(roles), string(r.Harness), string(r.Status), r.Waiting, t, t,
+			r.ID, host, r.Title, r.Group, string(roles), r.Purpose, string(r.Harness), string(r.Status), r.Waiting, t, t,
 			host, r.Title, string(wire.StatusGone), r.ID)
 		if err != nil {
 			return err

@@ -7,11 +7,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.10"
+const ProtocolVersion = "2.11"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -23,7 +25,7 @@ const MaxText = 16 << 10
 // refused with ErrQueueFull.
 const MaxQueued = 100
 
-// MaxName bounds a session's ID, title, group and each of its roles, in bytes.
+// MaxName bounds a session's ID, title, group, purpose and each of its roles, in bytes.
 const MaxName = 200
 
 // MaxRoles bounds how many roles one session has.
@@ -61,11 +63,13 @@ const (
 
 // Session is a registered session as the broker lists it.
 type Session struct {
-	ID      string        `json:"id"`
-	Host    string        `json:"host"`
-	Title   string        `json:"title"`
-	Group   string        `json:"group,omitempty"`
-	Roles   []string      `json:"roles,omitempty"`
+	ID    string   `json:"id"`
+	Host  string   `json:"host"`
+	Title string   `json:"title"`
+	Group string   `json:"group,omitempty"`
+	Roles []string `json:"roles,omitempty"`
+	// Purpose is Registration.Purpose.
+	Purpose string        `json:"purpose,omitempty"`
 	Harness Harness       `json:"harness"`
 	Status  SessionStatus `json:"status"`
 	// Waiting is a busy session stopped on a person's answer, such as a permission prompt. Only Claude
@@ -81,12 +85,14 @@ type Session struct {
 // session says it does, such as "ci-engineer"; agentbus attaches no meaning to them beyond matching
 // a send's Role.
 type Registration struct {
-	ID      string   `json:"id"`
-	Title   string   `json:"title"`
-	Group   string   `json:"group,omitempty"`
-	Roles   []string `json:"roles,omitempty"`
-	Harness Harness  `json:"harness"`
-	Handle  Handle   `json:"handle"`
+	ID    string   `json:"id"`
+	Title string   `json:"title"`
+	Group string   `json:"group,omitempty"`
+	Roles []string `json:"roles,omitempty"`
+	// Purpose is one line on what the session is working on, for agents choosing whom to message.
+	Purpose string  `json:"purpose,omitempty"`
+	Harness Harness `json:"harness"`
+	Handle  Handle  `json:"handle"`
 }
 
 // Handle is how the daemon reaches a session. It stays on the session's host: the broker never
@@ -279,6 +285,7 @@ type Report struct {
 	Title   string        `json:"title"`
 	Group   string        `json:"group,omitempty"`
 	Roles   []string      `json:"roles,omitempty"`
+	Purpose string        `json:"purpose,omitempty"`
 	Harness Harness       `json:"harness"`
 	Status  SessionStatus `json:"status"`
 	// Waiting is Session.Waiting.
@@ -397,6 +404,15 @@ func ValidRoles(roles []string) error {
 		if r == "" || len(r) > MaxName {
 			return fmt.Errorf("a role is 1 to %d bytes", MaxName)
 		}
+	}
+	return nil
+}
+
+// ValidPurpose reports why purpose can't be a session's: longer than MaxName, or more than one line
+// of printable text, which would break up a list of sessions.
+func ValidPurpose(purpose string) error {
+	if len(purpose) > MaxName || !utf8.ValidString(purpose) || strings.ContainsFunc(purpose, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return fmt.Errorf("a purpose is one line of at most %d bytes", MaxName)
 	}
 	return nil
 }

@@ -154,6 +154,28 @@ func runCLI(stdin string, env []string, args ...string) result {
 	return result{code, out.String(), errb.String()}
 }
 
+func TestListShowsWhatASessionIsWorkingOn(t *testing.T) {
+	d := start(t)
+	d.sessions = []wire.Session{
+		{ID: "spammy-1", Host: "host1", Title: "alice", Group: "app", Harness: wire.HarnessClaude, Status: wire.StatusIdle, Purpose: "invoice export"},
+		{ID: "s2", Host: "host2", Title: "bob", Harness: wire.HarnessCodex, Status: wire.StatusIdle, Purpose: "login bug"},
+	}
+	want := "host1/alice  claude  idle  app    (you)  invoice export\n" +
+		"host2/bob    codex   idle                login bug\n"
+	if r := runCLI("", env, "list"); r.code != 0 || r.stdout != want {
+		t.Fatalf("list = %d %q, want %q", r.code, r.stdout, want)
+	}
+	if r := runCLI("", env, "list", "--json"); !strings.Contains(r.stdout, `"purpose": "login bug"`) && !strings.Contains(r.stdout, `"purpose":"login bug"`) {
+		t.Fatalf("list --json = %q", r.stdout)
+	}
+	if r := runCLI("", env, "register", "--harness", "claude", "--title", "alice", "--purpose", "invoice export"); r.code != 0 || d.regs[0].Purpose != "invoice export" {
+		t.Fatalf("register = %d %q; daemon got %+v", r.code, r.stderr, d.regs)
+	}
+	if r := runCLI("", env, "register", "--help"); !strings.Contains(r.stderr+r.stdout, "-purpose") {
+		t.Fatalf("register --help leaves out --purpose: %q", r.stderr)
+	}
+}
+
 func TestList(t *testing.T) {
 	d := start(t)
 	r := runCLI("", env, "list")

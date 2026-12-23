@@ -190,6 +190,9 @@ existing version's.
 - **Unchanged at 2.10**: a session that has ended has no successor, by title or role. A reply to it is
   always 409 `session_ended`, whose `candidates` also has the live session with its host and title,
   and a message waiting for it fails. No request or answer changed shape.
+- **2.11**: `purpose` in a registration, a report and a session: one line on what the session is
+  working on. A daemon before 2.11 leaves it out, and a broker before 2.11 refuses a 2.11 daemon, so
+  the relay moves first.
 - **2.10**: `waiting` in a report and a session: a busy session is stopped on a person's answer. A
   daemon or broker before 2.10 leaves it out, so its sessions are only busy.
 - **2.9**: `GET /v1/threads` takes `failed`, a period, and then lists the agents' failed messages
