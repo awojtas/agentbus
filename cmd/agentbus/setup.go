@@ -66,7 +66,7 @@ func (c *cli) setupCmd(args []string) int {
 	return c.setupMachine(role, token, *host, brokerChoices{URL: *pubURL, Keep: keepSet})
 }
 
-func (c *cli) printSteps(steps []setup.Step, undo bool) {
+func (c *cli) printSteps(steps []setup.Step, undo bool, warning string) {
 	if len(steps) == 0 {
 		fmt.Fprintln(c.stdout, "Found no Claude Code, Codex or OpenCode on this workstation.")
 		return
@@ -87,7 +87,11 @@ func (c *cli) printSteps(steps []setup.Step, undo bool) {
 		fmt.Fprintln(c.stdout, "\nSessions running now keep what they loaded until they restart.")
 		return
 	}
-	fmt.Fprintln(c.stdout, "\nSessions started from now on register themselves; restart the ones running now.")
+	if warning != "" {
+		fmt.Fprintf(c.stdout, "\nWarning: %s\n", warning)
+	} else {
+		fmt.Fprintln(c.stdout, "\nSessions started from now on register themselves; restart the ones running now.")
+	}
 	if codexHooks {
 		fmt.Fprintln(c.stdout, `Codex asks you to review the new hooks when it next starts: choose "Trust all and continue".`)
 	}

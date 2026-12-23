@@ -58,6 +58,7 @@ type setupReport struct {
 	Daemon  string       `json:"daemon,omitempty"`
 	Token   string       `json:"token,omitempty"`
 	Harness []setup.Step `json:"harnesses"`
+	Warning string       `json:"warning,omitempty"`
 }
 
 const (
@@ -195,6 +196,9 @@ func (c *cli) setupMachine(role, token, host string, given brokerChoices) int {
 func (c *cli) finish(r setupReport) int {
 	steps, err := setupHarnesses()
 	r.Harness = nonNil(steps)
+	var werr error
+	r.Warning, werr = setup.PathWarning(steps)
+	err = errors.Join(err, werr)
 	if c.json {
 		if perr := c.printJSON(r); perr != nil {
 			return c.refuse("setup", perr)
@@ -206,7 +210,7 @@ func (c *cli) finish(r setupReport) int {
 		if r.Joined != "" {
 			fmt.Fprintf(c.stdout, "join: %s, %s as %s\ndaemon: %s\n", r.Joined, r.URL, r.Host, r.Daemon)
 		}
-		c.printSteps(steps, false)
+		c.printSteps(steps, false, r.Warning)
 		if r.Token != "" {
 			fmt.Fprintf(c.stdout, "\nOn each workstation, run this (the token is a password: anyone holding it can read and send messages):\n\n  agentbus setup workstation %s\n", r.Token)
 		}
@@ -293,7 +297,7 @@ func (c *cli) setupUndo() int {
 			return c.refuse("setup", perr)
 		}
 	} else {
-		c.printSteps(steps, true)
+		c.printSteps(steps, true, "")
 		fmt.Fprintln(c.stdout, "Stopped and removed the daemon and broker services, if they were installed, and left the broker.")
 	}
 	var kept string

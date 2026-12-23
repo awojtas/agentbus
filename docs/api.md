@@ -626,7 +626,7 @@ which. Each step is skipped when it is already done:
 A broker's setup runs the broker with `--keep` when it is given one, and ends with the token for
 workstations, `https://<this machine's name>:7300` unless `--url` says otherwise. It keeps `--keep`
 and `--url` in `broker-setup.json` in the configuration folder, so a later setup without them uses
-them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses}`.
+them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses, warning}`.
 Going back to the default retention takes `--keep 90d`.
 
 `--undo` removes the harnesses' set-up, both services and the join. It keeps the `broker` folder,
@@ -659,6 +659,11 @@ already set up, and prints what it did to each item: `added`, `unchanged`, `skip
 | Claude Code | A `SessionStart` hook, `agentbus hook claude`, in `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`; the [MCP server](#mcp-server), through `claude mcp add` |
 | Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, replacing the rule an earlier release's setup wrote; a file setup didn't write, or one changed since, is left alone, and `skipped` when it lacks the current rule; the MCP server's table in `config.toml` there |
 | OpenCode | The plugin, as `opencode install` writes it, which also gives agents [the instructions](#daemon) |
+
+The Claude Code and Codex hooks run plain `agentbus`. When either harness is there and `agentbus`
+isn't on the `PATH` setup itself has, setup warns that their sessions may not register, and gives the
+folder and the command that adds it; `--json` has the same text in `warning`, absent otherwise. It is
+only a warning, and exits 0: a harness started elsewhere can have another `PATH`.
 
 Codex runs a hook only once someone trusts it: at its next start it shows "Hooks need review", and
 "Trust all and continue" trusts them. Trusted hooks run outside Codex's sandbox.

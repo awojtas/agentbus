@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/awojtas/agentbus/v3/instructions"
@@ -64,7 +65,7 @@ const codexRule = marker + " It lets agents reach the daemon from Codex's sandbo
 // not one with anything added.
 var ownRule = regexp.MustCompile(`^` + regexp.QuoteMeta(marker) + `[^\n]*\nprefix_rule\(pattern=\["agentbus", \[[^\]\n]*\]\], decision="allow"\)\n$`)
 
-// lookPath and run find and run a harness's CLI; tests replace them.
+// lookPath and run find and run a CLI; tests replace them.
 var (
 	lookPath = exec.LookPath
 	run      = runCommand
@@ -145,6 +146,36 @@ func apply(install bool) ([]Step, error) {
 		add("OpenCode", "plugin", plugin, func() (Result, string, error) { return openCodePlugin(plugin, install) })
 	}
 	return steps, errors.Join(errs...)
+}
+
+// PathWarning is what to tell someone whose Claude Code or Codex Install just set up, when their
+// hooks, which run plain `agentbus`, may not find it; otherwise it is empty. It asks only whether
+// some agentbus is on PATH: npm's shim is never the binary it runs.
+func PathWarning(steps []Step) (string, error) {
+	hooked := false
+	for _, s := range steps {
+		hooked = hooked || s.Harness == "Claude Code" || s.Harness == "Codex"
+	}
+	if !hooked {
+		return "", nil
+	}
+	if _, err := lookPath("agentbus"); err == nil {
+		return "", nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Dir(exe)
+	// The same commands as scripts/install.sh and install.ps1 give.
+	where, add, reload := "", `echo 'export PATH="`+dir+`:$PATH"' >>~/.profile`, "log in again"
+	if runtime.GOOS == "windows" {
+		where = " in PowerShell"
+		add = `[Environment]::SetEnvironmentVariable('Path', "` + dir + `;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')`
+		reload = "open a new terminal"
+	}
+	return fmt.Sprintf("agentbus isn't on this shell's PATH, so Claude Code and Codex sessions may not register: their hooks run it by name. Add its folder, %s, to PATH%s:\n\n  %s\n\nThen %s and restart your sessions.",
+		dir, where, add, reload), nil
 }
 
 func envOr(key, fallback string) string {
