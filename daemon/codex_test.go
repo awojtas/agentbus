@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -241,12 +242,43 @@ func TestDeliversToACodexSession(t *testing.T) {
 	if it.ClientID != codexClientID("m1") {
 		t.Errorf("clientUserMessageId = %q, want %q", it.ClientID, codexClientID("m1"))
 	}
-	if !strings.HasPrefix(it.Text, "[agent message from h1/sender · thread ") || !strings.HasSuffix(it.Text, "\nhello") {
+	if !strings.HasPrefix(it.Text, "[agent message from h1/sender · thread ") || !strings.HasSuffix(it.Text, "\nhello") || !sentNow.MatchString(it.Text) {
 		t.Errorf("queued text = %q", it.Text)
 	}
 	f.startTurn(it)
 	if m := <-sent; m.State != wire.StateDelivered {
 		t.Fatalf("state = %s (%s), want delivered", m.State, m.Reason)
+	}
+}
+
+// Codex keeps the text it was queued with, so an age is given only when a turn starts with it at once.
+func TestCodexMessageSaysItsAgeOnlyWhenTheThreadIsIdle(t *testing.T) {
+	for _, c := range []struct {
+		name, event string
+		aged        bool
+	}{
+		{"idle", "task_complete", true},
+		{"busy", "task_started", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeCodex(t)
+			f.write(`{"type":"event_msg","payload":{"type":"` + c.event + `"}}`)
+			cx := &codex{log: slog.New(slog.DiscardHandler), poll: codexPoll}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				h := f.registration().Handle
+				cx.deliver(ctx, h, wire.Message{ID: "m1", Thread: "t1", FromHost: "h1", FromTitle: "sender", Text: "hold",
+					Sent: time.Now().Add(-10*time.Minute - 5*time.Second)}, func() (wire.Handle, bool) { return h, true })
+			}()
+			text := f.waitQueued().Text
+			cancel()
+			<-done
+			if strings.Contains(text, " (10m ago)]\n") != c.aged || sentNow.MatchString(text) == c.aged {
+				t.Errorf("text = %q, want an age: %v", text, c.aged)
+			}
+		})
 	}
 }
 

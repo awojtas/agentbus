@@ -243,7 +243,7 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (wrot
 	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": h.ClaudeToken})
 	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
 	content := fmt.Sprintf("<cross-session-message from=%s from-name=%s>\n%s\n</cross-session-message>",
-		attr(from), attr(sender(m)), escapeBody(frame(m)))
+		attr(from), attr(sender(m)), escapeBody(frame(m, time.Now())))
 	user, _ := json.Marshal(map[string]any{
 		"msgV":     1,
 		"msg_id":   m.ID,
@@ -267,17 +267,32 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (wrot
 
 // frame is how a message reads in the recipient: marked as from another agent, or from a person,
 // with how to reply. A reply on a thread goes to its other agent, never to the person, who reads the
-// thread instead.
-func frame(m wire.Message) string {
+// thread instead. read is when the recipient reads it, or zero when that isn't known yet.
+func frame(m wire.Message, read time.Time) string {
 	if m.Kind == kindNotice {
 		return m.Text
 	}
 	if m.Person {
 		return fmt.Sprintf("[message from a person, who reads this thread · thread %s · agentbus reply %s \"…\" "+
-			"goes to the other agent in it]\n%s", m.Thread, m.Thread, m.Text)
+			"goes to the other agent in it · %s]\n%s", m.Thread, m.Thread, sentAt(m.Sent, read), m.Text)
 	}
-	return fmt.Sprintf("[agent message from %s/%s · thread %s · reply: agentbus reply %s \"…\"]\n%s",
-		m.FromHost, m.FromTitle, m.Thread, m.Thread, m.Text)
+	return fmt.Sprintf("[agent message from %s/%s · thread %s · reply: agentbus reply %s \"…\" · %s]\n%s",
+		m.FromHost, m.FromTitle, m.Thread, m.Thread, sentAt(m.Sent, read), m.Text)
+}
+
+// sentAt is when a message was sent, in the host's time zone, and how long before read when that is
+// a minute or more. The broker's clock sets sent, so it can be ahead of read; that gives no age.
+func sentAt(sent, read time.Time) string {
+	s := "sent " + sent.Local().Format("2006-01-02 15:04:05 -07:00")
+	age := read.Sub(sent).Truncate(time.Minute)
+	if read.IsZero() || age < time.Minute {
+		return s
+	}
+	ago := strings.TrimSuffix(age.String(), "0s")
+	if strings.HasSuffix(ago, "h0m") {
+		ago = strings.TrimSuffix(ago, "0m")
+	}
+	return s + " (" + ago + " ago)"
 }
 
 // sender is who a message is from, as its recipient is told.

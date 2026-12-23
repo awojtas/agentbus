@@ -267,6 +267,9 @@ func TestDeliversToAnIdleClaudeSession(t *testing.T) {
 			t.Errorf("content lacks %q:\n%s", want, content)
 		}
 	}
+	if !sentNow.MatchString(content) {
+		t.Errorf("the header doesn't end with when it was sent alone:\n%s", content)
+	}
 	if strings.Contains(content, "from-mode") {
 		t.Error("content claims a permission mode")
 	}

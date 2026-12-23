@@ -55,6 +55,9 @@ func TestAPersonReadsPostsAndMutesThroughTheDaemon(t *testing.T) {
 			t.Errorf("content lacks %q:\n%s", want, content)
 		}
 	}
+	if !sentNow.MatchString(content) {
+		t.Errorf("the header doesn't end with when it was sent alone:\n%s", content)
+	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		v, _, err := h.cl.Thread(ctx, m.Thread, 0, "")
 		if err != nil {

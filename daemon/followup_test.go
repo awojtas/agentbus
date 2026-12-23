@@ -260,7 +260,7 @@ func TestNoticeIsFramedAsFromAgentbus(t *testing.T) {
 	if !isNotice(n.ID) || n.To != "alice" {
 		t.Fatalf("notice = %+v", n)
 	}
-	if got := frame(n); got != n.Text || !strings.HasPrefix(got, "[agentbus notice") {
+	if got := frame(n, time.Now()); got != n.Text || !strings.HasPrefix(got, "[agentbus notice") {
 		t.Errorf("frame = %q", got)
 	}
 	if got := sender(n); got != "agentbus" {
