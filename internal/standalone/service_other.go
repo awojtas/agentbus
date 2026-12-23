@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
+	"strings"
 )
 
 // unitPath is the user unit's file, in systemd's user search path under $XDG_CONFIG_HOME.
@@ -76,6 +79,21 @@ func UninstallService(command string) error {
 		return err
 	}
 	return run("systemctl", "--user", "daemon-reload")
+}
+
+// StopsAtLogout reports whether systemd stops this user's services when their last login ends, which
+// it does unless lingering is on, and the name `loginctl enable-linger` takes to turn it on. When
+// loginctl can't say, as without systemd, it reports false.
+func StopsAtLogout() (username string, stops bool) {
+	u, err := user.Current()
+	if err != nil {
+		return "", false
+	}
+	out, err := exec.Command("loginctl", "show-user", u.Uid, "--property=Linger").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "Linger=no" {
+		return "", false
+	}
+	return u.Username, true
 }
 
 // DetachConsole does nothing outside Windows, where a service has no console to leave.

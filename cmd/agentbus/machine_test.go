@@ -33,7 +33,8 @@ type fakeServices struct {
 func newFakeServices(t *testing.T, ln net.Listener) *fakeServices {
 	f := &fakeServices{t: t, ln: ln, installed: map[string]string{}, running: map[string]func(){}}
 	oldI, oldU, oldC, oldN := installService, uninstallService, serviceCurrent, serviceInstalled
-	oldS, oldH := setupHarnesses, undoHarnesses
+	oldS, oldH, oldL := setupHarnesses, undoHarnesses, stopsAtLogout
+	stopsAtLogout = func() (string, bool) { return "", false }
 	installService, uninstallService, serviceCurrent = f.install, f.uninstall, f.current
 	serviceInstalled = func(command string) bool { _, ok := f.installed[command]; return ok }
 	setupHarnesses = func() ([]setup.Step, error) {
@@ -42,7 +43,7 @@ func newFakeServices(t *testing.T, ln net.Listener) *fakeServices {
 	undoHarnesses = func() ([]setup.Step, error) { return nil, nil }
 	t.Cleanup(func() {
 		installService, uninstallService, serviceCurrent, serviceInstalled = oldI, oldU, oldC, oldN
-		setupHarnesses, undoHarnesses = oldS, oldH
+		setupHarnesses, undoHarnesses, stopsAtLogout = oldS, oldH, oldL
 		for _, stop := range slices.Backward(f.stops) {
 			stop()
 		}
@@ -175,6 +176,47 @@ func TestSetupBrokerAndWorkstation(t *testing.T) {
 	}
 	if cfg, _ := standalone.LoadDaemon(); cfg.Host != "ws2" {
 		t.Errorf("a refused join changed the saved join: %+v", cfg)
+	}
+}
+
+// Setup ends by naming the services here that stop at logout, when they do.
+func TestSetupWarnsOfLogout(t *testing.T) {
+	const fix = "sudo loginctl enable-linger alice"
+	f := machineHome(t)
+	check := func(name, want string, args ...string) {
+		t.Helper()
+		r := runCLI("", nil, append([]string{"setup"}, args...)...)
+		lines := strings.Split(strings.TrimSpace(r.stdout), "\n")
+		last := lines[len(lines)-1]
+		if r.code != exitOK || strings.Contains(r.stdout, "enable-linger") != (want != "") ||
+			want != "" && (!strings.HasPrefix(last, "Warning: "+want) || !strings.HasSuffix(last, fix)) {
+			t.Errorf("%s: setup = %d %q %q; want its last line to warn %q", name, r.code, r.stdout, r.stderr, want)
+		}
+		if rep := setupJSON(t, "", args...); !strings.HasPrefix(rep.Logout, want) || (rep.Logout == "") != (want == "") {
+			t.Errorf("%s: setup --json's logout = %q, want %q", name, rep.Logout, want)
+		}
+	}
+
+	check("lingering", "", "broker", "--host", "ws1")
+	stopsAtLogout = func() (string, bool) { return "alice", true }
+	check("broker", "the broker and daemon on this machine stop ")
+	delete(f.installed, "broker") // it still serves, as one on another machine does
+	check("workstation", "the daemon on this machine stops ", "workstation")
+}
+
+// Where a host runs the daemon, its services aren't setup's to warn about.
+func TestSetupUnderHostSaysNothingOfLogout(t *testing.T) {
+	startHookDaemon(t)
+	conf := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", conf)
+	t.Setenv("APPDATA", conf)
+	newFakeServices(t, nil)
+	stopsAtLogout = func() (string, bool) { return "alice", true }
+	if r := runCLI("", nil, "setup"); r.code != exitOK || strings.Contains(r.stdout+r.stderr, "enable-linger") {
+		t.Errorf("setup = %d %q %q; want no word of logout", r.code, r.stdout, r.stderr)
+	}
+	if rep := setupJSON(t, ""); rep.Logout != "" {
+		t.Errorf("setup --json's logout = %q, want none", rep.Logout)
 	}
 }
 

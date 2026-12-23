@@ -29,6 +29,7 @@ var (
 	uninstallService = standalone.UninstallService
 	serviceCurrent   = standalone.ServiceCurrent
 	serviceInstalled = standalone.ServiceInstalled
+	stopsAtLogout    = standalone.StopsAtLogout
 	setupHarnesses   = setup.Install
 	undoHarnesses    = setup.Undo
 	isTerminal       = func(r io.Reader) bool {
@@ -59,6 +60,7 @@ type setupReport struct {
 	Token   string       `json:"token,omitempty"`
 	Harness []setup.Step `json:"harnesses"`
 	Warning string       `json:"warning,omitempty"`
+	Logout  string       `json:"logout,omitempty"`
 }
 
 const (
@@ -199,6 +201,9 @@ func (c *cli) finish(r setupReport) int {
 	var werr error
 	r.Warning, werr = setup.PathWarning(steps)
 	err = errors.Join(err, werr)
+	if r.Joined != "" {
+		r.Logout = logoutWarning()
+	}
 	if c.json {
 		if perr := c.printJSON(r); perr != nil {
 			return c.refuse("setup", perr)
@@ -214,11 +219,28 @@ func (c *cli) finish(r setupReport) int {
 		if r.Token != "" {
 			fmt.Fprintf(c.stdout, "\nOn each workstation, run this (the token is a password: anyone holding it can read and send messages):\n\n  agentbus setup workstation %s\n", r.Token)
 		}
+		if r.Logout != "" {
+			fmt.Fprintf(c.stdout, "\nWarning: %s\n", r.Logout)
+		}
 	}
 	if err != nil {
 		return c.refuse("setup", err)
 	}
 	return exitOK
+}
+
+// logoutWarning names the services on this machine that stop when the user logs out, and how to keep
+// them running; it is empty when they don't stop.
+func logoutWarning() string {
+	username, stops := stopsAtLogout()
+	if !stops {
+		return ""
+	}
+	what := "the daemon on this machine stops when you log out"
+	if serviceInstalled("broker") {
+		what = "the broker and daemon on this machine stop when you log out, which stops messaging on every workstation"
+	}
+	return fmt.Sprintf("%s. To prevent that, turn lingering on: sudo loginctl enable-linger %s", what, username)
 }
 
 // brokerChoices are what setup broker was given, kept in the broker's folder. Unset is the default.

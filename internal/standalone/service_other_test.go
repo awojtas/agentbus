@@ -4,6 +4,7 @@ package standalone
 
 import (
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -70,5 +71,38 @@ func TestInstallServiceSystemd(t *testing.T) {
 	calls = nil
 	if err := UninstallService("broker"); err != nil || len(calls) != 0 {
 		t.Fatalf("uninstalling again: %v, ran %q", err, calls)
+	}
+}
+
+func TestStopsAtLogout(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		script string // loginctl's; none installed when empty
+		stops  bool
+	}{
+		"off":     {`[ "$*" = "show-user ` + u.Uid + ` --property=Linger" ] && echo Linger=no`, true},
+		"on":      {"echo Linger=yes", false},
+		"fails":   {"echo Linger=no; exit 1", false},
+		"missing": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			if tc.script != "" {
+				if err := os.WriteFile(filepath.Join(bin, "loginctl"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := ""
+			if tc.stops {
+				want = u.Username
+			}
+			if got, stops := StopsAtLogout(); got != want || stops != tc.stops {
+				t.Errorf("StopsAtLogout() = %q, %v; want %q, %v", got, stops, want, tc.stops)
+			}
+		})
 	}
 }

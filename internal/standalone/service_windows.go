@@ -94,6 +94,10 @@ func UninstallService(command string) error {
 	return nil
 }
 
+// StopsAtLogout reports nothing on Windows: a task always stops at sign-out, with no setting that
+// setup could name to change it, so the README says so instead.
+func StopsAtLogout() (username string, stops bool) { return "", false }
+
 // utf16LE is s as UTF-16 with a byte-order mark, the encoding schtasks reads a task's XML in.
 func utf16LE(s []byte) []byte {
 	units := utf16.Encode([]rune(string(s)))
