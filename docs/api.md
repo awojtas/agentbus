@@ -636,7 +636,7 @@ which. Each step is skipped when it is already done:
 A broker's setup runs the broker with `--keep` when it is given one, and ends with the token for
 workstations, `https://<this machine's name>:7300` unless `--url` says otherwise. It keeps `--keep`
 and `--url` in `broker-setup.json` in the configuration folder, so a later setup without them uses
-them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses, warning}`.
+them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses, warning, logout}`.
 Going back to the default retention takes `--keep 90d`.
 
 `--undo` removes the harnesses' set-up, both services and the join. It keeps the `broker` folder,
@@ -674,6 +674,11 @@ The Claude Code and Codex hooks run plain `agentbus`. When either harness is the
 isn't on the `PATH` setup itself has, setup warns that their sessions may not register, and gives the
 folder and the command that adds it; `--json` has the same text in `warning`, absent otherwise. It is
 only a warning, and exits 0: a harness started elsewhere can have another `PATH`.
+
+On Linux, when `loginctl` says lingering is off for the user, setup ends with a warning naming the
+services on this machine that stop when they log out, and the `sudo loginctl enable-linger` command
+that keeps them running, which it never runs itself; `--json` has the same text in `logout`, absent
+otherwise. When `loginctl` is missing or fails, or a host runs the daemon, it says nothing.
 
 Codex runs a hook only once someone trusts it: at its next start it shows "Hooks need review", and
 "Trust all and continue" trusts them. Trusted hooks run outside Codex's sandbox.
