@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -364,7 +365,7 @@ func (c *cli) send(args []string, reply bool) int {
 		default:
 			req.To = pos[0]
 		}
-		m, err := cl.Send(ctx, req)
+		m, cl, err := sendOnce(ctx, cl, req)
 		if we := (*wire.Error)(nil); req.To != "" && errors.As(err, &we) && we.Code == wire.ErrUnknownTo {
 			we.Candidates = suggest(ctx, cl, c.env, req.To)
 		}
@@ -390,6 +391,67 @@ func (c *cli) send(args []string, reply bool) int {
 		}
 		return nil
 	})
+}
+
+// resendGap is the wait between a send's attempts while the daemon restarts.
+const resendGap = 250 * time.Millisecond
+
+// sendOnce sends req, and when the daemon goes away without answering, as it does when it restarts,
+// sends it again under the same ID until a daemon answers or ctx ends. The broker takes a repeated ID
+// as the same message, so it goes once. It returns the client for the daemon that answered.
+func sendOnce(ctx context.Context, cl *client.Client, req wire.SendRequest) (wire.Message, *client.Client, error) {
+	m, err := cl.Send(ctx, req)
+	if err == nil || neverPosted(err) {
+		return m, cl, err
+	}
+	// From here on the message may have gone, so only the broker's own refusal says it didn't: it
+	// looks for the ID before it refuses.
+	for {
+		select {
+		case <-ctx.Done():
+			return m, cl, unsure("the agentbus daemon didn't answer in time")
+		case <-time.After(resendGap):
+		}
+		// Dialed anew: on Windows a restarted daemon's loopback endpoint has another port and token.
+		hc, base, err := connect()
+		if err != nil {
+			continue
+		}
+		cl = client.New(hc, base)
+		m, err = cl.Send(ctx, req)
+		var we *wire.Error
+		if err == nil {
+			return m, cl, nil
+		}
+		if !errors.As(err, &we) {
+			continue
+		}
+		switch we.Code {
+		case wire.ErrUnknownSender:
+			// A daemon listens before its first report tells it which sessions its host lists.
+		case wire.ErrInternal:
+			// Its message can say nothing was sent, which is true only of this daemon's attempts.
+			return m, cl, unsure("the agentbus daemon restarted, and then couldn't get the broker's answer")
+		case wire.ErrProtocol, wire.ErrUnsupported, wire.ErrUnauthorized, "":
+			return m, cl, unsure("the agentbus daemon restarted, and then refused: " + we.Message)
+		default:
+			return m, cl, err
+		}
+	}
+}
+
+// neverPosted reports whether a failed first attempt settles that the message didn't go: it was
+// refused, or no connection to the daemon was made.
+func neverPosted(err error) bool {
+	var we *wire.Error
+	var oe *net.OpError
+	return errors.As(err, &we) || errors.Is(err, client.ErrNotRunning) || (errors.As(err, &oe) && oe.Op == "dial")
+}
+
+// unsure is the error for a send whose outcome can't be told. It wraps nothing, so report can't take
+// it for a refusal or for no daemon running, which both mean the message didn't go.
+func unsure(why string) error {
+	return fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
 }
 
 const (
@@ -625,9 +687,12 @@ func (c *cli) register(args []string) int {
 	})
 }
 
+// callTimeout bounds a command's requests to the daemon. Tests shorten it.
+var callTimeout = endpoint.RequestTimeout
+
 // call dials the daemon, runs f, and maps its error to an exit code.
 func (c *cli) call(f func(context.Context, *client.Client) error) int {
-	ctx, cancel := context.WithTimeout(context.Background(), endpoint.RequestTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	var cl *client.Client
 	hc, base, err := connect()

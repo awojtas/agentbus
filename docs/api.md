@@ -124,6 +124,13 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
   The daemon answers within `wire.SendWait` plus 10 seconds in all, before the CLI stops waiting; a
   send still unanswered then is 502 `internal` too, worded the same way by whether an attempt can
   have reached the broker.
+- When the daemon goes away without answering, as in a restart, the CLI's `send` and `reply` (and the
+  MCP tools) post again with the same `id` until a daemon answers, so the message goes through once.
+  `unknown_sender` is retried then too, since a daemon listens before it knows the sessions its host
+  lists. If no answer settles it within the CLI's 45 seconds in all, the command exits 1, never 3,
+  saying the message may have been sent and to check `agentbus threads` before sending it again. A
+  send whose first attempt finds no daemon wasn't sent, and exits 3 at once. `client.Send` doesn't
+  retry: a host that wants this repeats the call with the same `id`.
 - A send on a thread a person has muted, or from or to a session they have muted, is 409 `muted`.
 
 A person's routes, `threads`, `post` and `mute`, are passed to the broker's
