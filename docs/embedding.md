@@ -237,7 +237,9 @@ The broker, each host's daemon, and each host's CLI update at different times. W
   the broker first; a host that updates its daemon before its broker sees its requests refused until
   the broker catches up.
 - The CLI calls only its own host's daemon, so ship them together.
-- CI holds this tree to it: `internal/compat` runs the latest release's daemon and CLI against this
-  broker, and this CLI against that daemon, unless the protocol's minor or major says it needn't.
+- CI holds this tree to it: `internal/compat` runs a release's daemon and CLI against this broker,
+  and this CLI against that daemon, unless the protocol's minor or major says it needn't. It tests
+  the latest release and, when that already speaks this tree's minor, also the newest release on the
+  minor before; `scripts/compatreleases` picks them.
 - The broker's store migrates forward only. A broker rolled back past a migration can't open its
   file.
