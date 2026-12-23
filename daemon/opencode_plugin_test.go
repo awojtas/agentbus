@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/awojtas/agentbus/v3/instructions"
 	"github.com/awojtas/agentbus/v3/internal/opencode"
 	"github.com/awojtas/agentbus/v3/wire"
 )
@@ -26,7 +27,10 @@ import { AgentbusPlugin } from "./agentbus.mjs";
 let fail = false;
 const out = (v) => process.stdout.write(JSON.stringify(v) + "\n");
 const client = { session: {
-  get: async ({ path }) => ({ data: { id: path.id, directory: "/work/proj" } }),
+  get: async ({ path }) => {
+    if (path.id === "ses_unknown") throw new Error("no such session");
+    return { data: { id: path.id, directory: "/work/proj", parentID: path.id === "ses_oldsub" ? "ses_1" : undefined } };
+  },
   promptAsync: async (req) => {
     out({ prompt: req });
     return fail ? { error: { name: "BadRequest", data: { message: "nope" } } } : { data: undefined };
@@ -41,6 +45,11 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     const o = { env: {} };
     await hooks["shell.env"]({ sessionID: cmd.shell, cwd: "/work/proj" }, o);
     out({ env: o.env });
+  }
+  if (cmd.system) {
+    const o = cmd.system.output;
+    await hooks["experimental.chat.system.transform"](cmd.system.input, o);
+    out({ system: (o && o.system) ?? null });
   }
   if ("fail" in cmd) fail = cmd.fail;
   out({ ack: true });
@@ -245,5 +254,47 @@ func TestOpenCodePluginTitle(t *testing.T) {
 			t.Fatal("the plugin's session was never listed under AGENTBUS_TITLE")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The plugin puts instructions.Agent in a session's system prompt, once, and never throws.
+func TestOpenCodePluginInstructions(t *testing.T) {
+	start(t)
+	p := startPlugin(t)
+	p.do(event("session.created", map[string]any{"info": map[string]any{"id": "ses_1", "directory": "/work/proj"}}))
+	p.do(event("session.created", map[string]any{"info": map[string]any{"id": "ses_sub", "parentID": "ses_1", "directory": "/work/proj"}}))
+
+	const base = "You are a coding agent."
+	// A host's copy may come from another agentbus release, so only its opening is the same.
+	placed := base + "\nInstructions from: AGENTS.md\n" + instructions.Agent[:strings.Index(instructions.Agent, "`agentbus send")] + "older wording"
+	session := func(id string) map[string]any { return map[string]any{"sessionID": id, "model": map[string]any{}} }
+	for _, tc := range []struct {
+		name   string
+		input  any
+		system []string
+		want   []string
+	}{
+		{"a session", session("ses_1"), []string{base}, []string{base, instructions.Agent}},
+		{"a session resumed from before the plugin loaded", session("ses_old"), []string{base}, []string{base, instructions.Agent}},
+		{"a session OpenCode can't look up", session("ses_unknown"), []string{base}, []string{base, instructions.Agent}},
+		{"a host that placed the text itself", session("ses_1"), []string{placed}, []string{placed}},
+		{"text that only mentions agentbus", session("ses_1"), []string{"Run `agentbus send`."}, []string{"Run `agentbus send`.", instructions.Agent}},
+		{"a subagent", session("ses_sub"), []string{base}, []string{base}},
+		{"a subagent from before the plugin loaded", session("ses_oldsub"), []string{base}, []string{base}},
+		{"no session ID", map[string]any{"model": map[string]any{}}, []string{base}, []string{base}},
+		{"no input", nil, []string{base}, []string{base}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := p.do(map[string]any{"system": map[string]any{"input": tc.input, "output": map[string]any{"system": tc.system}}})
+			var system []string
+			if len(got) != 1 || json.Unmarshal(got[0]["system"], &system) != nil || !slices.Equal(system, tc.want) {
+				t.Errorf("system = %q, want %q", system, tc.want)
+			}
+		})
+	}
+
+	// An OpenCode that changes this experimental hook's shape gets no error.
+	for _, output := range []any{nil, map[string]any{}, map[string]any{"system": "text"}, map[string]any{"system": []any{nil}}} {
+		p.do(map[string]any{"system": map[string]any{"input": session("ses_1"), "output": output}})
 	}
 }

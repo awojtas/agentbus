@@ -1,7 +1,8 @@
 // agentbus's OpenCode plugin. It registers this OpenCode process's sessions with the host's agentbus
-// daemon, gives their commands OPENCODE_SESSION_ID so `agentbus send` knows which session sent, and
-// hands each session the messages the daemon has for it, only while the session is idle. Installed
-// by `agentbus opencode install`; the protocol is in agentbus's docs/api.md (OpenCode).
+// daemon, gives their commands OPENCODE_SESSION_ID so `agentbus send` knows which session sent, tells
+// their agents how to use agentbus, and hands each session the messages the daemon has for it, only
+// while the session is idle. Installed by `agentbus opencode install`; the protocol is in agentbus's
+// docs/api.md (OpenCode).
 //
 // It never throws into OpenCode: OpenCode shows a plugin's errors on the TUI's screen, so they go to
 // the plugin's own log, agentbus-plugin.log in OpenCode's log folder.
@@ -16,6 +17,11 @@ const REQUEST_TIMEOUT = 60_000;
 const BACKOFF_MAX = 30_000;
 const LOG_MAX = 1 << 20;
 const IDENTITY_VAR = "OPENCODE_SESSION_ID";
+// instructions.Agent, as it stands; a test fails when they differ.
+const INSTRUCTIONS =
+  "To message another agent session, on this or another of the owner's workstations: `agentbus list` shows the sessions you can message, and `agentbus send <title> \"<message>\"` sends one (use host/title when a title is on more than one host). When you don't know a title, send by role instead: `agentbus send --role <role> --group <group> \"<message>\"`, where `agentbus list` shows each session's group and roles, such as the project and ci-engineer. A reply reaches this session as a new message once your turn ends, so don't wait or poll `agentbus inbox` for it: carry on with your work, or end your turn. A queued message arrives once its recipient can take it, so don't send it again. If a message you sent fails after `agentbus send` returned, an agentbus notice arrives the same way, saying why. Answer a message with `agentbus reply <thread> \"<message>\"`. A send or reply that fails saying nothing was sent can be sent again in a few minutes. `agentbus thread <thread>` shows a thread's messages in full; `agentbus threads` lists threads.";
+// How every release's text opens, which finds a host's own copy from another release.
+const INSTRUCTIONS_OPENING = "To message another agent session, on this or another of the owner's workstations:";
 
 // One OpenCode process can load the plugin once per project it opens, and the daemon knows each
 // process by its PID, so every load shares one set of sessions and one poll.
@@ -346,6 +352,22 @@ export const AgentbusPlugin = async ({ client, directory }) => {
         if (input && input.sessionID) output.env[IDENTITY_VAR] = root(input.sessionID);
       } catch (err) {
         log("WARN", `shell.env: ${describe(err)}`);
+      }
+    },
+    // OpenCode builds the system prompt afresh for each request, so the text is added to each.
+    "experimental.chat.system.transform": async (input, output) => {
+      try {
+        // OpenCode gives no session ID when it generates an agent's definition: nobody to message.
+        const id = input && input.sessionID;
+        if (!id || !output || !Array.isArray(output.system)) return;
+        // A host may place the text itself, as in OpenCode's AGENTS.md, which is in here by now.
+        if (output.system.some((s) => typeof s === "string" && s.includes(INSTRUCTIONS_OPENING))) return;
+        await learn(id, client, directory);
+        // A reply goes to the top-level session, so a subagent would never see it.
+        if (state.parents.has(id)) return;
+        output.system.push(INSTRUCTIONS);
+      } catch (err) {
+        log("WARN", `experimental.chat.system.transform: ${describe(err)}`);
       }
     },
   };

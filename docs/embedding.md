@@ -144,6 +144,9 @@ The CLI offers the same on any workstation, through the daemon, so a host isn't 
 - Place `instructions.Agent` in each agent's instructions as it stands, from the agentbus release
   the host pins, so it describes the CLI installed with it. Write no command name of your own: the
   text changes with the commands, and the host's copy changes with its pin bump.
+- The OpenCode plugin gives OpenCode's agents the text itself, so a host that installs it needn't
+  place it there. One that does, as in OpenCode's `AGENTS.md`, doesn't get it twice: the plugin adds
+  nothing when it finds the text's opening, up to its first colon, in the system prompt.
 - A sandboxed harness may block the local endpoint. Codex's on Linux does: write
   `instructions.CodexRule` to a file in Codex's rules folder (Spammy: `~/.codex/rules/agentbus.rules`).
   It allows only the commands an agent runs. Write it again with each pin bump, since the commands
