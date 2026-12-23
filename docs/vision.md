@@ -18,11 +18,13 @@ Someone running many agent sessions at once, across harnesses (Claude Code, Code
 
 ## How we'll know
 
-- Messages that ask for something get a reply, and how long that takes.
-- How many messages are delivered, held, failed or never answered.
+- How many threads get a reply, and how long that takes.
+- How many messages are delivered, held or failed.
 - How often a person still carries a message by hand.
 
 `agentbus stats [--since 24h]` reports them ([`api.md`](api.md#stats)).
+
+A thread with no reply isn't the same as an unanswered question: many open with a report that needs none. A first message still queued, failed or muted counts as no reply too, and an answer sent on a new thread isn't seen.
 
 ## Principles
 

@@ -503,13 +503,15 @@ type DeliveryStats struct {
 	WaitLongestSeconds float64 `json:"waitLongestSeconds,omitempty"`
 }
 
-// AskStats counts the threads started in the period. A thread's first message is its ask, answered
-// once its recipient sends on the thread; the reply time runs from the ask to that first reply.
+// AskStats counts the threads started in the period, whether or not each asked for anything. One is
+// Answered once its first message's recipient sends on it; the reply time runs from the first message
+// to that reply. Unanswered is every other one, so it isn't a count of questions ignored: many need no
+// reply, some first messages never arrived, and an answer sent on a new thread isn't seen.
 type AskStats struct {
 	Asked      int `json:"asked"`
 	Answered   int `json:"answered"`
 	Unanswered int `json:"unanswered"`
-	// The reply times' median and 90th percentile, in seconds; absent when nothing was answered.
+	// The reply times' median and 90th percentile, in seconds; absent when no thread got a reply.
 	ReplyMedianSeconds float64 `json:"replyMedianSeconds,omitempty"`
 	ReplyP90Seconds    float64 `json:"replyP90Seconds,omitempty"`
 }
