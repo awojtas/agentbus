@@ -626,7 +626,7 @@ which. Each step is skipped when it is already done:
 A broker's setup runs the broker with `--keep` when it is given one, and ends with the token for
 workstations, `https://<this machine's name>:7300` unless `--url` says otherwise. It keeps `--keep`
 and `--url` in `broker-setup.json` in the configuration folder, so a later setup without them uses
-them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses}`.
+them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses, warning}`.
 Going back to the default retention takes `--keep 90d`.
 
 `--undo` removes the harnesses' set-up, both services and the join. It keeps the `broker` folder,
@@ -653,6 +653,11 @@ For the harnesses, setup sets
 up each harness whose configuration folder exists or whose CLI is on `PATH`, leaves alone what is
 already set up, and prints what it did to each item: `added`, `unchanged`, `skipped` (with why) or
 `failed`. `--undo` removes only what setup wrote. Both exit 1 when an item failed, after doing the rest.
+
+The Claude Code and Codex hooks run plain `agentbus`. When either harness is there and `agentbus`
+isn't on the `PATH` setup itself has, setup warns that their sessions may not register, and gives the
+folder and the command that adds it; `--json` has the same text in `warning`, absent otherwise. It is
+only a warning, and exits 0: a harness started elsewhere can have another `PATH`.
 
 | Harness | What setup installs |
 |---|---|

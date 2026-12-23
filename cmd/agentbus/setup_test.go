@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/instructions"
+	"github.com/awojtas/agentbus/v3/internal/setup"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -300,6 +302,69 @@ func TestSetupCommand(t *testing.T) {
 			t.Errorf("%q: exit %d", args, r.code)
 		}
 	}
+}
+
+// The hooks run plain `agentbus`, so setup warns when this shell can't find it, and then doesn't
+// promise that sessions register.
+func TestSetupWarnsOffPath(t *testing.T) {
+	const promise = "Sessions started from now on register themselves"
+	startHookDaemon(t) // a host runs the daemon, so setup reaches only the harnesses
+	oldS, oldH, oldU := setupHarnesses, undoHarnesses, uninstallService
+	t.Cleanup(func() { setupHarnesses, undoHarnesses, uninstallService = oldS, oldH, oldU })
+	uninstallService = func(string) error { return nil }
+	harness := func(name string) {
+		steps := func() ([]setup.Step, error) {
+			return []setup.Step{{Harness: name, Item: "it", Result: setup.Unchanged}}, nil
+		}
+		setupHarnesses, undoHarnesses = steps, steps
+	}
+	conf := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", conf)
+	t.Setenv("APPDATA", conf)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := `echo 'export PATH="` + filepath.Dir(exe) + `:$PATH"' >>~/.profile`
+	if runtime.GOOS == "windows" {
+		add = `[Environment]::SetEnvironmentVariable('Path', "` + filepath.Dir(exe) + `;" + `
+	}
+	check := func(t *testing.T, warns bool) {
+		t.Helper()
+		r := runCLI("", nil, "setup")
+		if r.code != exitOK || strings.Contains(r.stdout, promise) == warns ||
+			strings.Contains(r.stdout, "Claude Code and Codex sessions may not register") != warns || strings.Contains(r.stdout, add) != warns {
+			t.Errorf("setup = %d %q %q; want a warning: %v", r.code, r.stdout, r.stderr, warns)
+		}
+		r = runCLI("", nil, "setup", "--json")
+		var rep map[string]any
+		if err := json.Unmarshal([]byte(r.stdout), &rep); r.code != exitOK || err != nil {
+			t.Fatalf("setup --json = %d %q %q: %v", r.code, r.stdout, r.stderr, err)
+		}
+		if w, there := rep["warning"].(string); there != warns || strings.Contains(w, add) != warns {
+			t.Errorf("setup --json's warning = %q; want one: %v", w, warns)
+		}
+		if r = runCLI("", nil, "setup", "--undo"); r.code != exitOK || strings.Contains(r.stdout+r.stderr, "PATH") {
+			t.Errorf("setup --undo = %d %q %q; want no warning", r.code, r.stdout, r.stderr)
+		}
+	}
+
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, name := range []string{"Claude Code", "Codex"} {
+		t.Run(name, func(t *testing.T) { harness(name); check(t, true) })
+	}
+	// OpenCode's plugin registers its sessions without running agentbus.
+	t.Run("OpenCode", func(t *testing.T) { harness("OpenCode"); check(t, false) })
+
+	shim := "agentbus" // npm's, which is never the binary it runs
+	if runtime.GOOS == "windows" {
+		shim = "agentbus.cmd"
+	}
+	if err := os.WriteFile(filepath.Join(bin, shim), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("npm's shim on PATH", func(t *testing.T) { harness("Claude Code"); check(t, false) })
 }
 
 // A launcher names a session with AGENTBUS_TITLE; empty or unset, the folder's name stays the title.
