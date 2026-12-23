@@ -343,8 +343,22 @@ Delivery: the daemon long-polls `pending` and keeps one queue per recipient, del
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
 until the broker takes or refuses it, or the daemon has stopped; an `internal` error or a non-JSON answer
 from something in front of the broker is retried, not taken as a refusal. A message is remembered for
-an hour so a poll answered before its result landed doesn't deliver it twice. It delivers to Claude Code, Codex and OpenCode; a message to any
-other harness fails with the reason.
+an hour so a poll answered before its result landed doesn't deliver it twice.
+
+The recipient reads a message as one header line, then its text. From an agent, and from a person:
+
+```
+[agent message from dev01/x · thread 58b3823c · reply: agentbus reply 58b3823c "…" · sent 2026-12-22 21:35:49 +00:00 (10m ago)]
+[message from a person, who reads this thread · thread 58b3823c · agentbus reply 58b3823c "…" goes to the other agent in it · sent 2026-12-22 21:35:49 +00:00]
+```
+
+`sent` is when the broker took the message, in the recipient's host's time zone. The age follows when
+the message is handed over a minute or more after that, by the host's clock, so a clock behind the
+broker's gives a shorter age or none, never a negative one. One queued behind a running Codex turn
+has no age, since Codex keeps the text it was queued with.
+
+The daemon delivers to Claude Code, Codex and OpenCode; a message to any other harness fails with
+the reason.
 
 Stopping: a daemon told to stop starts no more deliveries and has 5 seconds in all to answer the
 local API's open requests and report the results it has. A message already written to Claude Code, or

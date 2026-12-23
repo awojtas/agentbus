@@ -147,9 +147,31 @@ func TestDeliversToAnIdleOpenCodeSession(t *testing.T) {
 			t.Errorf("text lacks %q:\n%s", want, d.Text)
 		}
 	}
+	if !sentNow.MatchString(d.Text) {
+		t.Errorf("the header doesn't end with when it was sent alone:\n%s", d.Text)
+	}
 	h.result(t, wire.DeliveryResult{ID: d.ID, State: wire.StateDelivered})
 	if m := <-sent; m.State != wire.StateDelivered {
 		t.Fatalf("state = %s (%s), want delivered", m.State, m.Reason)
+	}
+}
+
+// The age is the one when a poll takes the message, not when it was first offered.
+func TestOpenCodeMessageAgesWhileItWaits(t *testing.T) {
+	o := newOpenCode(func() {})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	const wait = 100 * time.Millisecond
+	go func() {
+		defer close(done)
+		o.deliver(ctx, wire.Handle{OpenCodeSession: "ses_a"}, wire.Message{ID: "m1", Thread: "t1", Text: "hold",
+			Sent: time.Now().Add(-10*time.Minute + wait)}, func() bool { return true })
+	}()
+	defer func() { cancel(); <-done }()
+	time.Sleep(2 * wait)
+	d, ok := o.next(ctx, wire.DeliveryPoll{PID: os.Getpid(), Idle: []string{"ses_a"}})
+	if !ok || !strings.Contains(d.Text, " (10m ago)]\n") {
+		t.Errorf("delivery = %+v, want one sent 10m ago", d)
 	}
 }
 

@@ -134,7 +134,13 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 	if w.landed(h.CodexRollout) {
 		return wire.StateDelivered, ""
 	}
-	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m))
+	// Codex keeps the text as it is queued now, so behind a running turn an age would be out of date
+	// by the time it is read.
+	var read time.Time
+	if c.status(h) == wire.StatusIdle {
+		read = time.Now()
+	}
+	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m, read))
 	if err != nil {
 		if ctx.Err() != nil {
 			return wire.StateQueued, ""

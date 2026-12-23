@@ -43,6 +43,8 @@ type openCode struct {
 }
 
 type offer struct {
+	m wire.Message
+	// d has its text once a poll takes it, so the text says how old the message is then.
 	d wire.Delivery
 	// claimed is when a poll took it; zero while it waits for one.
 	claimed time.Time
@@ -67,7 +69,7 @@ func (o *openCode) status(h wire.Handle) wire.SessionStatus {
 	return wire.StatusIdle
 }
 
-// deliver offers m, as text, to the next poll that lists the session as idle, and waits for the
+// deliver offers m to the next poll that lists the session as idle, and waits for the
 // plugin's result. live reports whether the session is still registered and running; while no poll
 // has taken the message, a session that ends fails it. It returns StateQueued only when ctx ends
 // before a poll takes the message, or once the plugin has handed it back.
@@ -76,7 +78,7 @@ func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, l
 		// Registrations from before the plugin needn't carry it, so it isn't required.
 		return wire.StateFailed, "the session registered no OpenCode session ID"
 	}
-	of := &offer{d: wire.Delivery{ID: m.ID, Session: h.OpenCodeSession, Text: frame(m)}, result: make(chan wire.DeliveryResult, 1)}
+	of := &offer{m: m, d: wire.Delivery{ID: m.ID, Session: h.OpenCodeSession}, result: make(chan wire.DeliveryResult, 1)}
 	o.mu.Lock()
 	o.offers[of.d.Session] = of
 	o.wakeLocked()
@@ -161,8 +163,10 @@ func (o *openCode) next(ctx context.Context, p wire.DeliveryPoll) (wire.Delivery
 					return wire.Delivery{}, false
 				}
 				of.claimed = time.Now()
+				of.d.Text = frame(of.m, of.claimed)
+				d := of.d
 				o.mu.Unlock()
-				return of.d, true
+				return d, true
 			}
 		}
 		wake := o.wake
