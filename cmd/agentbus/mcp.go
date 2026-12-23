@@ -50,7 +50,8 @@ func (c *cli) mcp(args []string) int {
 	s := &mcp.Server{Name: "agentbus", Version: version, Instructions: mcpInstructions, Tools: []mcp.Tool{{
 		Name: "list",
 		Description: "The sessions you can message: host/title, harness, status, group and roles, with you marked (you). " +
-			"Sessions that have ended are left out unless all is true.",
+			"A status ending in \"not heard from since\" is a session whose workstation has stopped reporting: a message to it waits " +
+			"until it's back. Sessions that have ended are left out unless all is true.",
 		InputSchema: object(map[string]any{
 			"all":   map[string]string{"type": "boolean", "description": "Include sessions that have ended"},
 			"role":  str("Only the sessions that have this role, such as ci-engineer"),

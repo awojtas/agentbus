@@ -189,6 +189,11 @@ var now = func() int64 { return time.Now().UnixNano() }
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 
+// unheardAfter is how old a host's last report can be before the host counts as not heard from. A
+// daemon reports every 30 seconds, so an older one means it missed two. The CLI allows 30 seconds
+// before a queued send, which has itself waited wire.SendWait: the same two reports.
+const unheardAfter = 60 * time.Second
+
 const sessionCols = `id, host, title, grp, roles, purpose, harness, status, waiting, last_seen, muted`
 
 type scanner interface{ Scan(...any) error }
@@ -201,6 +206,7 @@ func scanSession(r scanner) (wire.Session, error) {
 		return s, err
 	}
 	s.LastSeen = fromNanos(seen)
+	s.Unheard = s.Status != wire.StatusGone && seen < now()-int64(unheardAfter)
 	if err := json.Unmarshal([]byte(roles), &s.Roles); err != nil {
 		return s, fmt.Errorf("broker: session %s's roles: %w", s.ID, err)
 	}
@@ -259,16 +265,17 @@ func (s *Store) resolve(ctx context.Context, q querier, to string) (wire.Session
 // says how many it was picked from. The sender is left out so a session can reach another that shares
 // its role. A repo often has several sessions of one seat, so more than one is not refused, as a title
 // is: an idle one goes first, then the one with the newest message sent or received (last_seen is a
-// host's sync time, the same for all its sessions), then the newest registration. A muted one goes
-// last, since a send to it is refused and a retry would pick it again.
+// host's sync time, the same for all its sessions), then the newest registration. One whose host
+// hasn't been heard from goes after all of those, since its status is only what it last was. A muted
+// one goes last, since a send to it is refused and a retry would pick it again.
 func (s *Store) resolveRole(ctx context.Context, q querier, from, role, group string) (wire.Session, int, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+sessionCols+` FROM sessions
 		WHERE status != ? AND id != ? AND (? = '' OR grp = ?) AND EXISTS (SELECT 1 FROM json_each(sessions.roles) WHERE value = ?)
-		ORDER BY muted, status = ? DESC,
+		ORDER BY muted, last_seen < ?, status = ? DESC,
 			max(coalesce((SELECT max(seq) FROM messages WHERE from_id = sessions.id), 0),
 				coalesce((SELECT max(seq) FROM messages WHERE to_id = sessions.id), 0)) DESC,
 			rowid DESC`,
-		string(wire.StatusGone), from, group, group, role, string(wire.StatusIdle))
+		string(wire.StatusGone), from, group, group, role, now()-int64(unheardAfter), string(wire.StatusIdle))
 	if err != nil {
 		return wire.Session{}, 0, err
 	}

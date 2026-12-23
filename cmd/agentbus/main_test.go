@@ -198,6 +198,25 @@ func TestListShowsWhatASessionIsWorkingOn(t *testing.T) {
 	}
 }
 
+func TestListMarksAWorkstationThatStoppedReporting(t *testing.T) {
+	d := start(t)
+	d.sessions = []wire.Session{
+		{ID: "s2", Host: "host2", Title: "bob", Harness: wire.HarnessCodex, Status: wire.StatusIdle, LastSeen: sent, Unheard: true},
+		// Its time alone says nothing: only the broker can compare it with the broker's clock.
+		{ID: "s3", Host: "host3", Title: "eve", Harness: wire.HarnessCodex, Status: wire.StatusIdle, LastSeen: sent},
+	}
+	want := "host2/bob  codex  idle, not heard from since " + sent.Local().Format("2006-01-02 15:04") + "\n" +
+		"host3/eve  codex  idle\n"
+	if r := runCLI("", env, "list"); r.code != 0 || r.stdout != want {
+		t.Fatalf("list = %d %q, want %q", r.code, r.stdout, want)
+	}
+	r := runCLI("", env, "list", "--json")
+	var ss []wire.Session
+	if r.code != 0 || json.Unmarshal([]byte(r.stdout), &ss) != nil || len(ss) != 2 || ss[0].Status != wire.StatusIdle || !ss[0].Unheard || ss[1].Unheard {
+		t.Fatalf("list --json = %d %q", r.code, r.stdout)
+	}
+}
+
 func TestList(t *testing.T) {
 	d := start(t)
 	r := runCLI("", env, "list")

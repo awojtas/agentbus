@@ -621,6 +621,64 @@ func TestSendToARole(t *testing.T) {
 	}
 }
 
+// TestSendToARolePrefersAHostThatReports holds that a workstation that stopped reporting comes last,
+// though its sessions stay listed as they last were, and still gets the message when it's the only one.
+func TestSendToARolePrefersAHostThatReports(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	was, start := now, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	at := start
+	now = func() int64 { return at.UnixNano() }
+	t.Cleanup(func() { now = was })
+	sync := func(host, id string, st wire.SessionStatus, roles ...string) {
+		t.Helper()
+		if err := s.syncHost(ctx, host, []wire.Report{{ID: id, Title: id, Roles: roles, Harness: wire.HarnessClaude, Status: st}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync("laptop", "stale", wire.StatusIdle, "ci-engineer", "sre")
+	sync("host1", "me", wire.StatusIdle)
+	sync("host2", "fresh", wire.StatusBusy, "ci-engineer")
+
+	// One late report isn't a workstation that's gone: idle first still holds.
+	at = start.Add(unheardAfter)
+	sync("host2", "fresh", wire.StatusBusy, "ci-engineer")
+	if m := send(t, s, "me", wire.SendRequest{ID: "m1", Role: "ci-engineer", Text: "x"}); m.To != "stale" {
+		t.Fatalf("a report late: went to %s, want the idle one", m.To)
+	}
+	if listed(t, s)["stale"].Unheard {
+		t.Fatal("a report late: listed as unheard")
+	}
+
+	at = at.Add(time.Second)
+	if m := send(t, s, "me", wire.SendRequest{ID: "m2", Role: "ci-engineer", Text: "x"}); m.To != "fresh" || m.Picked != 2 {
+		t.Fatalf("went to %s, picked from %d; want fresh from 2", m.To, m.Picked)
+	}
+	if m := send(t, s, "me", wire.SendRequest{ID: "m3", Role: "sre", Text: "x"}); m.To != "stale" || m.State != wire.StateQueued {
+		t.Fatalf("only a stale one has it: went to %s, %s; want stale, queued", m.To, m.State)
+	}
+	got := listed(t, s)
+	if st := got["stale"]; !st.Unheard || st.Status != wire.StatusIdle || !st.LastSeen.Equal(start) {
+		t.Fatalf("stale listed as %+v", st)
+	}
+	if got["fresh"].Unheard {
+		t.Fatal("fresh listed as unheard")
+	}
+
+	// It reports again, then ends: ended says it all.
+	sync("laptop", "stale", wire.StatusIdle, "ci-engineer")
+	if listed(t, s)["stale"].Unheard {
+		t.Fatal("still unheard after reporting")
+	}
+	if err := s.syncHost(ctx, "laptop", nil); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(time.Hour)
+	if st := listed(t, s)["stale"]; st.Unheard || st.Status != wire.StatusGone {
+		t.Fatalf("ended listed as %+v", st)
+	}
+}
+
 // TestSendToARolePicksOne holds the rule a send by role picks by when more than one live session has
 // the role: an idle one before a busy one, then the one with the newest message sent or received,
 // then the newest registration.
