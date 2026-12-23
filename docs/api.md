@@ -654,16 +654,16 @@ up each harness whose configuration folder exists or whose CLI is on `PATH`, lea
 already set up, and prints what it did to each item: `added`, `unchanged`, `skipped` (with why) or
 `failed`. `--undo` removes only what setup wrote. Both exit 1 when an item failed, after doing the rest.
 
-The Claude Code and Codex hooks run plain `agentbus`. When either harness is there and `agentbus`
-isn't on the `PATH` setup itself has, setup warns that their sessions may not register, and gives the
-folder and the command that adds it; `--json` has the same text in `warning`, absent otherwise. It is
-only a warning, and exits 0: a harness started elsewhere can have another `PATH`.
-
 | Harness | What setup installs |
 |---|---|
 | Claude Code | A `SessionStart` hook, `agentbus hook claude`, in `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`; the [MCP server](#mcp-server), through `claude mcp add` |
 | Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, replacing the rule an earlier release's setup wrote; a file setup didn't write, or one changed since, is left alone, and `skipped` when it lacks the current rule; the MCP server's table in `config.toml` there |
 | OpenCode | The plugin, as `opencode install` writes it, which also gives agents [the instructions](#daemon) |
+
+The Claude Code and Codex hooks run plain `agentbus`. When either harness is there and `agentbus`
+isn't on the `PATH` setup itself has, setup warns that their sessions may not register, and gives the
+folder and the command that adds it; `--json` has the same text in `warning`, absent otherwise. It is
+only a warning, and exits 0: a harness started elsewhere can have another `PATH`.
 
 Codex runs a hook only once someone trusts it: at its next start it shows "Hooks need review", and
 "Trust all and continue" trusts them. Trusted hooks run outside Codex's sandbox.

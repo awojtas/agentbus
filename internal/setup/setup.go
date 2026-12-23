@@ -174,7 +174,7 @@ func PathWarning(steps []Step) (string, error) {
 		add = `[Environment]::SetEnvironmentVariable('Path', "` + dir + `;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')`
 		reload = "open a new terminal"
 	}
-	return fmt.Sprintf("agentbus isn't on this shell's PATH, so Claude Code and Codex sessions may not register: their hooks run it by name. Add its folder, %s,%s:\n\n  %s\n\nThen %s and restart your sessions.",
+	return fmt.Sprintf("agentbus isn't on this shell's PATH, so Claude Code and Codex sessions may not register: their hooks run it by name. Add its folder, %s, to PATH%s:\n\n  %s\n\nThen %s and restart your sessions.",
 		dir, where, add, reload), nil
 }
 
