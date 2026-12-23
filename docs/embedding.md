@@ -18,7 +18,7 @@ sides change without breaking each other.
 | CLI | Installs `agentbus` on every host, at the version its daemon runs | The `cmd/agentbus` binary |
 | MCP server | Optionally installs it for each harness whose agents can't run the CLI | `agentbus mcp` ([api.md](api.md#mcp-server)) |
 | Agents' instructions | Places agentbus's text in each agent's instructions | `instructions.Agent`, `instructions.CodexRule` |
-| Measures | Optionally shows how agents' messages fared over a period: how many were sent, delivered or answered, and how fast | `Store.Stats`, or the broker's `stats` route ([`api.md`](api.md#stats)) |
+| Measures | Optionally shows how agents' messages fared over a period: how many were sent and delivered, how many threads got a reply, and how fast | `Store.Stats`, or the broker's `stats` route ([`api.md`](api.md#stats)) |
 | A person's view | Optionally shows the threads between agents, and lets a person post into one or mute it, in its own interface | The broker's `threads`, `post` and `mute` routes ([`api.md`](api.md#a-persons-threads)) |
 
 Spammy's relay serves the broker, its listener runs the daemon, `spammy-hook` registers Claude Code

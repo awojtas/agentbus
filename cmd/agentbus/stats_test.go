@@ -52,7 +52,7 @@ func TestStats(t *testing.T) {
 	startStats(t, d)
 	r := runCLI("", personEnv, "stats", "--since", "24h")
 	want := sent.Add(-24*time.Hour).Local().Format("2006-01-02 15:04") + " to " + sent.Local().Format("2006-01-02 15:04") + "\n" +
-		"asks:        3 sent, 2 answered, 1 unanswered\n" +
+		"threads:     3 started, 2 got a reply, 1 with no reply\n" +
 		"reply time:  median 20s, 90th percentile 1m30s\n" +
 		"delivery:    median 3s, 90th percentile 2m13s, longest 12m12s\n" +
 		"messages:    5 sent: 4 delivered, 1 queued, 0 held, 0 unconfirmed, 0 failed, 0 muted\n" +
@@ -67,7 +67,7 @@ func TestStats(t *testing.T) {
 
 	d.report.Asks = wire.AskStats{Asked: 1, Unanswered: 1}
 	if r := runCLI("", personEnv, "stats"); !strings.Contains(r.stdout, "reply time:  no replies\n") || d.queries[1] != "since=24h0m0s" {
-		t.Errorf("stats with nothing answered, by default the last day: %+v, queries %q", r, d.queries)
+		t.Errorf("stats with no replies, by default the last day: %+v, queries %q", r, d.queries)
 	}
 }
 
@@ -138,6 +138,13 @@ func TestStatsJSONHoldsCountsOnly(t *testing.T) {
 		}
 	}
 	walk("", got)
+	// Scripts read these names, whatever the printed report calls them.
+	asks, _ := got["asks"].(map[string]any)
+	for k, want := range map[string]float64{"asked": 3, "answered": 2, "unanswered": 1, "replyMedianSeconds": 20, "replyP90Seconds": 90.4} {
+		if asks[k] != want {
+			t.Errorf("stats --json asks.%s = %v, want %v", k, asks[k], want)
+		}
+	}
 	if u, ok := got["unreached"].(map[string]any); !ok || u["unknownTitle"] != 2.0 || u["ambiguousRole"] != 1.0 {
 		t.Errorf("stats --json unreached = %v", got["unreached"])
 	}

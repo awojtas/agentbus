@@ -38,8 +38,9 @@ func stats(t *testing.T, s *Store, until time.Time, period time.Duration) wire.S
 	return st
 }
 
-// The issue's example: three asks in the period, two answered after 10s and 30s, one still queued.
-func TestStatsCountsAsksRepliesAndStates(t *testing.T) {
+// Three threads started in the period: two got a reply, after 10s and 30s, and one's first message is
+// still queued.
+func TestStatsCountsThreadsRepliesAndStates(t *testing.T) {
 	s := open(t)
 	register(t, s, "host1", "a", "alpha")
 	register(t, s, "host2", "b", "beta")
@@ -47,8 +48,8 @@ func TestStatsCountsAsksRepliesAndStates(t *testing.T) {
 	register(t, s, "host2", "d", "delta")
 	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
-	// Before the period: an ask and its reply, which aren't counted.
-	old := sendAt(t, s, base.Add(-48*time.Hour), "a", wire.SendRequest{ID: "old", To: "beta", Text: "old ask"})
+	// Before the period: a thread and its reply, which aren't counted.
+	old := sendAt(t, s, base.Add(-48*time.Hour), "a", wire.SendRequest{ID: "old", To: "beta", Text: "old"})
 	sendAt(t, s, base.Add(-48*time.Hour+time.Second), "b", wire.SendRequest{ID: "old-r", Thread: old.Thread, Text: "old reply"})
 
 	one := sendAt(t, s, base, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "one"})
@@ -82,6 +83,19 @@ func TestStatsCountsAsksRepliesAndStates(t *testing.T) {
 	st = stats(t, s, base.Add(time.Hour), 57*time.Minute)
 	if (st.Asks != wire.AskStats{}) || (st.Messages != wire.MessageStats{}) {
 		t.Errorf("a period after every message: %+v", st)
+	}
+}
+
+// An answer sent as a new thread isn't seen as a reply: both threads count as having none.
+func TestStatsDoesntSeeAnAnswerOnANewThread(t *testing.T) {
+	s := open(t)
+	register(t, s, "host1", "a", "alpha")
+	register(t, s, "host2", "b", "beta")
+	base := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	sendAt(t, s, base, "a", wire.SendRequest{ID: "m1", To: "beta", Text: "which database?"})
+	sendAt(t, s, base.Add(time.Minute), "b", wire.SendRequest{ID: "m2", To: "alpha", Text: "the second one"})
+	if st := stats(t, s, base.Add(time.Hour), 24*time.Hour); st.Asks != (wire.AskStats{Asked: 2, Unanswered: 2}) {
+		t.Errorf("asks = %+v, want two threads with no reply", st.Asks)
 	}
 }
 

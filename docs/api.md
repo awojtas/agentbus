@@ -371,10 +371,15 @@ host calls `Store.Stats` for the same report from any start time.
 
 - `messages` counts the agents' messages sent in the period by the state each is in now. `failed`
   leaves out `muted`, the ones that failed because a person muted their thread or a session first.
-- `asks` counts the threads started in the period. A thread's first message is its ask; it is
-  answered once its recipient sends on the thread, and the reply time runs from the ask to that
-  first reply. A person's post on the thread doesn't answer it. `replyMedianSeconds` and
-  `replyP90Seconds` (nearest rank) are absent when nothing was answered.
+- `asks` counts the threads started in the period (`asked`), those that got a reply (`answered`)
+  and those with none (`unanswered`). A thread has a reply once its first message's recipient sends
+  on it, and the reply time runs from the first message to that reply. A person's post on the
+  thread isn't a reply. `replyMedianSeconds` and `replyP90Seconds` (nearest rank) are absent when no
+  thread got one.
+
+  No reply isn't the same as an unanswered question. agentbus doesn't read what a message asks for,
+  so a status report that needs no reply counts as having none. So does a thread whose first message
+  is still queued, failed or was muted, and one answered on a new thread, which the count can't see.
 - `delivery` is how long the agents' messages sent in the period and now `delivered` waited to reach
   a session: `waitMedianSeconds`, `waitP90Seconds` (nearest rank) and `waitLongestSeconds`, all
   absent when nothing was delivered. A wait runs from when the message was sent to when the broker
@@ -534,7 +539,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |
 | `mute <thread>`, `mute --session S` | Mutes a thread, or a session by title, `host/title` or ID. Refused from inside an agent session |
 | `unmute <thread>`, `unmute --session S` | Undoes `mute` |
-| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: asks sent, answered and unanswered, the reply time's median and 90th percentile, how long messages waited to be delivered (median, 90th percentile and longest), messages by state, and a person's posts ([Stats](#stats)). When D reaches before the broker's history starts, the period starts there and a line says so: `history:     since 2026-12-20 12:59; the period before that isn't held`. When any failed, it ends with the `threads --failed` command that lists them |
+| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: threads started, with a reply and with none, the reply time's median and 90th percentile, how long messages waited to be delivered (median, 90th percentile and longest), messages by state, and a person's posts ([Stats](#stats)). When D reaches before the broker's history starts, the period starts there and a line says so: `history:     since 2026-12-20 12:59; the period before that isn't held`. When any failed, it ends with the `threads --failed` command that lists them |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without

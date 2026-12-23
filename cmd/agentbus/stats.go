@@ -39,7 +39,7 @@ func (c *cli) stats(args []string) int {
 		if h := st.History; h != nil && st.Until.Add(-*since).Before(h.Since) {
 			fmt.Fprintf(c.stdout, "history:     %s; the period before that isn't held\n", historySince(h))
 		}
-		fmt.Fprintf(c.stdout, "asks:        %d sent, %d answered, %d unanswered\n", a.Asked, a.Answered, a.Unanswered)
+		fmt.Fprintf(c.stdout, "threads:     %d started, %d got a reply, %d with no reply\n", a.Asked, a.Answered, a.Unanswered)
 		fmt.Fprintf(c.stdout, "reply time:  %s\n", replies)
 		if d := st.Delivery; d != nil {
 			delivery := "no deliveries"

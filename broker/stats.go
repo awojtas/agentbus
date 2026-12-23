@@ -11,7 +11,8 @@ import (
 )
 
 // Stats reports how the agents' messages sent from since until now fared, and how many messages a
-// person posted. An ask is a thread's first message, answered once its recipient sends on the thread.
+// person posted. Its Asks count the threads started in the period, and those whose first message's
+// recipient has since sent on the thread: a thread with no reply isn't necessarily a question ignored.
 // A since before 1970, the zero time included, counts everything. A since before the retention
 // period (Store.SetRetention) starts, or before the database's history does, is moved to that start,
 // which the answer's Since says.
@@ -111,7 +112,7 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 		return st, err
 	}
 
-	// Each ask with its recipient's first reply on the thread, if any.
+	// Each thread's first message, with its recipient's first reply on the thread, if any.
 	rows, err = s.db.QueryContext(ctx, `SELECT a.sent, (SELECT min(r.sent) FROM messages r
 			WHERE r.thread = a.thread AND r.seq > a.seq AND r.person = 0
 				AND r.from_id = a.to_id)
@@ -123,14 +124,14 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 	defer rows.Close()
 	var replies []time.Duration
 	for rows.Next() {
-		var asked int64
+		var started int64
 		var replied sql.NullInt64
-		if err := rows.Scan(&asked, &replied); err != nil {
+		if err := rows.Scan(&started, &replied); err != nil {
 			return st, err
 		}
 		st.Asks.Asked++
 		if replied.Valid {
-			replies = append(replies, time.Duration(max(replied.Int64-asked, 0)))
+			replies = append(replies, time.Duration(max(replied.Int64-started, 0)))
 		}
 	}
 	if err := rows.Err(); err != nil {
