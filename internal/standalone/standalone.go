@@ -63,6 +63,9 @@ var IdentityVars = []string{"CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "CLAUDE_CO
 // ErrNotJoined is returned by LoadDaemon when this user hasn't joined a broker.
 var ErrNotJoined = errors.New("this workstation hasn't joined a broker: run agentbus setup")
 
+// ErrCertificate is a broker whose certificate isn't the join token's. A daemon passes it on as text.
+var ErrCertificate = errors.New("broker's certificate isn't the one in the join token")
+
 // hostPattern is the broker's bound on a host name (broker.hostPattern).
 var hostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
@@ -145,7 +148,7 @@ func Client(cert string) *http.Client {
 			}
 			got := sha256.Sum256(cs.PeerCertificates[0].Raw)
 			if subtle.ConstantTimeCompare(got[:], want) != 1 {
-				return errors.New("broker's certificate isn't the one in the join token")
+				return ErrCertificate
 			}
 			return nil
 		},

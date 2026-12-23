@@ -111,8 +111,7 @@ func (c *cli) check(r *statusReport) int {
 
 	sessions, err := cl.Sessions(ctx)
 	if err != nil {
-		return fail(exitRefused, "the daemon on %s can't reach the broker (%v): check the broker is up and the daemon's broker address and token",
-			cfg.Host, err)
+		return fail(exitRefused, "%s", brokerProblem(err, cfg.Protocol, joinedURL(cfg)))
 	}
 	r.Broker = true
 	// The smallest read that carries the history start. Without it status still says what it can.

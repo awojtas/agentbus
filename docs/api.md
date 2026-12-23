@@ -609,11 +609,14 @@ which. Each step is skipped when it is already done:
    otherwise it is installed, or replaced, and started. The definition names the binary's build. The
    service runs `agentbus broker --follow <binary>`, the binary setup ran from; see [Upgrades](#upgrades).
    The broker's own daemon joins it on loopback.
-2. The join: refused, saving nothing, when the broker doesn't take the token. A workstation already
+2. The join: refused, saving nothing, when the broker doesn't answer or refuses. The error says
+   which: the broker is older or newer than this workstation, can't be reached, or has another
+   secret or certificate than the token's; and what to fix on which machine. A workstation already
    joined with the same token and host name is left alone. The host name is `--host`, else the one
    joined with, else the machine's name.
 3. The `agentbus-daemon` service, as the broker's, checked by the daemon answering as that host;
-   restarted when the join changed. Then the daemon must reach the broker.
+   restarted when the join changed. Then the daemon must reach the broker, or setup fails with the
+   same errors as the join.
 4. The harnesses, as below.
 
 A broker's setup runs the broker with `--keep` when it is given one, and ends with the token for

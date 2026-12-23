@@ -300,3 +300,33 @@ func TestEveryErrorCodeHasAStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestSpeaksReadsProtocolsRefusal(t *testing.T) {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set(wire.ProtocolHeader, "1.0")
+	Protocol(http.NotFoundHandler()).ServeHTTP(w, r)
+	var e wire.Error
+	if err := json.Unmarshal(w.Body.Bytes(), &e); err != nil || Speaks(e.Message) != wire.ProtocolVersion {
+		t.Errorf("Speaks(%q) = %q, want %q", e.Message, Speaks(e.Message), wire.ProtocolVersion)
+	}
+	for _, msg := range []string{"", "bad token", "this end speaks ", "this end speaks x.y"} {
+		if v := Speaks(msg); v != "" {
+			t.Errorf("Speaks(%q) = %q, want none", msg, v)
+		}
+	}
+}
+
+func TestOlder(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"2.9", "2.10", true}, {"2.10", "2.9", false}, {"2.10", "2.10", false}, {"1.12", "2.0", true}, {"3.0", "2.10", false},
+		{"", "2.10", false}, {"2.10", "", false}, {"x", "2.0", false},
+	} {
+		if got := Older(tc.a, tc.b); got != tc.want {
+			t.Errorf("Older(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
 	"github.com/awojtas/agentbus/v3/internal/setup"
 	"github.com/awojtas/agentbus/v3/internal/standalone"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // Tests replace these, which reach the service manager, the user's harness configuration and the
@@ -173,7 +174,7 @@ func (c *cli) setupMachine(role, token, host string, given brokerChoices) int {
 		err := standalone.Check(ctx, j)
 		cancel()
 		if err != nil {
-			return c.refuse("setup", fmt.Errorf("the broker at %s didn't take the token: %w", j.URL, err))
+			return c.refuse("setup", errors.New(brokerProblem(err, wire.ProtocolVersion, j.URL)))
 		}
 		if err := standalone.SaveDaemon(standalone.DaemonConfig{Host: host, Join: j}); err != nil {
 			return c.refuse("setup", err)
@@ -184,8 +185,8 @@ func (c *cli) setupMachine(role, token, host string, given brokerChoices) int {
 	if r.Daemon, err = c.ensure("daemon", nil, rejoin, func(ctx context.Context) bool { return daemonServes(ctx, host) }); err != nil {
 		return c.refuse("setup", err)
 	}
-	if err := daemonReachesBroker(); err != nil {
-		return c.refuse("setup", fmt.Errorf("the daemon is running but can't reach the broker at %s (%v): check the broker is up and port %d is open in its firewall", j.URL, err, brokerPort))
+	if err := daemonReachesBroker(j.URL); err != nil {
+		return c.refuse("setup", err)
 	}
 	return c.finish(r)
 }
@@ -400,13 +401,24 @@ func daemonServesAny(ctx context.Context) bool {
 	return err == nil
 }
 
-func daemonReachesBroker() error {
+// daemonReachesBroker checks that the daemon reaches the broker at url, which it joined.
+func daemonReachesBroker(url string) error {
 	hc, base, err := connect()
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), endpoint.RequestTimeout)
 	defer cancel()
-	_, err = client.New(hc, base).Sessions(ctx)
-	return err
+	cl := client.New(hc, base)
+	cfg, err := cl.Config(ctx)
+	if err != nil {
+		return fmt.Errorf("the daemon didn't answer: %w", err)
+	}
+	if m := protocolMismatch(cfg.Protocol); m != "" {
+		return errors.New(m)
+	}
+	if _, err := cl.Sessions(ctx); err != nil {
+		return errors.New(brokerProblem(err, cfg.Protocol, url))
+	}
+	return nil
 }

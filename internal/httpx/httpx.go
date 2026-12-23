@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/awojtas/agentbus/v3/wire"
@@ -17,16 +18,48 @@ import (
 // sessions is far smaller than this.
 const maxBody = 1 << 20
 
+// speaksPhrase precedes, in Protocol's refusal, the version the refusing end speaks. Speaks reads it
+// back from other releases' refusals, so it can't change.
+const speaksPhrase = "this end speaks "
+
+// NoAnswer starts the daemon's error for a broker that never answered, before the cause.
+const NoAnswer = "the broker didn't answer: "
+
 // Protocol refuses a request whose wire.ProtocolHeader this package can't speak.
 func Protocol(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Get(wire.ProtocolHeader); !wire.Compatible(v) {
 			Error(w, &wire.Error{Code: wire.ErrProtocol,
-				Message: "protocol " + v + " isn't supported; this end speaks " + wire.ProtocolVersion})
+				Message: "protocol " + v + " isn't supported; " + speaksPhrase + wire.ProtocolVersion})
 			return
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// Speaks is the protocol spoken by the end that sent msg, Protocol's refusal, or "" when msg doesn't
+// say.
+func Speaks(msg string) string {
+	_, v, _ := strings.Cut(msg, speaksPhrase)
+	if _, _, ok := SplitVersion(v); !ok {
+		return ""
+	}
+	return v
+}
+
+// Older reports whether protocol a is older than b. It is false when either isn't a version.
+func Older(a, b string) bool {
+	aMaj, aMin, ok1 := SplitVersion(a)
+	bMaj, bMin, ok2 := SplitVersion(b)
+	return ok1 && ok2 && (aMaj < bMaj || aMaj == bMaj && aMin < bMin)
+}
+
+// SplitVersion splits a protocol version, "major.minor".
+func SplitVersion(v string) (maj, min int, ok bool) {
+	a, b, ok := strings.Cut(v, ".")
+	maj, err1 := strconv.Atoi(a)
+	min, err2 := strconv.Atoi(b)
+	return maj, min, ok && err1 == nil && err2 == nil && maj >= 0 && min >= 0
 }
 
 // Decode reads r's JSON body into v, answering 400 itself and returning false when it can't.
