@@ -14,10 +14,10 @@ const Agent = "To message another agent session, on this or another of the owner
 	"its recipient can take it, so don't send it again. If a message you sent " +
 	"fails after `agentbus send` returned, an agentbus notice arrives the same way, saying why. Answer a message " +
 	"with `agentbus reply <thread> \"<message>\"`. A send or reply that fails saying nothing was sent can be sent " +
-	"again in a few minutes."
+	"again in a few minutes. `agentbus thread <thread>` shows a thread's messages in full; `agentbus threads` lists threads."
 
 // CodexRule is a Codex execpolicy rule that lets the commands an agent runs reach the daemon from
 // Codex's sandbox, which on Linux refuses every connect; every other command stays sandboxed. Hosts
 // write it to a file under Codex's rules folder, with any comment of their own before it.
-const CodexRule = `prefix_rule(pattern=["agentbus", ["list", "send", "reply", "inbox"]], decision="allow")
+const CodexRule = `prefix_rule(pattern=["agentbus", ["list", "send", "reply", "inbox", "thread", "threads"]], decision="allow")
 `

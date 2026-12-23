@@ -273,6 +273,74 @@ func TestUndoLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+// previousRule is the rule file setup wrote up to v3.12.0, before agents could read threads.
+const previousRule = "# Written by agentbus setup. It lets agents reach the daemon from Codex's sandbox.\n" +
+	`prefix_rule(pattern=["agentbus", ["list", "send", "reply", "inbox"]], decision="allow")` + "\n"
+
+func TestInstallUpdatesThePreviousReleasesRule(t *testing.T) {
+	h := newHome(t, "codex")
+	path := filepath.Join(h.codex, "rules", "agentbus.rules")
+	write(t, path, previousRule)
+	steps, err := Install()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := results(steps)["Codex sandbox rule"]; got != Added {
+		t.Errorf("install = %s, want %s", got, Added)
+	}
+	if got := read(t, path); got != codexRule {
+		t.Errorf("agentbus.rules = %q, want %q", got, codexRule)
+	}
+}
+
+func TestUndoRemovesThePreviousReleasesRule(t *testing.T) {
+	h := newHome(t, "codex")
+	path := filepath.Join(h.codex, "rules", "agentbus.rules")
+	write(t, path, previousRule)
+	steps, err := Undo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := results(steps)["Codex sandbox rule"]; got != Removed || exists(path) {
+		t.Errorf("undo = %s, file there: %t", got, exists(path))
+	}
+}
+
+// An older rule a host wrote, or setup's own with the user's lines added, isn't setup's to replace or
+// remove; install says so.
+func TestSetupLeavesOthersOlderRules(t *testing.T) {
+	_, rule, _ := strings.Cut(previousRule, "\n")
+	for name, body := range map[string]string{
+		"a host's":        "# Written by spammy-hook install.\n" + rule,
+		"the user's own":  rule,
+		"setup's, edited": previousRule + `prefix_rule(pattern=["gh"], decision="allow")` + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHome(t, "codex")
+			path := filepath.Join(h.codex, "rules", "agentbus.rules")
+			write(t, path, body)
+			steps, err := Install()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range steps {
+				if s.Item == "sandbox rule" && (s.Result != Skipped || s.Detail == "") {
+					t.Errorf("install = %+v, want it skipped, saying why", s)
+				}
+			}
+			if steps, err = Undo(); err != nil {
+				t.Fatal(err)
+			}
+			if got := results(steps)["Codex sandbox rule"]; got != Unchanged {
+				t.Errorf("undo = %s, want %s", got, Unchanged)
+			}
+			if got := read(t, path); got != body {
+				t.Errorf("agentbus.rules = %q, want it as it was: %q", got, body)
+			}
+		})
+	}
+}
+
 // Setup removes its own table and the subtables Codex adds under it, wherever they ended up.
 func TestUndoCodexTableWithSubtables(t *testing.T) {
 	h := newHome(t, "codex")

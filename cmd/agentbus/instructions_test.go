@@ -39,7 +39,25 @@ func TestInstructionsNameRealCommands(t *testing.T) {
 			t.Errorf("Agent names %q, which CodexRule doesn't allow", n[1])
 		}
 	}
-	if slices.Contains(allowed, "register") {
-		t.Error("CodexRule allows register, which hooks run, not agents")
+	for _, name := range []string{"thread", "threads"} {
+		if !slices.Contains(allowed, name) {
+			t.Errorf("CodexRule doesn't allow %q", name)
+		}
+	}
+	// Hooks run register, and the rest are a person's.
+	for _, name := range []string{"register", "post", "mute", "unmute"} {
+		if slices.Contains(allowed, name) {
+			t.Errorf("CodexRule allows %q, which agents don't run", name)
+		}
+	}
+}
+
+// After a compaction or restart an agent has only these texts to tell it how to read a thread again.
+func TestInstructionsSayHowToReadAThread(t *testing.T) {
+	if !strings.Contains(instructions.Agent, "`agentbus thread <thread>` shows a thread's messages in full") {
+		t.Errorf("instructions.Agent = %q", instructions.Agent)
+	}
+	if got := initializeInstructions(t); !strings.Contains(got, "thread shows a thread's messages in full") {
+		t.Errorf("MCP instructions = %q", got)
 	}
 }

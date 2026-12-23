@@ -30,6 +30,9 @@ var (
 	bob   = wire.Party{ID: "b", Host: "host2", Title: "bob"}
 )
 
+// longText is a message that previews cut.
+var longText = strings.Repeat("agreed ", 30) + "to the end"
+
 func (d *threadsDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -55,6 +58,9 @@ func (d *threadsDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			{ID: "p1", FromTitle: wire.Person, Person: true, ToHost: "host1", ToTitle: "alice", Text: "stop", State: wire.StateFailed,
 				Reason: "the session has ended", Sent: sent.Add(time.Minute)},
 		}})
+	case r.URL.Path == "/v1/threads/long":
+		reply(200, wire.ThreadView{Thread: wire.Thread{ID: "long", A: alice, B: bob, Messages: 1}, Messages: []wire.Message{
+			{ID: "m1", FromHost: "host1", FromTitle: "alice", ToHost: "host2", ToTitle: "bob", Text: longText, State: wire.StateDelivered, Sent: sent}}})
 	case r.URL.Path == "/v1/threads/t1/post":
 		var req wire.PersonPostRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)

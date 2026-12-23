@@ -30,6 +30,8 @@ type fakeDaemon struct {
 	sends   []wire.SendRequest
 	regs    []wire.Registration
 	inboxes []wire.InboxRequest
+	// inbox, when set, replaces the canned inbox.
+	inbox []wire.Message
 	// sessions, when set, replaces the canned sessions.
 	sessions []wire.Session
 	// queue answers sends as queued, and noSessions then refuses to list sessions.
@@ -104,6 +106,10 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var req wire.InboxRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		d.inboxes = append(d.inboxes, req)
+		if d.inbox != nil {
+			reply(200, d.inbox)
+			return
+		}
 		reply(200, []wire.Message{{ID: "m1", Thread: "t1", FromHost: "host1", FromTitle: "alice", ToHost: "host2",
 			ToTitle: "bob", Kind: wire.KindMessage, Text: "hello\nsecond line", State: wire.StateQueued, Sent: sent}})
 	case "/v1/register":
@@ -157,6 +163,17 @@ func runCLI(stdin string, env []string, args ...string) result {
 	var out, errb bytes.Buffer
 	code := run(args, env, strings.NewReader(stdin), &out, &errb)
 	return result{code, out.String(), errb.String()}
+}
+
+func TestInboxSaysWhyAMessageFailed(t *testing.T) {
+	d := start(t)
+	d.inbox = []wire.Message{{ID: "m1", Thread: "t1", FromHost: "host1", FromTitle: "alice", ToHost: "host2", ToTitle: "bob",
+		Text: "hello", State: wire.StateFailed, Reason: "the session\thas\nended", Sent: sent}}
+	// The reason stays on the message's own line and in its own column.
+	want := "t1  " + sent.Local().Format("2006-01-02 15:04") + "  host1/alice → host2/bob  failed: the session has ended  hello\n"
+	if r := runCLI("", env, "inbox"); r.code != 0 || r.stdout != want {
+		t.Fatalf("inbox = %d %q, want %q", r.code, r.stdout, want)
+	}
 }
 
 func TestListShowsWhatASessionIsWorkingOn(t *testing.T) {

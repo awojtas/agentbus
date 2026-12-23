@@ -23,7 +23,7 @@ const mcpInstructions = "These tools message the other agent sessions, on this o
 	"turn. A queued message arrives once its recipient can take it, so don't send it again. " +
 	"If a message you sent fails after send returned, an agentbus notice arrives the same way, saying why. " +
 	"Answer a message with reply and its thread. A send or reply that fails saying nothing was sent can be sent " +
-	"again in a few minutes."
+	"again in a few minutes. thread shows a thread's messages in full; threads lists threads."
 
 // runCommand is run. A tool calling run directly would make commands, which holds mcp, depend on
 // itself.
@@ -31,7 +31,7 @@ var runCommand func(args, env []string, stdin io.Reader, stdout, stderr io.Write
 
 func init() { runCommand = run }
 
-// mcp serves list, send, reply and inbox as MCP tools over standard input and output, for an agent
+// mcp serves list, send, reply, inbox, thread and threads as MCP tools over standard input and output, for an agent
 // that can't run the CLI. Each tool runs the CLI's own command and answers with what it prints.
 func (c *cli) mcp(args []string) int {
 	fs := c.flags("mcp", "")
@@ -113,6 +113,37 @@ func (c *cli) mcp(args []string) int {
 		}),
 		Call: tool(c, func(a struct{ Limit int }) ([]string, string, error) {
 			return []string{"inbox", "--limit", strconv.Itoa(a.Limit)}, "", nil
+		}),
+	}, {
+		Name:        "thread",
+		Description: "One thread's messages in full, oldest first, with their states and why any failed.",
+		InputSchema: object(map[string]any{
+			"thread": str("The thread's ID, as a message, inbox or threads shows it"),
+			"limit":  map[string]any{"type": "integer", "minimum": 0, "description": "Only the newest this many messages (0: all, up to the broker's most)"},
+		}, "thread"),
+		Call: tool(c, func(a struct {
+			Thread string
+			Limit  int
+		}) ([]string, string, error) {
+			if a.Thread == "" {
+				return nil, "", errors.New("thread is required")
+			}
+			return []string{"thread", "--limit", strconv.Itoa(a.Limit), "--", a.Thread}, "", nil
+		}),
+	}, {
+		Name: "threads",
+		Description: "The threads between sessions, newest activity first: ID, time, the two sessions, message count, " +
+			"and the newest message's first line.",
+		InputSchema: object(map[string]any{
+			"session": str("Only the threads this session (title, host/title or ID) is in"),
+			"limit":   map[string]any{"type": "integer", "minimum": 0, "description": "Most threads to show (0: the broker's default)"},
+			"before":  str("For the next page: the --before value on the last answer's more: line"),
+		}),
+		Call: tool(c, func(a struct {
+			Session, Before string
+			Limit           int
+		}) ([]string, string, error) {
+			return []string{"threads", "--session", a.Session, "--limit", strconv.Itoa(a.Limit), "--before", a.Before}, "", nil
 		}),
 	}}}
 	if err := s.Serve(context.Background(), c.stdin, c.stdout); err != nil {

@@ -173,7 +173,8 @@ a repo's workers, so it never guesses that one session stands for another:
   (`/v1/send` above), naming the live sessions to start a new thread with.
 - A message already waiting for a party that then ends is recorded `failed` when its daemon reports
   it so, and goes to no other session.
-- A `send` on the thread from any session but its two is 404 `unknown_thread`.
+- A `send` on the thread from any session but its two is 404 `unknown_thread`. Reading isn't limited
+  to them: the new session can still read the old one's thread, with the CLI's `thread`.
 
 A thread follows its sessions by ID, not title, so a session whose title changes keeps its threads.
 
@@ -414,10 +415,10 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. A title more than one live session has (409 `ambiguous_title`) is refused with those sessions, under `the matching live sessions:`. Either refusal ends, below any sessions, with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
 | `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). No session having it is refused with `not sent: <why>`. The `sent` line ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
 | `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One whose other participant has no session (404 `unknown_recipient`) is refused with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
-| `inbox [--limit N]` | The caller's recent messages and their states |
+| `inbox [--limit N]` | The caller's recent messages, newest first: each one's thread, time, sender and recipient, state (and why, when it failed), and first line, cut short. `thread` shows them in full |
 | `register --harness H [--title T] [--group G] [--role R]... [--purpose P] [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
-| `mcp` | Serves `list`, `send`, `reply` and `inbox` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
+| `mcp` | Serves `list`, `send`, `reply`, `inbox`, `thread` and `threads` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `setup`, `setup broker [--keep 90d] [--url URL]`, `setup workstation <token>`, `setup --undo` | Sets this machine up as the broker or a workstation, doing only what isn't done yet, or with `--undo` removes everything it set up ([Setup](#setup)) |
 | `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host, release and protocol next to the CLI's (`unknown` for a daemon too old to report its release), the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. Once the broker answers it adds where the broker's history starts (`broker   reachable, history since 2026-12-20 12:59`). `--json` prints one object, `{ok, host, daemonRelease, daemonProtocol, cliRelease, cliProtocol, broker, brokerHistory, session, problem}`, without `daemonRelease` or `brokerHistory` when the daemon or broker doesn't report it, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
@@ -472,6 +473,8 @@ them.
 | `send` | `text`, and `to`, or `role` with optional `group` | `send` |
 | `reply` | `thread`, `text` | `reply` |
 | `inbox` | `limit`, optional | `inbox` |
+| `thread` | `thread`, and `limit`, optional | `thread` |
+| `threads` | `session`, `limit`, `before`, all optional | `threads` |
 
 A call identifies its session as the CLI does, from the environment the harness started the server
 with, except:
@@ -543,7 +546,7 @@ already set up, and prints what it did to each item: `added`, `unchanged`, `skip
 | Harness | What setup installs |
 |---|---|
 | Claude Code | A `SessionStart` hook, `agentbus hook claude`, in `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`; the [MCP server](#mcp-server), through `claude mcp add` |
-| Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, unless a rule file already holds it; the MCP server's table in `config.toml` there |
+| Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, replacing the rule an earlier release's setup wrote; a file setup didn't write, or one changed since, is left alone, and `skipped` when it lacks the current rule; the MCP server's table in `config.toml` there |
 | OpenCode | The plugin, as `opencode install` writes it |
 
 Codex runs a hook only once someone trusts it: at its next start it shows "Hooks need review", and
