@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,5 +141,33 @@ func TestFailedFromABrokerTooOld(t *testing.T) {
 				t.Fatalf("failed from a broker that %s: %v, want unsupported, too old", name, err)
 			}
 		})
+	}
+}
+
+// A post isn't retried, so a broker that drops one leaves the person to check whether it went.
+func TestAPostTheBrokerMayHaveTakenSaysSo(t *testing.T) {
+	var gone atomic.Bool
+	h := startFronted(t, nil, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case !strings.HasSuffix(r.URL.Path, "/post"):
+				next.ServeHTTP(w, r)
+			case gone.Load():
+				http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
+			default:
+				io.Copy(io.Discard, r.Body)
+				hangUp(t, w)
+			}
+		})
+	})
+	_, err := h.cl.Post(context.Background(), "t1", wire.PersonPostRequest{ID: "p1", Text: "hi"})
+	var we *wire.Error
+	if !errors.As(err, &we) || we.Code != wire.ErrInternal || !strings.Contains(we.Message, "may have been sent: check `agentbus threads`") {
+		t.Errorf("a dropped post: %v, want one saying it may have been sent", err)
+	}
+	// Something in front of the broker answered for it, so the post didn't go.
+	gone.Store(true)
+	if _, err := h.cl.Post(context.Background(), "t1", wire.PersonPostRequest{ID: "p2", Text: "hi"}); err == nil || strings.Contains(err.Error(), "may have been sent") {
+		t.Errorf("a post that didn't reach the broker: %v", err)
 	}
 }

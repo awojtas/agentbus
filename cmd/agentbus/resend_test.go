@@ -1,31 +1,42 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/local"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
-// restart points connect at a daemon that takes one send and drops its connection, answers nothing
-// for the next away connects, then is back, on another address, as the daemon after. An away below
-// zero never comes back. It returns the daemon that dropped the send.
+// restart is restartOn for a send, returning the daemon that dropped it.
 func restart(t *testing.T, away int, after http.Handler) *fakeDaemon {
 	t.Helper()
 	before := &fakeDaemon{}
+	restartOn(t, "/v1/send", away, before, after)
+	return before
+}
+
+// restartOn points connect at the daemon before, which takes one request for path and drops its
+// connection, answers nothing for the next away connects, then is back, on another address, as the
+// daemon after. An away below zero never comes back.
+func restartOn(t *testing.T, path string, away int, before, after http.Handler) {
+	t.Helper()
 	var dropped atomic.Bool
 	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if dropped.Load() {
 			panic(http.ErrAbortHandler)
 		}
-		if r.URL.Path == "/v1/send" {
+		if r.URL.Path == path {
 			dropped.Store(true)
 			before.ServeHTTP(httptest.NewRecorder(), r)
 			panic(http.ErrAbortHandler)
@@ -46,7 +57,6 @@ func restart(t *testing.T, away int, after http.Handler) *fakeDaemon {
 		}
 		return second.Client(), second.URL, nil
 	})
-	return before
 }
 
 // posted is the sends d has had, read under its lock: a dropped connection orders nothing.
@@ -90,8 +100,13 @@ func TestQueuedAcrossADaemonRestart(t *testing.T) {
 
 // refuseSends answers the first n sends with e, and everything else as d does.
 func refuseSends(d *fakeDaemon, n int, code int, e wire.Error) http.Handler {
+	return refuseOn("/v1/send", d, n, code, e)
+}
+
+// refuseOn answers the first n requests for path with e, and everything else as d does.
+func refuseOn(path string, d http.Handler, n int, code int, e wire.Error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/send" && n != 0 {
+		if r.URL.Path == path && n != 0 {
 			n--
 			w.WriteHeader(code)
 			_ = json.NewEncoder(w).Encode(e)
@@ -183,5 +198,111 @@ func TestSendFindsNoDaemon(t *testing.T) {
 	r := runCLI("", env, "send", "host2/bob", "hi")
 	if r.code != exitNotRunning || r.stderr != "agentbus daemon isn't running on this host\n" || len(d.posted()) != 0 {
 		t.Fatalf("send = %d %q", r.code, r.stderr)
+	}
+}
+
+// personDaemon is a daemon passing a person's posts to the broker bus.
+func personDaemon(bus *client.Broker) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/v1/config", &threadsDaemon{})
+	mux.HandleFunc("POST /v1/threads/{id}/post", func(w http.ResponseWriter, r *http.Request) {
+		var req wire.PersonPostRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		msgs, err := bus.Post(r.Context(), r.PathValue("id"), wire.PersonPost{ID: req.ID, To: req.To, Text: req.Text})
+		if err != nil {
+			w.WriteHeader(500)
+			_ = json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrInternal, Message: err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(msgs)
+	})
+	return mux
+}
+
+func TestPostAcrossADaemonRestartIsStoredOnce(t *testing.T) {
+	store, err := broker.Open(filepath.Join(t.TempDir(), "bus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	srv := httptest.NewServer(broker.NewServer(store).Handler())
+	t.Cleanup(srv.Close)
+	bus := client.NewBroker(srv.Client(), srv.URL, "")
+	ctx := context.Background()
+	for host, id := range map[string]string{"host1": "alice", "host2": "bob"} {
+		if err := bus.Sync(ctx, host, []wire.Report{{ID: id, Title: id, Harness: wire.HarnessClaude, Status: wire.StatusIdle}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A send is answered once its delivery is reported.
+	go func() {
+		for i := 0; i < 500; i++ {
+			if bus.SetState(ctx, "m1", wire.StateUpdate{State: wire.StateDelivered}) == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	m, err := bus.Send(ctx, wire.Post{ID: "m1", From: "alice", To: "bob", Kind: wire.KindMessage, Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restartOn(t, "/v1/threads/"+m.Thread+"/post", 2, personDaemon(bus), personDaemon(bus))
+	r := runCLI("", personEnv, "post", m.Thread, "stop")
+	v, _, err := bus.Thread(ctx, m.Thread, 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Messages) != 3 || v.Messages[1].To == v.Messages[2].To {
+		t.Fatalf("thread holds %+v, want the send and one post to each session", v.Messages)
+	}
+	want := ""
+	for _, p := range v.Messages[1:] {
+		want += fmt.Sprintf("posted %s to %s/%s · queued\n", p.ID, p.ToHost, p.ToTitle)
+	}
+	if r.code != 0 || r.stderr != "" || r.stdout != want {
+		t.Errorf("post = %d %q %q, want %q", r.code, r.stdout, r.stderr, want)
+	}
+}
+
+func TestPostMayHaveBeenSent(t *testing.T) {
+	const path = "/v1/threads/t1/post"
+	refusing := func(code int, e wire.Error) http.Handler {
+		return refuseOn(path, &threadsDaemon{}, -1, code, e)
+	}
+	for _, tc := range []struct {
+		name  string
+		away  int
+		after http.Handler
+	}{
+		{"never back", -1, &threadsDaemon{}},
+		{"broker away", 0, refusing(502, wire.Error{Code: wire.ErrInternal, Message: "the broker didn't answer: EOF"})},
+		// The daemon that is back refuses it itself, without asking the broker.
+		{"sender now registered", 0, refusing(403, wire.Error{Code: wire.ErrNotPerson, Message: "only a person posts"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, args := range [][]string{{"post", "t1", "hi"}, {"post", "--json", "t1", "hi"}} {
+				setCallTimeout(t, 2*time.Second)
+				restartOn(t, path, tc.away, &threadsDaemon{}, tc.after)
+				wantUnsure(t, runCLI("", personEnv, args...))
+			}
+		})
+	}
+}
+
+func TestPostRefusalIsNotRetried(t *testing.T) {
+	for _, e := range []wire.Error{
+		{Code: wire.ErrMuted, Message: "a person muted thread t1"},
+		{Code: wire.ErrNotPerson, Message: "only a person posts"},
+	} {
+		after := &threadsDaemon{}
+		srv := httptest.NewServer(refuseOn("/v1/threads/t1/post", after, 1, 409, e))
+		t.Cleanup(srv.Close)
+		setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
+		r := runCLI("", personEnv, "post", "t1", "hi")
+		if r.code != exitRefused || r.stdout != "" || r.stderr != e.Message+"\n" || len(after.posts) != 0 {
+			t.Errorf("post refused with %s = %d %q %q, then %d more posts", e.Code, r.code, r.stdout, r.stderr, len(after.posts))
+		}
 	}
 }
