@@ -65,7 +65,8 @@ Commands:
   register --harness H     register this session (hooks run it)
   hook claude|codex        what setup's hooks run: register the session and print the instructions
   opencode install         install the OpenCode plugin
-  mcp                      serve list, send, reply and inbox as MCP tools over stdio
+  mcp                      serve list, send, reply, inbox, thread and threads as
+                           MCP tools over stdio
   status                   whether this session can send and receive, and if not, what to fix
   stats [--since 24h]      how many messages were sent, delivered and answered, and how fast
   broker [--keep 90d]      run the broker in the foreground (setup keeps it running)
@@ -638,9 +639,8 @@ func (c *cli) inbox(args []string) int {
 		}
 		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 		for _, m := range msgs {
-			state := string(m.State)
 			fmt.Fprintf(tw, "%s\t%s\t%s/%s → %s/%s\t%s\t%s\n", m.Thread, m.Sent.Local().Format("2006-01-02 15:04"),
-				m.FromHost, m.FromTitle, m.ToHost, m.ToTitle, state, preview(m.Text))
+				m.FromHost, m.FromTitle, m.ToHost, m.ToTitle, strings.Join(strings.Fields(state(m)), " "), preview(m.Text))
 		}
 		return tw.Flush()
 	})

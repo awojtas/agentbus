@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/awojtas/agentbus/v3/instructions"
@@ -58,6 +59,10 @@ const codexMCPHeader = "[mcp_servers.agentbus]"
 
 // codexRule is the rule file's content: the rule, after a comment naming its writer.
 const codexRule = marker + " It lets agents reach the daemon from Codex's sandbox.\n" + instructions.CodexRule
+
+// ownRule matches the rule file any release's setup writes, whichever commands its rule allows, and
+// not one with anything added.
+var ownRule = regexp.MustCompile(`^` + regexp.QuoteMeta(marker) + `[^\n]*\nprefix_rule\(pattern=\["agentbus", \[[^\]\n]*\]\], decision="allow"\)\n$`)
 
 // lookPath and run find and run a harness's CLI; tests replace them.
 var (
@@ -345,15 +350,15 @@ func claudeMCP(path string, install bool) (Result, string, error) {
 	return result(install), "", nil
 }
 
-// codexRuleFile writes the rule, unless a rule file that already allows it is there, such as
-// Spammy's; undo removes only the file setup wrote.
+// codexRuleFile writes the rule, replacing one an earlier release's setup wrote. A file from anyone
+// else, such as Spammy's, is theirs to update, so it is left alone; undo removes only setup's own.
 func codexRuleFile(path string, install bool) (Result, string, error) {
 	data, err := readFile(path)
 	if err != nil {
 		return "", "", err
 	}
 	if !install {
-		if string(data) != codexRule {
+		if !ownRule.Match(data) {
 			return Unchanged, "", nil
 		}
 		if err := os.Remove(path); err != nil {
@@ -363,6 +368,10 @@ func codexRuleFile(path string, install bool) (Result, string, error) {
 	}
 	if bytes.Contains(data, []byte(instructions.CodexRule)) {
 		return Unchanged, "", nil
+	}
+	if len(bytes.TrimSpace(data)) > 0 && !ownRule.Match(data) {
+		return Skipped, "setup didn't write this file as it stands, and it lacks agentbus's current rule: " +
+			strings.TrimSpace(instructions.CodexRule), nil
 	}
 	if err := writeFile(path, []byte(codexRule)); err != nil {
 		return "", "", err

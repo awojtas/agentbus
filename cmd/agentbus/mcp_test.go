@@ -100,7 +100,7 @@ func TestMCPToolsAreTheCLIs(t *testing.T) {
 		`{"name":"reply","arguments":{"thread":"t9","text":"ok"}}`,
 		`{"name":"inbox","arguments":{"limit":5}}`,
 	)
-	if !slices.Equal(names, []string{"list", "send", "reply", "inbox"}) {
+	if !slices.Equal(names, []string{"list", "send", "reply", "inbox", "thread", "threads"}) {
 		t.Fatalf("tools = %q", names)
 	}
 	for i, r := range res {
@@ -135,6 +135,37 @@ func TestMCPToolsAreTheCLIs(t *testing.T) {
 	}
 	if len(d.inboxes) != 1 || d.inboxes[0].Limit != 5 {
 		t.Errorf("inbox reached the daemon as %+v", d.inboxes)
+	}
+}
+
+// inbox and threads cut a message to its first line and 80 characters; thread is how an agent reads
+// it whole.
+func TestMCPReadsAThreadBack(t *testing.T) {
+	d := startThreads(t)
+	_, res := mcpCalls(t, env,
+		`{"name":"thread","arguments":{"thread":"long"}}`,
+		`{"name":"thread","arguments":{"thread":"t1","limit":1}}`,
+		`{"name":"threads","arguments":{}}`,
+		`{"name":"threads","arguments":{"session":"host2/bob","limit":2,"before":"42"}}`,
+		`{"name":"thread","arguments":{}}`,
+		`{"name":"thread","arguments":{"thread":"nope"}}`,
+		`{"name":"threads","arguments":{"limit":-1}}`,
+	)
+	if res[0].isError || !strings.Contains(res[0].text, longText) {
+		t.Errorf("thread = %+v, want the whole of %q", res[0], longText)
+	}
+	if want := runCLI("", env, "threads").stdout; res[2].isError || res[2].text != want {
+		t.Errorf("threads = %+v, want %q", res[2], want)
+	}
+	for _, q := range []string{"GET /v1/threads/t1?limit=1", "GET /v1/threads?before=42&limit=2&session=host2%2Fbob"} {
+		if !slices.Contains(d.queries, q) {
+			t.Errorf("no query %q in %q", q, d.queries)
+		}
+	}
+	for i, want := range map[int]string{4: "thread is required", 5: "no thread", 6: "--limit can't be negative"} {
+		if !res[i].isError || !strings.Contains(res[i].text, want) {
+			t.Errorf("call %d = %+v, want an error containing %q", i, res[i], want)
+		}
 	}
 }
 

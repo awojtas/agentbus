@@ -146,7 +146,8 @@ The CLI offers the same on any workstation, through the daemon, so a host isn't 
   text changes with the commands, and the host's copy changes with its pin bump.
 - A sandboxed harness may block the local endpoint. Codex's on Linux does: write
   `instructions.CodexRule` to a file in Codex's rules folder (Spammy: `~/.codex/rules/agentbus.rules`).
-  It allows only the commands an agent runs.
+  It allows only the commands an agent runs. Write it again with each pin bump, since the commands
+  change; `agentbus setup` leaves a host's file alone.
 
 ## Versions
 
