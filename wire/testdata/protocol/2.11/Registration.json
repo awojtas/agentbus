@@ -1,0 +1,19 @@
+{
+  "id": "string",
+  "title": "string",
+  "group": "string",
+  "roles": [
+    "string"
+  ],
+  "purpose": "string",
+  "harness": "harness",
+  "handle": {
+    "claudeSocket": "string",
+    "claudeToken": "string",
+    "pid": 1,
+    "codexThread": "string",
+    "codexRollout": "string",
+    "openCodeSession": "string",
+    "pane": "string"
+  }
+}

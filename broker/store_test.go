@@ -165,12 +165,26 @@ func TestSyncHost(t *testing.T) {
 		}
 	}
 
+	// So does its purpose, which a list could not show on one line if it had more.
+	working := report("a", "alpha", wire.StatusBusy)
+	working.Purpose = "invoice export"
+	if err := s.syncHost(ctx, "host1", []wire.Report{working}); err != nil {
+		t.Fatal(err)
+	}
+	if a := listed(t, s)["a"]; a.Purpose != "invoice export" {
+		t.Fatalf("purpose = %q", a.Purpose)
+	}
+	working.Purpose = "two\nlines"
+	if err := s.syncHost(ctx, "host1", []wire.Report{working}); err == nil {
+		t.Fatal("a purpose of two lines was taken")
+	}
+
 	// A later sync replaces a session's details, and a session it leaves out has ended.
 	if err := s.syncHost(ctx, "host1", []wire.Report{{ID: "a", Title: "gamma", Group: "g", Harness: wire.HarnessCodex, Status: wire.StatusIdle}}); err != nil {
 		t.Fatal(err)
 	}
 	got := listed(t, s)
-	if a := got["a"]; a.Title != "gamma" || a.Group != "g" || a.Harness != wire.HarnessCodex || a.Status != wire.StatusIdle {
+	if a := got["a"]; a.Title != "gamma" || a.Purpose != "" || a.Group != "g" || a.Harness != wire.HarnessCodex || a.Status != wire.StatusIdle {
 		t.Fatalf("not replaced: %+v", a)
 	}
 	if got["b"].Status != wire.StatusGone {

@@ -296,10 +296,17 @@ func (c *cli) list(args []string) int {
 				you = "\t(you)"
 			}
 			line := fmt.Sprintf("%s/%s\t%s\t%s", s.Host, s.Title, s.Harness, s.Status)
-			if s.Group != "" || len(s.Roles) > 0 || you != "" {
+			if s.Group != "" || len(s.Roles) > 0 || you != "" || s.Purpose != "" {
 				line += "\t" + s.Group + "\t" + strings.Join(s.Roles, ",")
 			}
-			fmt.Fprintln(tw, line+you)
+			line += you
+			if s.Purpose != "" {
+				if you == "" {
+					line += "\t"
+				}
+				line += "\t" + s.Purpose
+			}
+			fmt.Fprintln(tw, line)
 		}
 		return tw.Flush()
 	})
@@ -611,7 +618,7 @@ func (c *cli) inbox(args []string) int {
 }
 
 func (c *cli) register(args []string) int {
-	fs := c.flags("register", "--harness H [--title T] [--group G] [--role R]... [handle flags]")
+	fs := c.flags("register", "--harness H [--title T] [--group G] [--role R]... [--purpose P] [handle flags]")
 	var r wire.Registration
 	harness := fs.String("harness", "", "claude, codex, opencode or other (required)")
 	fs.StringVar(&r.Title, "title", "", "the session's title (default: $AGENTBUS_TITLE, else the folder's name)")
@@ -620,6 +627,7 @@ func (c *cli) register(args []string) int {
 		r.Roles = append(r.Roles, v)
 		return nil
 	})
+	fs.StringVar(&r.Purpose, "purpose", "", "one line on what the session is working on, shown in list")
 	fs.StringVar(&r.Handle.ClaudeSocket, "claude-socket", "", "Claude Code's messaging socket (default for claude: $CLAUDE_CODE_MESSAGING_SOCKET)")
 	fs.StringVar(&r.Handle.ClaudeToken, "claude-token", "", "Claude Code's messaging token (default for claude: $CLAUDE_CODE_MESSAGING_TOKEN)")
 	fs.IntVar(&r.Handle.PID, "pid", 0, "the session's process ID (default for claude: this command's parent)")
