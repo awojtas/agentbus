@@ -78,9 +78,11 @@ type daemon struct {
 	cfg       Config
 	log       *slog.Logger
 	reg       *registry
-	claude    *claude
-	codex     *codex
-	openCode  *openCode
+	// followed is the sends of this host's sessions being followed for their outcome.
+	followed *follows
+	claude   *claude
+	codex    *codex
+	openCode *openCode
 	// synced is closed once the first report has been tried, so no message is delivered before
 	// the host's discovered sessions are known.
 	synced chan struct{}
@@ -93,14 +95,12 @@ type daemon struct {
 	registering sync.Mutex
 
 	mu sync.Mutex
-	// discovered is Config.Discover's latest answer, by session ID.
+	// discovered is Config.Discover's latest answer, by session ID, and nil until its first.
 	discovered map[string]wire.Registration
 	// seen is when each message, by ID, was delivered, or the zero time while it is being delivered.
 	seen    map[string]time.Time
 	queues  map[string][]wire.Message
 	running map[string]bool
-	// followed is the sends of this host's sessions being followed for their outcome, by ID.
-	followed map[string]followedSend
 	// wg is the loops and deliveries that can report a result.
 	wg sync.WaitGroup
 	// reporting is the results on their way to the broker. A late receipt can bring one at any time,
@@ -129,13 +129,15 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	if err != nil {
 		log.Warn("agentbus: registry", "err", err)
 	}
+	followed, err := loadFollows(filepath.Join(dir, "followed.json"))
+	if err != nil {
+		log.Warn("agentbus: followed sends", "err", err)
+	}
 	d := &daemon{
-		cfg: cfg, log: log, reg: reg,
+		cfg: cfg, log: log, reg: reg, followed: followed,
 		syncNow: make(chan struct{}, 1), synced: make(chan struct{}),
-		codex:      &codex{log: log, poll: codexPoll},
-		discovered: map[string]wire.Registration{},
-		seen:       map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
-		followed:      map[string]followedSend{},
+		codex: &codex{log: log, poll: codexPoll},
+		seen:  map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
 		reportBackoff: time.Second, reportBackoffMax: time.Minute,
 	}
 	d.openCode = newOpenCode(d.requestSync)
@@ -459,9 +461,7 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 		st, reason := d.deliver(ctx, m)
 		if m.Kind == kindNotice {
 			// A notice isn't the broker's, and one that fails gets no notice of its own.
-			if st != wire.StateDelivered {
-				d.log.Debug("agentbus: a notice wasn't delivered", "to", m.To, "state", st, "reason", reason)
-			}
+			d.noticed(m, st, reason)
 			continue
 		}
 		if ctx.Err() != nil && st == wire.StateQueued {

@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,9 +23,9 @@ import (
 )
 
 func shortFollow(t *testing.T) {
-	old := followEvery
-	followEvery = 50 * time.Millisecond
-	t.Cleanup(func() { followEvery = old })
+	old, oldOld := followEvery, followOldEvery
+	followEvery, followOldEvery = 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { followEvery, followOldEvery = old, oldOld })
 }
 
 // quickSends answers a send that has no result within 200ms as queued, as the broker does after
@@ -179,28 +181,42 @@ func (r *records) WithGroup(string) slog.Handler      { return r }
 
 // bareDaemon is a daemon with no broker, so anything that reports to one panics.
 func bareDaemon(t *testing.T) (*daemon, *records) {
-	reg, err := loadRegistry(filepath.Join(t.TempDir(), "registry.json"))
+	dir := t.TempDir()
+	reg, err := loadRegistry(filepath.Join(dir, "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	followed, err := loadFollows(filepath.Join(dir, "followed.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	logs := &records{}
 	log := slog.New(logs)
 	return &daemon{
-		ctx: context.Background(), cfg: Config{Host: "h1"}, log: log, reg: reg,
+		ctx: context.Background(), cfg: Config{Host: "h1"}, log: log, reg: reg, followed: followed,
 		claude: &claude{dir: t.TempDir(), log: log, waiting: map[string]chan receipt{}},
 		seen:   map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
-		followed: map[string]followedSend{},
 	}, logs
 }
 
 var failed = wire.Message{ID: "m1", Thread: "t1", From: "alice", To: "bob", ToHost: "h2", ToTitle: "bob",
 	State: wire.StateFailed, Reason: "the session has ended"}
 
+// queuedAs is m as it was when its send answered.
+func queuedAs(m wire.Message) wire.Message {
+	m.State, m.Reason = wire.StateQueued, ""
+	return m
+}
+
 func TestSenderThatHasEndedGetsNoNotice(t *testing.T) {
 	t.Run("unregistered", func(t *testing.T) {
 		d, logs := bareDaemon(t)
+		d.follow(queuedAs(failed))
 		d.notify(failed)
 		d.wg.Wait()
+		if len(d.followed.m) != 0 {
+			t.Fatal("still following the send of a sender that has gone")
+		}
 		if len(d.queues) != 0 || len(logs.msgs) != 0 {
 			t.Fatalf("queues = %v, logs = %v", d.queues, logs.msgs)
 		}
@@ -211,8 +227,12 @@ func TestSenderThatHasEndedGetsNoNotice(t *testing.T) {
 			Handle: wire.Handle{ClaudeSocket: "/nonexistent.sock", PID: 1 << 30}}, "alice"); err != nil {
 			t.Fatal(err)
 		}
+		d.follow(queuedAs(failed))
 		d.notify(failed)
 		d.wg.Wait()
+		if len(d.followed.m) != 0 {
+			t.Fatal("still following the send of a sender that has gone")
+		}
 		if len(logs.msgs) != 0 {
 			t.Fatalf("logs = %v", logs.msgs)
 		}
@@ -224,14 +244,14 @@ func TestFollowingIsBounded(t *testing.T) {
 	for i := range maxFollowed + 1 {
 		d.follow(wire.Message{ID: "m" + strconv.Itoa(i), Thread: "t", State: wire.StateQueued})
 	}
-	if len(d.followed) != maxFollowed {
-		t.Fatalf("following %d sends, want %d", len(d.followed), maxFollowed)
+	if len(d.followed.m) != maxFollowed {
+		t.Fatalf("following %d sends, want %d", len(d.followed.m), maxFollowed)
 	}
 	// One followed past followFor is dropped without asking the broker, which this daemon hasn't.
-	d.followed = map[string]followedSend{"old": {m: wire.Message{ID: "old", Thread: "t"}, until: time.Now().Add(-time.Second)}}
+	d.followed.m = map[string]*followedSend{"old": {ID: "old", Thread: "t", Until: time.Now().Add(-time.Second)}}
 	d.checkFollowed(context.Background())
-	if len(d.followed) != 0 || len(d.queues) != 0 || len(logs.msgs) != 0 {
-		t.Fatalf("followed = %v, queues = %v, logs = %v", d.followed, d.queues, logs.msgs)
+	if len(d.followed.m) != 0 || len(d.queues) != 0 || len(logs.msgs) != 0 {
+		t.Fatalf("followed = %v, queues = %v, logs = %v", d.followed.m, d.queues, logs.msgs)
 	}
 }
 
@@ -266,5 +286,187 @@ func TestSendCantTakeANoticeID(t *testing.T) {
 	var we *wire.Error
 	if !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
 		t.Fatalf("send = %v, want bad_request", err)
+	}
+}
+
+// oneNotice takes the next delivery to alice, fails unless it is the notice for id, and fails if
+// another follows, before or after a restart.
+func (h *harness) oneNotice(t *testing.T, alice, id string) {
+	t.Helper()
+	d, ok := h.nextWithin(t, 5*time.Second, alice)
+	if !ok {
+		t.Fatal("no notice")
+	}
+	if d.ID != noticePrefix+id {
+		t.Fatalf("delivery = %+v, want the notice for %s", d, id)
+	}
+	h.result(t, wire.DeliveryResult{ID: d.ID, State: wire.StateDelivered})
+	if again, ok := h.nextWithin(t, time.Second, alice); ok {
+		t.Fatalf("a second notice: %+v", again)
+	}
+	h.stop()
+	h.restart()
+	if again, ok := h.nextWithin(t, time.Second, alice); ok {
+		t.Fatalf("a second notice after a restart: %+v", again)
+	}
+}
+
+func TestSendFollowedAcrossARestart(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	h := startFronted(t, nil, quickSends(t))
+	alice := h.alice(t)
+	h.claude.setStatus("busy")
+	if m := h.sendFrom(t, alice, "m1", "recv"); m.State != wire.StateQueued {
+		t.Fatalf("state = %s, want queued", m.State)
+	}
+	h.stop()
+	h.restart()
+	h.claude.end()
+	h.waitStateOf(t, alice, "m1", wire.StateFailed)
+	h.oneNotice(t, alice, "m1")
+}
+
+// The notice waits for a busy sender, here one that doesn't poll, and a restart meanwhile keeps it.
+func TestNoticeABusySenderHasntTakenSurvivesARestart(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	h := startFronted(t, nil, quickSends(t))
+	alice := h.alice(t)
+	h.claude.setStatus("busy")
+	h.sendFrom(t, alice, "m1", "recv")
+	h.claude.end()
+	h.waitStateOf(t, alice, "m1", wire.StateFailed)
+	// Long enough for the daemon to see the failure and queue the notice.
+	time.Sleep(10 * followEvery)
+	h.stop()
+	h.restart()
+	h.oneNotice(t, alice, "m1")
+}
+
+func TestSendThatFailsAfterAnHourGivesANotice(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	h := startFronted(t, nil, quickSends(t))
+	alice := h.alice(t)
+	h.claude.setStatus("busy")
+	h.sendFrom(t, alice, "m1", "recv")
+	h.stop()
+	// Two hours pass.
+	fs, err := loadFollows(filepath.Join(h.dir, "followed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := fs.m["m1"]
+	if !ok {
+		t.Fatal("m1 isn't kept as followed")
+	}
+	f.Until = f.Until.Add(-2 * time.Hour)
+	if err := fs.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	h.restart()
+	h.claude.end()
+	h.waitStateOf(t, alice, "m1", wire.StateFailed)
+	h.oneNotice(t, alice, "m1")
+}
+
+func TestOldSendsAreLookedUpLessOften(t *testing.T) {
+	now := time.Now()
+	fs := &follows{path: filepath.Join(t.TempDir(), "followed.json"), m: map[string]*followedSend{
+		"young": {ID: "young", Thread: "t1", Until: now.Add(followFor)},
+		"old":   {ID: "old", Thread: "t2", Until: now.Add(followFor - 2*followYoung)},
+	}}
+	for _, tc := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 2}, {followEvery, 1}, {followOldEvery, 2}} {
+		got, err := fs.due(now.Add(tc.after))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != tc.want || len(got["t1"]) != 1 {
+			t.Errorf("due after %s = %v, want %d threads, the young send's among them", tc.after, got, tc.want)
+		}
+	}
+}
+
+func TestUnreadableFollowsStartEmpty(t *testing.T) {
+	dir := t.TempDir()
+	corrupt := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte(`[{"id":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A directory in the file's place can't be read on Linux or Windows.
+	unreadable := filepath.Join(dir, "unreadable.json")
+	if err := os.Mkdir(unreadable, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{corrupt, unreadable} {
+		fs, err := loadFollows(path)
+		if err == nil {
+			t.Errorf("%s: no error", path)
+		}
+		if fs == nil || fs.m == nil || len(fs.m) != 0 {
+			t.Errorf("%s: follows = %+v, want an empty list", path, fs)
+		}
+	}
+}
+
+func TestFollowsFileHoldsNoTextAndIsUserOnly(t *testing.T) {
+	d, logs := bareDaemon(t)
+	d.follow(wire.Message{ID: "m1", Thread: "t1", State: wire.StateQueued, Text: "a secret"})
+	data, err := os.ReadFile(d.followed.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"m1"`) || strings.Contains(string(data), "secret") {
+		t.Errorf("file = %s", data)
+	}
+	info, err := os.Stat(d.followed.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On Windows the directory's DACL guards it, which internal/endpoint tests.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+	}
+	if len(logs.msgs) != 0 {
+		t.Errorf("logs = %v", logs.msgs)
+	}
+}
+
+// Until the host has listed its sessions, a sender the daemon doesn't know may be one of them.
+func TestSenderTheHostHasYetToListStaysFollowed(t *testing.T) {
+	d, _ := bareDaemon(t)
+	d.cfg.Discover = func(context.Context) ([]wire.Registration, error) { return nil, nil }
+	d.follow(queuedAs(failed))
+	d.notify(failed)
+	if len(d.followed.m) != 1 {
+		t.Fatal("stopped following before the host listed its sessions")
+	}
+	d.discover(context.Background())
+	d.notify(failed)
+	if len(d.followed.m) != 0 {
+		t.Fatal("still following once the host doesn't list the sender")
+	}
+}
+
+// A live sender's harness can refuse a notice for now or for good, so it is tried a few times.
+func TestRefusedNoticeIsTriedAgain(t *testing.T) {
+	d, _ := bareDaemon(t)
+	if err := d.reg.put(wire.Registration{ID: "alice", Title: "alice", Harness: wire.HarnessOther}, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	d.follow(queuedAs(failed))
+	for i := 1; i <= maxNoticeTries; i++ {
+		if len(d.followed.m) != 1 {
+			t.Fatalf("stopped following before try %d", i)
+		}
+		d.notify(failed)
+		d.wg.Wait()
+	}
+	if len(d.followed.m) != 0 {
+		t.Fatalf("still following after %d tries", maxNoticeTries)
 	}
 }
