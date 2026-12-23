@@ -272,7 +272,7 @@ removes at once every restored thread quiet for longer than the default 90 days.
 5. Run `agentbus setup broker`. Without a copy of `broker-setup.json`, give it the `--keep` the old
    broker had, or `--keep 0` if you don't know. Give it `--url https://<address>:7300` when
    workstations reach this machine by an address other than its own name or the one in
-   `broker-setup.json`.
+   `broker-setup.json`. Give it `--host <name>` again if step 3 undid a set-up that had one.
 6. Open port 7300 in its firewall and, on Linux, turn lingering on, as for any broker
    ([README](../README.md#running-it-yourself)).
 7. See to the workstations, as below, then delete the spare copies of `keys.pem`, except one kept
