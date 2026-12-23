@@ -28,8 +28,8 @@ func shortFollow(t *testing.T) {
 	t.Cleanup(func() { followEvery, followOldEvery = old, oldOld })
 }
 
-// quickSends answers a send that has no result within 200ms as queued, as the broker does after
-// wire.SendWait, while the send itself carries on behind it.
+// quickSends answers a send that has no result within 200ms as queued, once the broker has stored
+// it, as the broker does after wire.SendWait, while the send itself carries on behind it.
 func quickSends(t *testing.T) func(http.Handler) http.Handler {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -47,29 +47,37 @@ func quickSends(t *testing.T) func(http.Handler) http.Handler {
 			rec := httptest.NewRecorder()
 			done := make(chan struct{})
 			go func() { next.ServeHTTP(rec, req); close(done) }()
-			select {
-			case <-done:
+			sent := func() {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(rec.Code)
 				w.Write(rec.Body.Bytes())
+			}
+			select {
+			case <-done:
+				sent()
 				return
 			case <-time.After(200 * time.Millisecond):
 			}
 			lb, _ := json.Marshal(wire.Lookup{Session: p.From})
-			ir := httptest.NewRequest(http.MethodPost, "/v1/inbox", bytes.NewReader(lb))
-			ir.Header = r.Header.Clone()
-			irec := httptest.NewRecorder()
-			next.ServeHTTP(irec, ir)
-			var msgs []wire.Message
-			json.Unmarshal(irec.Body.Bytes(), &msgs)
-			i := slices.IndexFunc(msgs, func(m wire.Message) bool { return m.ID == p.ID })
-			if i < 0 {
-				t.Errorf("message %s wasn't stored", p.ID)
-				w.WriteHeader(http.StatusInternalServerError)
-				return
+			for {
+				ir := httptest.NewRequest(http.MethodPost, "/v1/inbox", bytes.NewReader(lb))
+				ir.Header = r.Header.Clone()
+				irec := httptest.NewRecorder()
+				next.ServeHTTP(irec, ir)
+				var msgs []wire.Message
+				json.Unmarshal(irec.Body.Bytes(), &msgs)
+				if i := slices.IndexFunc(msgs, func(m wire.Message) bool { return m.ID == p.ID }); i >= 0 {
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(msgs[i])
+					return
+				}
+				select {
+				case <-done:
+					sent()
+					return
+				case <-time.After(10 * time.Millisecond):
+				}
 			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(msgs[i])
 		})
 	}
 }
@@ -146,12 +154,14 @@ func TestDeliveredSendGivesNoNotice(t *testing.T) {
 func TestDeniedAfterHeldGivesANotice(t *testing.T) {
 	shortPolls(t)
 	shortFollow(t)
+	longReceiptWait(t)
 	h := start(t)
 	alice := h.alice(t)
-	h.claude.answerWith("held", "denied")
+	h.claude.answerWith("held")
 	if m := h.sendFrom(t, alice, "m1", "recv"); m.State != wire.StateHeld {
 		t.Fatalf("state = %s, want held", m.State)
 	}
+	h.claude.receipt("denied")
 	d, ok := h.nextWithin(t, 5*time.Second, alice)
 	if !ok {
 		t.Fatal("no notice")
@@ -168,6 +178,7 @@ func TestHeldMessageWhoseRecipientEndsGivesOneNotice(t *testing.T) {
 	old := syncEvery
 	syncEvery = 50 * time.Millisecond
 	t.Cleanup(func() { syncEvery = old })
+	longReceiptWait(t)
 	h := start(t)
 	alice := h.alice(t)
 	h.claude.answerWith("held")
@@ -225,6 +236,7 @@ func bareDaemon(t *testing.T) (*daemon, *records) {
 		ctx: context.Background(), cfg: Config{Host: "h1"}, log: log, reg: reg, followed: followed,
 		claude: &claude{dir: t.TempDir(), log: log, waiting: map[string]chan receipt{}},
 		seen:   map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
+		reports: map[string][]wire.StateUpdate{}, early: map[string][]wire.StateUpdate{},
 	}, logs
 }
 
