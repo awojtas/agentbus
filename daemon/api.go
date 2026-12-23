@@ -320,18 +320,9 @@ func (d *daemon) handleStats(w http.ResponseWriter, r *http.Request) {
 	answer(w, out, err)
 }
 
-// olderPeer reports whether msg, httpx.Protocol's refusal, names a protocol of this major older than
-// this end's.
+// olderPeer reports whether msg, httpx.Protocol's refusal, names a protocol older than this end's.
 func olderPeer(msg string) bool {
-	_, theirs, ok := strings.Cut(msg, "this end speaks ")
-	if !ok {
-		return false
-	}
-	tMaj, tMin, ok1 := strings.Cut(theirs, ".")
-	oMaj, oMin, ok2 := strings.Cut(wire.ProtocolVersion, ".")
-	t, err1 := strconv.Atoi(tMin)
-	o, err2 := strconv.Atoi(oMin)
-	return ok1 && ok2 && err1 == nil && err2 == nil && tMaj == oMaj && t < o
+	return httpx.Older(httpx.Speaks(msg), wire.ProtocolVersion)
 }
 
 // answer passes on the broker's answer: its refusal as it gave it, and a failure to reach it as the
@@ -344,7 +335,7 @@ func answer(w http.ResponseWriter, v any, err error) {
 	case errors.As(err, &we):
 		httpx.Error(w, we)
 	default:
-		httpx.JSON(w, http.StatusBadGateway, wire.Error{Code: wire.ErrInternal, Message: "the broker didn't answer: " + err.Error()})
+		httpx.JSON(w, http.StatusBadGateway, wire.Error{Code: wire.ErrInternal, Message: httpx.NoAnswer + err.Error()})
 	}
 }
 

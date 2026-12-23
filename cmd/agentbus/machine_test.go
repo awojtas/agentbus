@@ -170,7 +170,7 @@ func TestSetupBrokerAndWorkstation(t *testing.T) {
 	}
 	bad, _ := standalone.ParseJoin(token)
 	bad.Token = strings.Repeat("00", 32)
-	if rr := runCLI("", nil, "setup", "workstation", "--host", "ws9", bad.String()); rr.code != exitRefused || !strings.Contains(rr.stderr, "didn't take the token") {
+	if rr := runCLI("", nil, "setup", "workstation", "--host", "ws9", bad.String()); rr.code != exitRefused || !strings.Contains(rr.stderr, "current token") {
 		t.Errorf("setup workstation with a wrong secret: exit %d, %q", rr.code, rr.stderr)
 	}
 	if cfg, _ := standalone.LoadDaemon(); cfg.Host != "ws2" {

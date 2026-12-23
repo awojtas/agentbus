@@ -159,7 +159,7 @@ func TestStatusBrokerRefuses(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrUnauthorized, Message: "bad token"})
 	})
 	r := runCLI("", env, "status")
-	if r.code != exitRefused || !strings.Contains(r.stderr, "can't reach the broker") || !strings.Contains(r.stderr, "bad token") {
+	if r.code != exitRefused || !strings.Contains(r.stderr, "refused the daemon") || !strings.Contains(r.stderr, "bad token") {
 		t.Fatalf("status = %d %q %q, want exit 1 and the broker's refusal", r.code, r.stdout, r.stderr)
 	}
 }

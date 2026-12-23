@@ -45,8 +45,7 @@ protocol minor can come in any release.
   CLI, status stops at the daemon and says which side is older.
 - **Broker:** it has no version route. Its release is the one the host's server was built from
   (Spammy: the relay's deployed `go.mod`). When it refuses a daemon, `agentbus status` stops at the
-  broker, and the error it quotes names both the protocol the daemon sent and the one the broker
-  speaks.
+  broker and names both the protocol the daemon speaks and the broker's.
 
 `agentbus status --json` reports the same, for a script.
 
@@ -102,7 +101,8 @@ hasn't moved, bring the CLI to the daemon's release instead. Never roll the brok
 |---|---|---|
 | The daemon, saying the daemon is older than the CLI | The CLI is ahead of the daemon, by a minor or a major | Update what runs the daemon: deploy the host's newer pin (step 2), or on its own, run `agentbus setup` again from the newer CLI. Until then, install the CLI from the release the daemon runs (inside a host: its pin), and keep any newer copy off `PATH` |
 | The daemon, saying the CLI is older than the daemon | The CLI is more than one minor behind the daemon, or on an older major | Install the CLI from the release the daemon runs (step 3) |
-| The broker, quoting a `protocol` error | The daemon is ahead of the broker, more than one minor behind it, or on another major | Bring the behind side up: deploy the broker at the daemon's release (step 1), or this workstation's daemon at the broker's (step 2) |
+| The broker, saying the broker is older than the workstation | The daemon is ahead of the broker, by a minor or a major | Deploy the broker at the daemon's release (step 1) |
+| The broker, saying the broker is newer than the workstation | The daemon is more than one minor behind the broker, or on an older major | Deploy this workstation's daemon at the broker's release (step 2) |
 
 Installing a particular CLI release: run the README's install command with `AGENTBUS_VERSION` set
 to the daemon's release (`AGENTBUS_VERSION=<version>` before `sh` on Linux and WSL;
