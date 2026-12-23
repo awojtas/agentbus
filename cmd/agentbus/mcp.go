@@ -51,7 +51,8 @@ func (c *cli) mcp(args []string) int {
 		Name: "list",
 		Description: "The sessions you can message: host/title, harness, status, group and roles, with you marked (you). " +
 			"A status ending in \"not heard from since\" is a session whose workstation has stopped reporting: a message to it waits " +
-			"until it's back. Sessions that have ended are left out unless all is true.",
+			"until it's back. A status with \"muted\" is a session a person has muted: it can't send, and a message to it is refused. " +
+			"Sessions that have ended are left out unless all is true.",
 		InputSchema: object(map[string]any{
 			"all":   map[string]string{"type": "boolean", "description": "Include sessions that have ended"},
 			"role":  str("Only the sessions that have this role, such as ci-engineer"),
@@ -116,8 +117,9 @@ func (c *cli) mcp(args []string) int {
 			return []string{"inbox", "--limit", strconv.Itoa(a.Limit)}, "", nil
 		}),
 	}, {
-		Name:        "thread",
-		Description: "One thread's messages in full, oldest first, with their states and why any failed.",
+		Name: "thread",
+		Description: "One thread's messages in full, oldest first, with their states and why any failed. Its first line marks a session " +
+			"a person has muted (muted), and ends with muted when they muted the thread.",
 		InputSchema: object(map[string]any{
 			"thread": str("The thread's ID, as a message, inbox or threads shows it"),
 			"limit":  map[string]any{"type": "integer", "minimum": 0, "description": "Only the newest this many messages (0: all, up to the broker's most)"},
@@ -133,8 +135,8 @@ func (c *cli) mcp(args []string) int {
 		}),
 	}, {
 		Name: "threads",
-		Description: "The threads between sessions, newest activity first: ID, time, the two sessions, message count, " +
-			"and the newest message's first line.",
+		Description: "The threads between sessions, newest activity first: ID, time, the two sessions, each marked (muted) " +
+			"when a person has muted it, message count, muted when they muted the thread, and the newest message's sender and first line.",
 		InputSchema: object(map[string]any{
 			"session": str("Only the threads this session (title, host/title or ID) is in"),
 			"limit":   map[string]any{"type": "integer", "minimum": 0, "description": "Most threads to show (0: the broker's default)"},

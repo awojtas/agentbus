@@ -508,8 +508,14 @@ func (c *cli) text(name, arg string) (string, int) {
 	return arg, -1
 }
 
+// party is p by host/title, marked when a person has muted it: that mute is lifted by session, not by
+// thread.
 func party(p wire.Party) string {
-	return p.Host + "/" + p.Title
+	name := p.Host + "/" + p.Title
+	if p.Muted {
+		name += " (muted)"
+	}
+	return name
 }
 
 // from is who sent m: a person, or the session, by host/title when full and by title otherwise.
