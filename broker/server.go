@@ -74,6 +74,14 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
+	settled, err := s.store.settleHeld(r.Context())
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	if settled > 0 {
+		s.changes.bump()
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

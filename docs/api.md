@@ -78,7 +78,11 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
 choosing whom to message; every session can read it, as it can a title.
 
 Only a workstation's own daemon says its sessions have ended, so one that is switched off leaves them
-listed as they last were. A listed session that hasn't ended has `unheard` true when its last report,
+listed as they last were. When a session ends, each message `held` for it becomes `unconfirmed`,
+since nobody can approve it now: its reason says whether it was approved isn't known, because a
+receipt goes only to the daemon process that delivered the message. It goes to no other session, and
+no longer keeps its thread past the [retention period](embedding.md#broker). A receipt that arrives
+later still updates it. A listed session that hasn't ended has `unheard` true when its last report,
 `lastSeen`, is over 60 seconds old by the broker's clock, so at least two reports missed. A broker
 from before `unheard` leaves it out.
 
@@ -454,7 +458,8 @@ that ends `failed` or `unconfirmed` gives its sender a notice, put on the sender
 a message and framed as from agentbus rather than a session (`[agentbus notice …]`, and
 `from-name="agentbus"` in Claude Code): to whom, on which thread, the reason, and that it can resend
 to another session or ask its person. A `held` send is followed because its recipient's owner may
-still deny it, which ends `failed`; one still held when following ends gets no notice, since it hasn't
+still deny it, which ends `failed`, or its recipient may end first, which leaves it `unconfirmed`;
+one still held when following ends gets no notice, since it hasn't
 failed. A notice isn't a message: the broker never sees it, it is in no thread and counts toward no
 limit, it never leaves the host, and one that can't be delivered gets no notice of its own. A
 notice's ID starts with `agentbus-notice:`, so the daemon refuses a send whose ID does.

@@ -54,8 +54,8 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 - Optionally, change the runaway-traffic limits ([`api.md`](api.md#local-api-cli-and-plugins-to-the-daemon))
   with `Store.SetLimits` before serving. A field left zero keeps its default.
 - The broker keeps a thread, and its messages, for 90 days after its last message
-  (`broker.DefaultRetention`), then removes it. A thread with a message still queued, held or
-  unconfirmed is kept however old it is. With them go the sessions that ended before the
+  (`broker.DefaultRetention`), then removes it. A thread with a message still queued or
+  held is kept however old it is. With them go the sessions that ended before the
   period and that no kept thread or message names, and the counts of unreached sends from before it.
   A session's mute follows its title only while one of its sessions is kept, so a title gone for the
   whole period comes back unmuted. A `stats` period that starts earlier answers from the period's

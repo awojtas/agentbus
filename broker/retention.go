@@ -27,7 +27,7 @@ const (
 
 // SetRetention sets how long the broker keeps a thread after its last message: past it, the thread
 // and its messages are removed, as are the ended sessions no kept thread or message names, and the
-// counts of unreached sends. A thread with a message still waiting to be delivered or confirmed is
+// counts of unreached sends. A thread with a message still waiting to be delivered or approved is
 // kept however old it is. Zero, or less, keeps everything. The default is DefaultRetention. Call it
 // before NewServer, which removes what is already past the period as it starts.
 func (s *Store) SetRetention(d time.Duration) { s.retention.Store(int64(max(d, 0))) }
@@ -45,9 +45,10 @@ func (s *Store) cutoff() int64 {
 // removed counts what a retention pass removed.
 type removed struct{ threads, messages, sessions, unreached int }
 
-// waiting is the states a message is in until its delivery is settled.
+// waiting is the states a message is in until its delivery is settled. Unconfirmed isn't one: nothing
+// is left to settle it, so it would keep its thread for good.
 var waiting = func() string {
-	b, _ := json.Marshal([]wire.State{wire.StateQueued, wire.StateHeld, wire.StateUnconfirmed})
+	b, _ := json.Marshal([]wire.State{wire.StateQueued, wire.StateHeld})
 	return string(b)
 }()
 
