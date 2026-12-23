@@ -381,7 +381,7 @@ func (c *cli) send(args []string, reply bool) int {
 		default:
 			req.To = pos[0]
 		}
-		m, cl, err := sendOnce(ctx, cl, req)
+		m, cl, err := sendOnce(ctx, cl, func(cl *client.Client) (wire.Message, error) { return cl.Send(ctx, req) })
 		if we := (*wire.Error)(nil); req.To != "" && errors.As(err, &we) && we.Code == wire.ErrUnknownTo {
 			we.Candidates = suggest(ctx, cl, c.env, req.To)
 		}
@@ -441,11 +441,12 @@ func (c *cli) printCandidates(we *wire.Error) {
 // resendGap is the wait between a send's attempts while the daemon restarts.
 const resendGap = 250 * time.Millisecond
 
-// sendOnce sends req, and when the daemon goes away without answering, as it does when it restarts,
-// sends it again under the same ID until a daemon answers or ctx ends. The broker takes a repeated ID
-// as the same message, so it goes once. It returns the client for the daemon that answered.
-func sendOnce(ctx context.Context, cl *client.Client, req wire.SendRequest) (wire.Message, *client.Client, error) {
-	m, err := cl.Send(ctx, req)
+// sendOnce makes send's request, a send, a reply or a person's post, and when the daemon goes away
+// without answering, as it does when it restarts, makes it again until a daemon answers or ctx ends.
+// send uses the same ID each time, which the broker takes as the same message, so it goes once.
+// sendOnce returns the client for the daemon that answered.
+func sendOnce[T any](ctx context.Context, cl *client.Client, send func(*client.Client) (T, error)) (T, *client.Client, error) {
+	m, err := send(cl)
 	if err == nil || neverPosted(err) {
 		return m, cl, err
 	}
@@ -463,7 +464,7 @@ func sendOnce(ctx context.Context, cl *client.Client, req wire.SendRequest) (wir
 			continue
 		}
 		cl = client.New(hc, base)
-		m, err = cl.Send(ctx, req)
+		m, err = send(cl)
 		var we *wire.Error
 		if err == nil {
 			return m, cl, nil
@@ -477,7 +478,7 @@ func sendOnce(ctx context.Context, cl *client.Client, req wire.SendRequest) (wir
 		case wire.ErrInternal:
 			// Its message can say nothing was sent, which is true only of this daemon's attempts.
 			return m, cl, unsure("the agentbus daemon restarted, and then couldn't get the broker's answer")
-		case wire.ErrProtocol, wire.ErrUnsupported, wire.ErrUnauthorized, "":
+		case wire.ErrProtocol, wire.ErrUnsupported, wire.ErrUnauthorized, wire.ErrNotPerson, "":
 			return m, cl, unsure("the agentbus daemon restarted, and then refused: " + we.Message)
 		default:
 			return m, cl, err

@@ -135,13 +135,13 @@ from before `unheard` leaves it out.
   The daemon answers within `wire.SendWait` plus 10 seconds in all, before the CLI stops waiting; a
   send still unanswered then is 502 `internal` too, worded the same way by whether an attempt can
   have reached the broker.
-- When the daemon goes away without answering, as in a restart, the CLI's `send` and `reply` (and the
-  MCP tools) post again with the same `id` until a daemon answers, so the message goes through once.
+- When the daemon goes away without answering, as in a restart, the CLI's `send`, `reply` and `post`
+  (and the MCP tools) post again with the same `id` until a daemon answers, so the message goes through once.
   `unknown_sender` is retried then too, since a daemon listens before it knows the sessions its host
   lists. If no answer settles it within the CLI's 45 seconds in all, the command exits 1, never 3,
   saying the message may have been sent and to check `agentbus threads` before sending it again. A
-  send whose first attempt finds no daemon wasn't sent, and exits 3 at once. `client.Send` doesn't
-  retry: a host that wants this repeats the call with the same `id`.
+  send whose first attempt finds no daemon wasn't sent, and exits 3 at once. `client.Send` and
+  `client.Post` don't retry: a host that wants this repeats the call with the same `id`.
 - A send on a thread a person has muted, or from or to a session they have muted, is 409 `muted`.
 
 A person's routes, `threads`, `post` and `mute`, are passed to the broker's
@@ -344,6 +344,8 @@ daemons hold, so there a person reaches them through the CLI and their workstati
   the thread goes to the other agent, not to the person, who reads the thread. A post skips the
   rate limits and mutes, and doesn't count toward the thread's turn cap, but is still refused with
   `too_large` and `queue_full`. `to` naming neither session is 404 `unknown_recipient`.
+  The daemon doesn't retry a post the broker doesn't answer: it is 502 `internal`, saying it may have
+  been sent and to check `threads` unless it can't have reached the broker.
 - `mute` mutes, or with `muted: false` unmutes, exactly one of `thread` and `session` (named as for
   `threads`). From then on an agent's send on the thread, or from or to the session, is 409
   `muted`, so a muted session's threads take no agent's sends either, though each thread's own

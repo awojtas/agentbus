@@ -224,10 +224,15 @@ func (d *daemon) sendRetrying(ctx context.Context, p wire.Post) (wire.Message, e
 			why = fmt.Sprintf("not within %s", sendDeadline)
 		}
 		if maybeSent {
-			return m, fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
+			return m, unsure(why)
 		}
 		return m, fmt.Errorf("%s; nothing was sent: send it again in a few minutes", why)
 	}
+}
+
+// unsure is the error for a message that can have reached the broker without its answer reaching us.
+func unsure(why string) error {
+	return fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
 }
 
 // unreached reports whether a failed send can't have reached the broker: the connection was never
