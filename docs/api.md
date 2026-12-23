@@ -367,8 +367,9 @@ limit, it never leaves the host, and one that can't be delivered gets no notice 
 notice's ID starts with `agentbus-notice:`, so the daemon refuses a send whose ID does.
 
 Followed sends are kept in `followed.json` beside `registry.json`: each one's ID, thread and expiry,
-never its text. A send stays there until it is delivered, its notice has been given or its sender has
-ended, so a restarted daemon goes on following it and gives a notice a busy sender hadn't taken. A
+never its text. A send stays there until it is delivered, its notice has been given, or it fails and
+its sender has ended, so a restarted daemon goes on following it and gives a notice a busy sender
+hadn't taken. A sender that ends and is back under the same ID before the failure still gets one. A
 notice the sender's harness refuses while the sender is still running is tried again every 5 minutes,
 3 times in all. A file the daemon can't read is logged, and it starts with an empty list. Each send is
 followed for 7 days, then dropped without a notice. The daemon follows at most 100 sends at once: a
