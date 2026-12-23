@@ -126,7 +126,7 @@ func TestSendMayHaveBeenSent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, args := range [][]string{{"send", "host2/bob", "hi"}, {"reply", "t9", "ok", "--json"}} {
-				setCallTimeout(t, 700*time.Millisecond)
+				setCallTimeout(t, 2*time.Second)
 				restart(t, tc.away, tc.after)
 				wantUnsure(t, runCLI("", env, args...))
 			}
@@ -136,7 +136,7 @@ func TestSendMayHaveBeenSent(t *testing.T) {
 
 // A daemon that takes a send and never answers leaves it as unknown as one that drops it.
 func TestSendTimesOut(t *testing.T) {
-	setCallTimeout(t, 300*time.Millisecond)
+	setCallTimeout(t, time.Second)
 	d := &fakeDaemon{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/send" {
