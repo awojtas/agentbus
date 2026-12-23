@@ -330,28 +330,29 @@ func exists(path string) (bool, error) {
 }
 
 // BackupBroker writes a consistent copy of the standalone broker's database to path, a new file,
-// while the broker runs, and returns the copy's path and how many threads it holds.
-func BackupBroker(ctx context.Context, path string) (string, int, error) {
+// while the broker runs, and returns the copy's path, how many threads it holds, and the path of the
+// broker's keys, which the copy leaves out.
+func BackupBroker(ctx context.Context, path string) (copied, keysPath string, threads int, err error) {
 	base, err := Dir()
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	db := filepath.Join(base, brokerDir, dbFile)
 	if _, err := os.Stat(db); err != nil {
-		return "", 0, fmt.Errorf("no broker database at %s: is this the machine that runs the broker?", db)
+		return "", "", 0, fmt.Errorf("no broker database at %s: is this the machine that runs the broker?", db)
 	}
 	if path, err = filepath.Abs(path); err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	// Open migrates forward as the broker does when it starts; the standalone broker restarts onto
 	// an upgraded binary by itself, so a newer CLI doesn't leave it on a schema it doesn't know for long.
 	store, err := broker.Open(db)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	defer store.Close()
-	threads, err := store.Backup(ctx, path)
-	return path, threads, err
+	threads, err = store.Backup(ctx, path)
+	return path, filepath.Join(base, brokerDir, keysFile), threads, err
 }
 
 // ServeBroker serves the Broker API on ln over TLS, refusing a request without the broker's secret,

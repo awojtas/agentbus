@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"github.com/awojtas/agentbus/v3/broker"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awojtas/agentbus/v3/broker"
 )
 
 func runStandalone(args ...string) (int, string, string) {
@@ -120,6 +122,19 @@ func TestBrokerBackup(t *testing.T) {
 	code, stdout, stderr := runStandalone("broker", "backup", out)
 	if code != exitOK || !strings.Contains(stdout, out) || !strings.Contains(stdout, "0 threads") {
 		t.Fatalf("backup: exit %d, %q, %q", code, stdout, stderr)
+	}
+	keys := filepath.Join(dir, "keys.pem")
+	if !strings.Contains(stdout, "leaves out") || !strings.Contains(stdout, keys) {
+		t.Errorf("backup doesn't say it leaves out %s: %q", keys, stdout)
+	}
+	out2 := filepath.Join(t.TempDir(), "copy.db")
+	code, stdout, stderr = runStandalone("broker", "backup", "--json", out2)
+	var got struct {
+		Path, Keys string
+		Threads    int
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); code != exitOK || err != nil || got.Path != out2 || got.Keys != keys {
+		t.Errorf("backup --json: exit %d, %v, %q, %q", code, err, stdout, stderr)
 	}
 	c, err := broker.Open(out)
 	if err != nil {

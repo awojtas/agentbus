@@ -211,21 +211,95 @@ variables. No other command reads the token.
 still in `broker.db-wal` or catch a write halfway through. `agentbus broker backup <file>`, run as
 the user the broker runs as, writes a consistent copy to `<file>` while the broker keeps serving
 (`Store.Backup`, SQLite's `VACUUM INTO`), readable by that user only, refuses a `<file>` that
-already exists, and prints the
-copy's path and how many threads it holds; `--json` prints `{path, threads}`. When and where to keep
-copies is the host's to decide.
+already exists, and prints the copy's path, how many threads it holds, and the path of `keys.pem`,
+which it leaves out; `--json` prints `{path, threads, keys}`. When and where to keep copies is the
+host's to decide.
 
-To restore, stop the broker (`systemctl --user stop agentbus-broker`, or on Windows `schtasks /End
-/TN agentbus-broker`), put the copy in place of `broker.db`, delete any `broker.db-wal` and
-`broker.db-shm` beside it, and start it again (`systemctl --user start agentbus-broker`, or
-`schtasks /Run /TN agentbus-broker`). The file is:
+A new machine needs three files, in agentbus's configuration folder (`~/.config/agentbus`, or
+`$XDG_CONFIG_HOME/agentbus` when that is set; `%APPDATA%\agentbus` on Windows):
 
-- Linux: `~/.config/agentbus/broker/broker.db` (`$XDG_CONFIG_HOME/agentbus/broker/broker.db` when
-  that is set)
-- Windows: `%APPDATA%\agentbus\broker\broker.db`
+| File | What | Copying it |
+|---|---|---|
+| `broker/broker.db` | The messages | `agentbus broker backup <file>`, as often as you can afford to lose what came since |
+| `broker/keys.pem` | The secret and certificate the workstations' token names | Once, and again after changing the secret |
+| `broker-setup.json` | The `--keep` and `--url` setup was given | Once, and again after giving either anew |
 
-A copy from an older release opens in a newer one, which migrates it forward; a copy from a newer
-release is refused by an older one.
+**Treat `keys.pem` as a password**: anyone holding it can read and send messages, and pose as the
+broker. Keep every copy readable by its owner only, and move it over an encrypted channel such as
+`scp`. The database copy holds every message, so keep that private too.
+
+##### Restoring on the same machine
+
+1. Stop the broker: `systemctl --user stop agentbus-broker`, or on Windows
+   `schtasks /End /TN agentbus-broker`.
+2. In the `broker` folder, delete any `broker.db-wal` and `broker.db-shm`, and put the copy in place
+   of `broker.db`.
+3. Start it: `systemctl --user start agentbus-broker`, or `schtasks /Run /TN agentbus-broker`.
+
+##### Restoring onto a new machine
+
+The files go in place **before** the first `agentbus setup broker`. Without them setup starts an
+empty broker with a new secret, which every workstation refuses, and without `broker-setup.json` it
+removes at once every restored thread quiet for longer than the default 90 days.
+
+1. If the old machine still runs, stop its broker for good: run `agentbus setup --undo` there, which
+   keeps the three files. Two brokers would each take some of the messages.
+2. On the new machine, [install](../README.md#running-it-yourself) the release the old broker ran, or
+   a newer one: a newer release migrates the copy forward, and an older one refuses it.
+3. If the new machine was already a workstation, or `setup broker` has already run on it, run
+   `agentbus setup --undo` there, then delete its `broker` folder and `broker-setup.json` if they are
+   there.
+4. Put the files in place, here from the folder they were copied to. On Linux and WSL:
+
+   ```bash
+   dir="${XDG_CONFIG_HOME:-$HOME/.config}/agentbus"
+   install -d -m 700 "$dir" "$dir/broker"
+   install -m 600 broker-copy.db "$dir/broker/broker.db"
+   install -m 600 keys.pem "$dir/broker/keys.pem"
+   install -m 600 broker-setup.json "$dir/broker-setup.json"
+   ```
+
+   On Windows, in PowerShell (setup then limits the folder to your user):
+
+   ```powershell
+   $dir = "$env:APPDATA\agentbus"
+   New-Item -ItemType Directory -Force "$dir\broker" | Out-Null
+   Copy-Item broker-copy.db "$dir\broker\broker.db"
+   Copy-Item keys.pem "$dir\broker\keys.pem"
+   Copy-Item broker-setup.json "$dir\broker-setup.json"
+   ```
+
+5. Run `agentbus setup broker`. Without a copy of `broker-setup.json`, give it the `--keep` the old
+   broker had, or `--keep 0` if you don't know. Give it `--url https://<address>:7300` when
+   workstations reach this machine by an address other than its own name or the one in
+   `broker-setup.json`.
+6. Open port 7300 in its firewall and, on Linux, turn lingering on, as for any broker
+   ([README](../README.md#running-it-yourself)).
+7. See to the workstations, as below, then delete the spare copies of `keys.pem`, except one kept
+   safe as the backup.
+
+What each other workstation needs:
+
+- **Nothing**, when `keys.pem` is the old one and the new machine answers at the address the
+  workstations joined with: it has the old machine's name, or the name in `--url` now points to it.
+  Their daemons reconnect by themselves.
+- **`agentbus setup workstation <token>`**, with the token step 5 printed, when either changed: the
+  address, or the keys because there was no copy of `keys.pem`. The messages are there either way.
+
+##### Moving the broker
+
+1. Install agentbus on the new machine, the same release or a newer one.
+2. On the old machine, run `agentbus setup --undo`. It stops the broker, so nothing is written after
+   the copy, and keeps its files.
+3. There, run `agentbus broker backup broker-copy.db`, which works with the broker stopped, and copy
+   `broker-copy.db`, `broker/keys.pem` and `broker-setup.json` to the new machine.
+4. Follow [Restoring onto a new machine](#restoring-onto-a-new-machine) from step 3.
+5. If the old machine stays a workstation, run `agentbus setup workstation <token>` on it with the
+   new broker's token, whatever its address: it had joined its own broker on loopback. Add
+   `--host <name>` if it was set up with one.
+6. Once the new broker shows the old threads (`agentbus threads`), delete the `broker` folder and
+   `broker-setup.json` on the old machine. To go back before then, run `agentbus setup --undo` on the new machine,
+   then `agentbus setup --undo` and `agentbus setup broker` on the old one.
 
 ### A person's threads
 
@@ -448,7 +522,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host, release and protocol next to the CLI's (`unknown` for a daemon too old to report its release), the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. Once the broker answers it adds where the broker's history starts (`broker   reachable, history since 2026-12-20 12:59`). `--json` prints one object, `{ok, host, daemonRelease, daemonProtocol, cliRelease, cliProtocol, broker, brokerHistory, session, problem}`, without `daemonRelease` or `brokerHistory` when the daemon or broker doesn't report it, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
 | `broker [--listen ADDR] [--keep 90d] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default; the service setup installs runs it. `--keep` is how long it keeps a thread after the thread's last message, in days (`90d`, the default) or as a Go duration (`720h`); a thread quiet that long is removed, and `0` keeps everything. A host embedding the broker sets the period with `Store.SetRetention`. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
-| `broker backup <file>` | Writes a consistent copy of the standalone broker's database to a new file while the broker runs, and prints its path and how many threads it holds ([Backing up and restoring](#backing-up-and-restoring)) |
+| `broker backup <file>` | Writes a consistent copy of the standalone broker's database to a new file while the broker runs, and prints its path, how many threads it holds and the path of `keys.pem`, which it leaves out ([Backing up and restoring](#backing-up-and-restoring)) |
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted; the service setup installs runs it |
 | `version` | This build's release and the protocol it speaks: `v3.1.0 (protocol 2.8)`. The release is the one the build was stamped with, else the agentbus module's version in the binary's build info, whether agentbus is the binary's own module (`go install …@v3.1.0`) or a host's dependency; `dev` when neither knows. The MCP server reports the same. `--json` prints `{version, protocol}`. Doesn't need the daemon |
 | `threads [--session S] [--limit N] [--before C]`, `threads --failed [--since D] [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted` when the thread is, and the newest message's sender and first line. A session that is itself muted has `(muted)` after its name: `unmute --session` lifts that, and `unmute <thread>` the thread's. A page with more after it ends with the command that gets it, and the list ends with where the broker's history starts (`history: since 2026-12-20 12:59`). `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line. `--failed` instead lists each agent's message sent in the last D (default `24h`, as for `stats`) that failed, newest first, one line each: thread ID, when it was sent, sender → recipient, why it failed, and its first line; `--json` prints the page, each entry's `last` the failed message |

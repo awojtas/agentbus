@@ -3,7 +3,6 @@ package standalone
 import (
 	"context"
 	"errors"
-	"github.com/awojtas/agentbus/v3/broker"
 	"io"
 	"log/slog"
 	"net"
@@ -12,9 +11,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/awojtas/agentbus/v3/broker"
 	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/wire"
 )
@@ -67,10 +68,11 @@ func TestParseJoinRefuses(t *testing.T) {
 	}
 }
 
-// serve runs the broker on a loopback port until the test ends and returns its join token.
-func serve(t *testing.T) Join {
+// serveAt runs the broker on addr until the returned stop, or the test's end, and returns its join
+// token.
+func serveAt(t *testing.T, addr string) (Join, func()) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,16 +81,24 @@ func serve(t *testing.T) Join {
 	go func() {
 		done <- ServeBroker(ctx, ln, slog.New(slog.NewTextHandler(io.Discard, nil)), broker.DefaultRetention)
 	}()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("ServeBroker: %v", err)
 		}
 	})
+	t.Cleanup(stop)
 	j, err := BrokerJoin("https://" + ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
+	return j, stop
+}
+
+// serve runs the broker on a loopback port until the test ends and returns its join token.
+func serve(t *testing.T) Join {
+	t.Helper()
+	j, _ := serveAt(t, "127.0.0.1:0")
 	return j
 }
 
@@ -179,5 +189,64 @@ func TestJoinChecksTheBroker(t *testing.T) {
 	bad.Token = strings.Repeat("00", 32)
 	if err := Check(ctx, bad); err == nil {
 		t.Fatal("Check accepted a wrong token")
+	}
+}
+
+// A broker brought up on a new machine from a backup and the old keys.pem, at the old address,
+// serves the workstations with the token they already hold.
+func TestRestoreOntoANewMachine(t *testing.T) {
+	configHome(t)
+	ctx := context.Background()
+	j, stop := serveAt(t, "127.0.0.1:0")
+	workstation := client.NewBroker(Client(j.Cert), j.URL, j.Token)
+	if err := workstation.Sync(ctx, "ws1", []wire.Report{
+		{ID: "a", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+		{ID: "b", Title: "bob", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sent, err := workstation.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Kind: wire.KindMessage, Text: "before the move"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(t.TempDir(), "copy.db")
+	_, keysPath, _, err := BackupBroker(ctx, copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	files := map[string][]byte{}
+	for name, from := range map[string]string{dbFile: copied, keysFile: keysPath} {
+		if files[name], err = os.ReadFile(from); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	configHome(t) // the new machine
+	base, err := Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, brokerDir)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored, _ := serveAt(t, strings.TrimPrefix(j.URL, "https://"))
+	if restored != j {
+		t.Error("the restored broker's join token isn't the original")
+	}
+
+	workstation = client.NewBroker(Client(j.Cert), j.URL, j.Token)
+	view, _, err := workstation.Thread(ctx, sent.Thread, 10, "")
+	if err != nil {
+		t.Fatalf("reading the old thread with the original token: %v", err)
+	}
+	if len(view.Messages) != 1 || view.Messages[0].Text != "before the move" {
+		t.Fatalf("the old thread holds %+v", view.Messages)
 	}
 }

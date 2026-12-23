@@ -86,15 +86,16 @@ func (c *cli) brokerBackup(args []string) int {
 	if code >= 0 {
 		return code
 	}
-	path, threads, err := standalone.BackupBroker(context.Background(), pos[0])
+	path, keys, threads, err := standalone.BackupBroker(context.Background(), pos[0])
 	if err != nil {
 		return c.refuse("broker backup", err)
 	}
 	return c.answer("broker backup", struct {
 		Path    string `json:"path"`
 		Threads int    `json:"threads"`
-	}{path, threads},
-		fmt.Sprintf("backed up %d threads to %s", threads, path))
+		Keys    string `json:"keys"`
+	}{path, threads, keys},
+		fmt.Sprintf("backed up %d threads to %s\nIt leaves out the broker's secret and certificate, which a new machine needs for workstations to stay joined: keep a copy of %s too, as you would a password", threads, path, keys))
 }
 
 // brokerServiceFlags are the flags the broker service runs the broker with.
