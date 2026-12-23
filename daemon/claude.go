@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	cc "github.com/awojtas/agentbus/v3/internal/claude"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -45,6 +46,16 @@ type claude struct {
 
 	mu      sync.Mutex
 	waiting map[string]chan receipt
+	// sent is each message written lately, by the UUID it was sent as.
+	sent map[string]sentMessage
+	// key is the file cc.Vouch keeps, or empty.
+	key string
+}
+
+// sentMessage is a message a receipt may still come for: one held can wait days for a person.
+type sentMessage struct {
+	id string
+	at time.Time
 }
 
 type receipt struct {
@@ -67,26 +78,13 @@ func claudeDir() (string, error) {
 	return filepath.Join(home, ".claude"), nil
 }
 
-// claudeReceiptPath is where Claude Code keeps its own sockets when there is a runtime directory,
-// and the daemon's directory otherwise.
-func claudeReceiptPath(daemonDir string) string {
-	name := strconv.Itoa(os.Getpid()) + ".sock"
-	if rt := os.Getenv("XDG_RUNTIME_DIR"); rt != "" {
-		return filepath.Join(rt, "cc-socks", name)
-	}
-	return filepath.Join(daemonDir, "claude-"+name)
-}
-
 // listen serves the receipt socket until ctx ends.
 func (c *claude) listen(ctx context.Context) error {
-	if err := os.MkdirAll(filepath.Dir(c.receiptPath), 0o700); err != nil {
-		return err
-	}
-	os.Remove(c.receiptPath)
-	ln, err := net.Listen("unix", c.receiptPath)
+	ln, err := cc.Listen(c.receiptPath)
 	if err != nil {
 		return fmt.Errorf("listen for Claude Code receipts: %w", err)
 	}
+	c.vouch()
 	go func() {
 		<-ctx.Done()
 		ln.Close()
@@ -103,7 +101,29 @@ func (c *claude) listen(ctx context.Context) error {
 	return nil
 }
 
-func (c *claude) readReceipts(conn net.Conn) {
+// vouch lets Claude Code send receipts here. It is repeated before each delivery, since Claude Code
+// may first run, or tidy its session records, after the daemon starts.
+func (c *claude) vouch() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key, err := cc.Vouch(c.dir, c.receiptPath)
+	if err != nil {
+		c.log.Warn("agentbus: Claude Code can't send receipts, so a message it holds shows as delivered", "err", err)
+		return
+	}
+	c.key = key
+}
+
+// unvouch removes what vouch wrote, once the daemon takes no more receipts.
+func (c *claude) unvouch() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.key != "" {
+		os.Remove(c.key)
+	}
+}
+
+func (c *claude) readReceipts(conn cc.Conn) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(30 * time.Second))
 	sc := bufio.NewScanner(conn)
@@ -113,6 +133,13 @@ func (c *claude) readReceipts(conn net.Conn) {
 		if json.Unmarshal(sc.Bytes(), &r) != nil || r.Type != "control" || r.Action != "peer_message_status" || r.Orig == "" {
 			continue
 		}
+		c.mu.Lock()
+		m, known := c.sent[r.Orig]
+		c.mu.Unlock()
+		if !known {
+			continue
+		}
+		r.Orig = m.id
 		if c.take(r) {
 			continue
 		}
@@ -201,6 +228,8 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 	ch := make(chan receipt, 1)
 	c.mu.Lock()
 	c.waiting[m.ID] = ch
+	maps.DeleteFunc(c.sent, func(_ string, s sentMessage) bool { return time.Since(s.at) > followFor })
+	c.sent[messageUUID(m.ID)] = sentMessage{m.ID, time.Now()}
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -216,7 +245,8 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 	}()
 
 	const stopped = "the daemon stopped before Claude Code answered"
-	if wrote, err := c.write(ctx, h, m); err != nil {
+	refused, wrote, err := c.write(ctx, h, m)
+	if err != nil {
 		switch {
 		case ctx.Err() == nil:
 			return wire.StateFailed, err.Error()
@@ -230,6 +260,8 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 	select {
 	case r := <-ch:
 		return receiptState(r)
+	case <-refused:
+		return wire.StateFailed, "Claude Code refused the message: the session has ended, or registered with a token it doesn't accept"
 	case <-t.C:
 		return wire.StateDelivered, ""
 	case <-ctx.Done():
@@ -243,16 +275,23 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 }
 
 // write sends m to the session and waits for it to be read, or for ctx to end. With an error it
-// reports whether any of m was written.
-func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (wrote bool, err error) {
-	d := net.Dialer{Timeout: claudeDial}
-	conn, err := d.DialContext(ctx, "unix", h.ClaudeSocket)
+// reports whether any of m was written. On a named pipe it returns at once instead, since Claude Code
+// leaves the pipe open after reading a message; it closes it on a token it doesn't accept, and
+// refused is then closed.
+func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refused <-chan struct{}, wrote bool, err error) {
+	c.vouch()
+	dctx, cancel := context.WithTimeout(ctx, claudeDial)
+	defer cancel()
+	conn, err := cc.Dial(dctx, h.ClaudeSocket)
 	if err != nil {
-		return false, fmt.Errorf("can't reach the session's socket: %w", err)
+		return nil, false, fmt.Errorf("can't reach the session's socket: %w", err)
 	}
-	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	defer context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) })()
+	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) })
+	done := func() {
+		stop()
+		conn.Close()
+	}
 	from := "uds:" + c.receiptPath
 	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": h.ClaudeToken})
 	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
@@ -260,23 +299,36 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (wrot
 		attr(from), attr(sender(m)), escapeBody(frame(m, time.Now())))
 	user, _ := json.Marshal(map[string]any{
 		"msgV":     1,
-		"msg_id":   m.ID,
+		"msg_id":   messageUUID(m.ID), // a receipt names the message only when its ID is a UUID
 		"type":     "user",
 		"message":  map[string]string{"role": "user", "content": content},
 		"priority": "next",
 		"from":     from,
 	})
 	if n, err := conn.Write(append(append(append(auth, '\n'), user...), '\n')); err != nil {
-		return n > 0, fmt.Errorf("write to the session's socket: %w", err)
+		done()
+		return nil, n > 0, fmt.Errorf("write to the session's socket: %w", err)
 	}
-	if uc, ok := conn.(*net.UnixConn); ok {
+	if cc.IsPipe(h.ClaudeSocket) {
+		closed := make(chan struct{})
+		conn.SetDeadline(time.Now().Add(claudeReceiptWait))
+		go func() {
+			defer done()
+			if _, err := io.Copy(io.Discard, conn); !errors.Is(err, os.ErrDeadlineExceeded) {
+				close(closed)
+			}
+		}()
+		return closed, true, nil
+	}
+	defer done()
+	if uc, ok := conn.(interface{ CloseWrite() error }); ok {
 		uc.CloseWrite()
 	}
 	// Claude Code closes the connection once it has read the message.
 	if _, err := io.Copy(io.Discard, io.LimitReader(conn, maxReceiptLine)); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 		c.log.Debug("agentbus: reading Claude Code's close", "err", err)
 	}
-	return true, nil
+	return nil, true, nil
 }
 
 // frame is how a message reads in the recipient: marked as from another agent, or from a person,

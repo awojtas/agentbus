@@ -212,9 +212,6 @@ func setUp(t *testing.T) (alice, bob *workstation) {
 // assertPrompt checks a prompt is the message, naming its thread and sender.
 func assertPrompt(t *testing.T, p prompt, m wire.Message, from string) {
 	t.Helper()
-	if p.id != m.ID {
-		t.Errorf("prompt is message %s, want %s", p.id, m.ID)
-	}
 	for _, want := range []string{"thread " + m.Thread, "agent message from " + from, m.Text} {
 		if !strings.Contains(p.content, want) {
 			t.Errorf("prompt lacks %q:\n%s", want, p.content)

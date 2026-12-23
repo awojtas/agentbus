@@ -8,19 +8,21 @@ import (
 	"errors"
 	"github.com/awojtas/agentbus/v3/broker"
 	"github.com/awojtas/agentbus/v3/client"
+	cc "github.com/awojtas/agentbus/v3/internal/claude"
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
 	"github.com/awojtas/agentbus/v3/internal/release"
 	"github.com/awojtas/agentbus/v3/local"
 	"github.com/awojtas/agentbus/v3/wire"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +43,17 @@ func shortDir(t *testing.T) string {
 	}
 	t.Cleanup(func() { os.RemoveAll(d) })
 	return d
+}
+
+var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// claudeSock is a messaging socket as Claude Code's own is on this platform: a named pipe on
+// Windows, a Unix socket elsewhere.
+func claudeSock(t *testing.T) string {
+	if runtime.GOOS == "windows" {
+		return cc.ReceiptPath("")
+	}
+	return filepath.Join(shortDir(t), "cc.sock")
 }
 
 // fakeClaude stands in for a Claude Code session: it listens on a messaging socket, keeps
@@ -72,7 +85,7 @@ func longReceiptWait(t *testing.T) {
 func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 	f := &fakeClaude{
 		t:      t,
-		sock:   filepath.Join(shortDir(t), "cc.sock"),
+		sock:   claudeSock(t),
 		record: filepath.Join(claudeDir, "sessions", strconv.Itoa(os.Getpid())+".json"),
 		got:    make(chan []map[string]any, 10),
 	}
@@ -80,7 +93,7 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 		t.Fatal(err)
 	}
 	f.setStatus("idle")
-	ln, err := net.Listen("unix", f.sock)
+	ln, err := cc.Listen(f.sock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,17 +131,26 @@ func (f *fakeClaude) answerWith(statuses ...string) {
 	f.mu.Unlock()
 }
 
-func (f *fakeClaude) serve(conn net.Conn) {
+func (f *fakeClaude) serve(conn cc.Conn) {
 	var lines []map[string]any
 	sc := bufio.NewScanner(conn)
-	for sc.Scan() {
+	// Not to the end: the daemon holds a named pipe open, as Claude Code does.
+	for len(lines) < 2 && sc.Scan() {
 		var m map[string]any
 		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
 			f.t.Errorf("not JSON: %q", sc.Text())
 		}
 		lines = append(lines, m)
 	}
-	conn.Close()
+	if cc.IsPipe(f.sock) {
+		// Claude Code closes a pipe itself only to refuse the message.
+		go func() {
+			defer conn.Close()
+			io.Copy(io.Discard, conn)
+		}()
+	} else {
+		conn.Close()
+	}
 	f.got <- lines
 	if len(lines) != 2 {
 		return
@@ -148,15 +170,27 @@ func (f *fakeClaude) receipt(st string) {
 	f.mu.Lock()
 	from, id := f.from, f.id
 	f.mu.Unlock()
-	c, err := net.Dial("unix", strings.TrimPrefix(from, "uds:"))
+	c, err := cc.Dial(context.Background(), strings.TrimPrefix(from, "uds:"))
 	if err != nil {
 		f.t.Errorf("dial the receipt socket %q: %v", from, err)
 		return
 	}
 	defer c.Close()
-	json.NewEncoder(c).Encode(map[string]any{"type": "control", "action": "peer_message_status",
-		"status": st, "reason": "because " + st, "orig_msg_id": id, "msgV": 1})
-	c.(*net.UnixConn).CloseWrite()
+	control := map[string]any{"type": "control", "action": "peer_message_status",
+		"status": st, "reason": "because " + st, "msgV": 1}
+	// Claude Code names the message a receipt is for only when its ID is a UUID.
+	if uuid.MatchString(id) {
+		control["orig_msg_id"] = id
+	}
+	json.NewEncoder(c).Encode(control)
+	if p, ok := c.(*os.File); ok {
+		// A pipe has no half-close. Sync returns once the daemon has taken the bytes, and the pause
+		// lets it act on them.
+		p.Sync()
+		time.Sleep(50 * time.Millisecond)
+		return
+	}
+	c.(interface{ CloseWrite() error }).CloseWrite()
 	io.Copy(io.Discard, c)
 }
 
@@ -277,7 +311,7 @@ func TestDeliversToAnIdleClaudeSession(t *testing.T) {
 		t.Fatalf("lines = %v, want an auth line with the token, then the message", lines)
 	}
 	msg := lines[1]
-	if msg["type"] != "user" || msg["msg_id"] != "m1" || msg["priority"] != "next" {
+	if msg["type"] != "user" || msg["msg_id"] != messageUUID("m1") || msg["priority"] != "next" {
 		t.Errorf("message line = %v", msg)
 	}
 	content := msg["message"].(map[string]any)["content"].(string)
@@ -655,7 +689,7 @@ func (h *harness) gotOnly(t *testing.T, id string) {
 	t.Helper()
 	select {
 	case lines := <-h.claude.got:
-		if len(lines) != 2 || lines[1]["msg_id"] != id {
+		if len(lines) != 2 || lines[1]["msg_id"] != messageUUID(id) {
 			t.Fatalf("the session got %v, want %s", lines, id)
 		}
 	case <-time.After(10 * time.Second):
