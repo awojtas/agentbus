@@ -145,6 +145,10 @@ type harness struct {
 	claude *fakeClaude
 	store  *broker.Store
 	bus    *client.Broker
+
+	// stop stops the daemon and waits for it to return; restart then starts another on the same
+	// directory and broker.
+	stop, restart func()
 }
 
 func start(t *testing.T) *harness {
@@ -186,30 +190,37 @@ func startFronted(t *testing.T, discover func(context.Context) ([]wire.Registrat
 	bus := client.NewBroker(bs.Client(), bs.URL, "")
 
 	claudeDir := t.TempDir()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- run(ctx, Config{Host: "h1", IdentityVars: []string{idVar}, Broker: bus, Discover: discover}, dir, claudeDir)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("run: %v", err)
+	h := &harness{dir: dir, store: store, bus: bus}
+	h.stop = func() {}
+	h.restart = func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- run(ctx, Config{Host: "h1", IdentityVars: []string{idVar}, Broker: bus, Discover: discover}, dir, claudeDir)
+		}()
+		h.stop = sync.OnceFunc(func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("run: %v", err)
+			}
+		})
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var err error
+			if h.hc, h.base, err = local.Client(dir); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("daemon didn't start: %v", err)
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-	})
-	var hc *http.Client
-	var base string
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if hc, base, err = local.Client(dir); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("daemon didn't start: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
+		h.cl = client.New(h.hc, h.base)
 	}
-	h := &harness{cl: client.New(hc, base), hc: hc, base: base, dir: dir, claude: newFakeClaude(t, claudeDir), store: store, bus: bus}
+	t.Cleanup(func() { h.stop() })
+	h.restart()
+	h.claude = newFakeClaude(t, claudeDir)
 	h.register(t, wire.Registration{ID: "s1", Title: "sender", Harness: wire.HarnessOther})
 	h.register(t, wire.Registration{ID: "r1", Title: "recv", Harness: wire.HarnessClaude,
 		Handle: wire.Handle{ClaudeSocket: h.claude.sock, ClaudeToken: "tok", PID: os.Getpid()}})
@@ -405,10 +416,11 @@ func TestUnreadableRegistryStartsEmpty(t *testing.T) {
 }
 
 // reportTo builds a daemon whose broker answers each delivery-result report with answer(attempt),
-// and returns it with a channel that receives each attempt's number.
-func reportTo(t *testing.T, answer func(attempt int, w http.ResponseWriter)) (*daemon, context.CancelFunc, chan int) {
+// and returns it with what stops it, what ends the time a stopping daemon has to report, and a
+// channel that receives each attempt's number.
+func reportTo(t *testing.T, answer func(attempt int, w http.ResponseWriter)) (d *daemon, stop, giveUp context.CancelFunc, attempts chan int) {
 	t.Helper()
-	attempts := make(chan int, 100)
+	attempts = make(chan int, 100)
 	var n int
 	var mu sync.Mutex
 	bs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -420,21 +432,23 @@ func reportTo(t *testing.T, answer func(attempt int, w http.ResponseWriter)) (*d
 		attempts <- i
 	}))
 	t.Cleanup(bs.Close)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	d := &daemon{
-		ctx: ctx, cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")},
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	reportCtx, giveUp := context.WithCancel(context.Background())
+	t.Cleanup(giveUp)
+	d = &daemon{
+		ctx: ctx, reportCtx: reportCtx, cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")},
 		log:           slog.New(slog.NewTextHandler(io.Discard, nil)),
 		reportBackoff: time.Millisecond, reportBackoffMax: 5 * time.Millisecond,
 	}
-	return d, cancel, attempts
+	return d, stop, giveUp, attempts
 }
 
 // A proxy answering 502 while the broker restarts, or the broker's own internal error, isn't a
 // refusal: report keeps trying until the result lands.
 func TestReportRetriesUntilTheBrokerTakesIt(t *testing.T) {
 	const failures = 30
-	d, _, attempts := reportTo(t, func(i int, w http.ResponseWriter) {
+	d, _, _, attempts := reportTo(t, func(i int, w http.ResponseWriter) {
 		switch {
 		case i <= failures/2:
 			http.Error(w, "bad gateway", http.StatusBadGateway)
@@ -465,7 +479,7 @@ func TestReportRetriesUntilTheBrokerTakesIt(t *testing.T) {
 }
 
 func TestReportStopsWhenTheBrokerRefuses(t *testing.T) {
-	d, _, attempts := reportTo(t, func(_ int, w http.ResponseWriter) {
+	d, _, _, attempts := reportTo(t, func(_ int, w http.ResponseWriter) {
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrNotFound, Message: "no such message"})
 	})
@@ -478,22 +492,159 @@ func TestReportStopsWhenTheBrokerRefuses(t *testing.T) {
 	}
 }
 
-func TestReportStopsWithTheDaemon(t *testing.T) {
-	d, cancel, attempts := reportTo(t, func(_ int, w http.ResponseWriter) {
+// A daemon that is stopping goes on trying, and at once however long it was backing off for, until
+// its time to report runs out.
+func TestReportOutlivesTheDaemonUntilItsTimeIsUp(t *testing.T) {
+	d, stop, giveUp, attempts := reportTo(t, func(_ int, w http.ResponseWriter) {
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 	})
+	d.reportBackoff, d.reportBackoffMax = time.Hour, time.Hour
 	d.report("m1", wire.StateDelivered, "")
 	<-attempts
-	cancel()
-	// An attempt already under way may still arrive; none starts after that.
-	time.Sleep(20 * time.Millisecond)
-	for len(attempts) > 0 {
-		<-attempts
+	stop()
+	select {
+	case <-attempts:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no attempt once the daemon was stopping")
 	}
+	giveUp()
+	d.finishReports()
 	select {
 	case i := <-attempts:
-		t.Fatalf("attempt %d after the daemon stopped", i)
+		t.Fatalf("attempt %d after the time to report ran out", i)
 	case <-time.After(50 * time.Millisecond):
+	}
+	d.report("m2", wire.StateDelivered, "")
+	select {
+	case i := <-attempts:
+		t.Fatalf("attempt %d for a result that came after the daemon finished reporting", i)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// shortStop shortens how long a stopping daemon has. A test calls it before starting one.
+func shortStop(t *testing.T) {
+	old := stopWait
+	stopWait = time.Second
+	t.Cleanup(func() { stopWait = old })
+}
+
+// state is message id's state at the broker, and its reason.
+func (h *harness) state(t *testing.T, id string) (wire.State, string) {
+	t.Helper()
+	msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range msgs {
+		if m.ID == id {
+			return m.State, m.Reason
+		}
+	}
+	t.Fatalf("the broker has no message %s", id)
+	return "", ""
+}
+
+// gotOnly fails unless the next message the fake session gets is id. Messages come in order, so an
+// earlier one given to it again would come first.
+func (h *harness) gotOnly(t *testing.T, id string) {
+	t.Helper()
+	select {
+	case lines := <-h.claude.got:
+		if len(lines) != 2 || lines[1]["msg_id"] != id {
+			t.Fatalf("the session got %v, want %s", lines, id)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the session never got %s", id)
+	}
+}
+
+func TestRestartInTheReceiptWaitDeliversOnce(t *testing.T) {
+	h := start(t)
+	// Set between daemons, since a running one reads it.
+	h.stop()
+	claudeReceiptWait = time.Minute
+	h.restart()
+	h.waitListed(t, "recv")
+	sent := h.sendAsync(t, "m1", "recv", "hi")
+	h.gotOnly(t, "m1")
+	h.stop()
+	if st, reason := h.state(t, "m1"); st != wire.StateUnconfirmed {
+		t.Fatalf("state between daemons = %s (%s), want unconfirmed", st, reason)
+	}
+	if m := <-sent; m.State != wire.StateUnconfirmed {
+		t.Errorf("send answered %s, want unconfirmed", m.State)
+	}
+
+	claudeReceiptWait = 300 * time.Millisecond
+	h.restart()
+	h.waitListed(t, "recv")
+	if _, err := h.send("m2", "recv", "again"); err != nil {
+		t.Fatal(err)
+	}
+	h.gotOnly(t, "m2")
+}
+
+func TestStopBeforeDeliveringLeavesTheMessageQueued(t *testing.T) {
+	h := start(t)
+	h.claude.setStatus("busy")
+	sent := make(chan error, 1)
+	go func() {
+		_, err := h.bus.Send(context.Background(), wire.Post{ID: "m1", From: "s1", To: "recv", Text: "hi"})
+		sent <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		msgs, _, err := h.bus.Pending(context.Background(), "h1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(msgs) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the message never reached the broker")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Long enough for the daemon to take it and be waiting for the session.
+	time.Sleep(200 * time.Millisecond)
+	h.stop()
+	if st, reason := h.state(t, "m1"); st != wire.StateQueued {
+		t.Fatalf("state between daemons = %s (%s), want queued", st, reason)
+	}
+	h.claude.setStatus("idle")
+	h.restart()
+	h.gotOnly(t, "m1")
+	h.waitState(t, "m1", wire.StateDelivered)
+	if err := <-sent; err != nil {
+		t.Error(err)
+	}
+}
+
+func TestStopIsBoundedWhenTheBrokerDoesntAnswer(t *testing.T) {
+	shortStop(t)
+	reporting := make(chan struct{}, 10)
+	h := startFronted(t, nil, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPut || !strings.HasSuffix(r.URL.Path, "/state") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			io.Copy(io.Discard, r.Body)
+			reporting <- struct{}{}
+			<-r.Context().Done()
+		})
+	})
+	// The send waits on the result too, so this also bounds shutting the local API down.
+	ctx, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
+	go h.cl.Send(ctx, wire.SendRequest{ID: "m1", From: wire.Identity{idVar: "s1"}, To: "recv", Text: "hi"})
+	<-reporting
+	began := time.Now()
+	h.stop()
+	if took := time.Since(began); took > stopWait+2*time.Second {
+		t.Fatalf("stopping took %s, want about %s at most", took, stopWait)
 	}
 }
 

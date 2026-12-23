@@ -25,6 +25,10 @@ import (
 // Codex delivery sees its session's end. Tests shorten it.
 var syncEvery = 30 * time.Second
 
+// stopWait bounds how long a stopping daemon takes to answer the local API's open requests and to
+// report the results it has. Tests shorten it.
+var stopWait = 5 * time.Second
+
 const (
 	// idlePoll is how often a delivery waiting for its recipient to be idle looks again.
 	idlePoll = time.Second
@@ -68,13 +72,15 @@ func Run(ctx context.Context, cfg Config) error {
 
 type daemon struct {
 	// ctx is run's, done once the daemon stops.
-	ctx      context.Context
-	cfg      Config
-	log      *slog.Logger
-	reg      *registry
-	claude   *claude
-	codex    *codex
-	openCode *openCode
+	ctx context.Context
+	// reportCtx outlives ctx by stopWait, for the results of deliveries the stop cut short.
+	reportCtx context.Context
+	cfg       Config
+	log       *slog.Logger
+	reg       *registry
+	claude    *claude
+	codex     *codex
+	openCode  *openCode
 	// synced is closed once the first report has been tried, so no message is delivered before
 	// the host's discovered sessions are known.
 	synced chan struct{}
@@ -95,7 +101,12 @@ type daemon struct {
 	running map[string]bool
 	// followed is the sends of this host's sessions being followed for their outcome, by ID.
 	followed map[string]followedSend
-	wg       sync.WaitGroup
+	// wg is the loops and deliveries that can report a result.
+	wg sync.WaitGroup
+	// reporting is the results on their way to the broker. A late receipt can bring one at any time,
+	// so finishReports sets reportsDone, under mu, before waiting: no Add then races with the Wait.
+	reporting   sync.WaitGroup
+	reportsDone bool
 	// reportBackoff is the first wait between report's attempts, doubling up to reportBackoffMax.
 	reportBackoff, reportBackoffMax time.Duration
 }
@@ -137,6 +148,9 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	d.ctx = ctx
+	reportCtx, stopReports := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopReports()
+	d.reportCtx = reportCtx
 	if err := d.claude.listen(ctx); err != nil {
 		return err
 	}
@@ -161,8 +175,8 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		servers = append(servers, loop)
 	}
 	go d.syncLoop(ctx)
+	d.wg.Add(2)
 	go d.pollLoop(ctx)
-	d.wg.Add(1)
 	go d.followLoop(ctx)
 	log.Info("agentbus: daemon running", "dir", dir, "host", cfg.Host)
 
@@ -171,12 +185,12 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	case err = <-served:
 		cancel()
 	}
-	shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
-	defer stop()
+	// Results go to the broker while the servers shut down, in the same stopWait.
+	defer time.AfterFunc(stopWait, stopReports).Stop()
 	for _, s := range servers {
-		s.Shutdown(shutdown)
+		s.Shutdown(reportCtx)
 	}
-	d.wg.Wait()
+	d.finishReports()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
@@ -371,6 +385,7 @@ func (d *daemon) requestSync() {
 // pollLoop long-polls the broker for this host's queued messages and hands each to its recipient's
 // queue.
 func (d *daemon) pollLoop(ctx context.Context) {
+	defer d.wg.Done()
 	select {
 	case <-ctx.Done():
 		return
@@ -513,17 +528,46 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, strin
 	}
 }
 
+// finishReports waits for the deliveries a stop cut short, then for their results to reach the
+// broker, until reportCtx ends. A result that comes later is dropped.
+func (d *daemon) finishReports() {
+	delivered := make(chan struct{})
+	go func() {
+		d.wg.Wait()
+		close(delivered)
+	}()
+	select {
+	case <-delivered:
+	case <-d.reportCtx.Done():
+	}
+	d.mu.Lock()
+	d.reportsDone = true
+	d.mu.Unlock()
+	d.reporting.Wait()
+}
+
 // report records a delivery result at the broker, retrying until the broker takes or refuses it, or
-// the daemon stops: the result is what keeps the broker from handing the message out again.
+// a stopping daemon's time runs out: the result is what keeps the broker from handing the message
+// out again.
 func (d *daemon) report(id string, st wire.State, reason string) {
 	if isNotice(id) {
 		// A late Claude Code receipt for a notice, which the broker never had.
 		return
 	}
+	d.mu.Lock()
+	if d.reportsDone {
+		d.mu.Unlock()
+		d.log.Error("agentbus: a delivery result came after the daemon stopped reporting", "id", id, "state", st)
+		return
+	}
+	d.reporting.Add(1)
+	d.mu.Unlock()
 	go func() {
+		defer d.reporting.Done()
 		backoff := d.reportBackoff
-		for {
-			ctx, cancel := context.WithTimeout(d.ctx, 10*time.Second)
+		stopping := d.ctx.Done()
+		for first := true; ; first = false {
+			ctx, cancel := context.WithTimeout(d.reportCtx, 10*time.Second)
 			err := d.cfg.Broker.SetState(ctx, id, wire.StateUpdate{State: st, Reason: reason})
 			cancel()
 			if err == nil {
@@ -533,14 +577,24 @@ func (d *daemon) report(id string, st wire.State, reason string) {
 				d.log.Warn("agentbus: broker refused a delivery result", "id", id, "state", st, "err", err)
 				return
 			}
-			if backoff == d.reportBackoff {
+			if first {
 				d.log.Warn("agentbus: retrying a delivery result the broker didn't take", "id", id, "state", st, "err", err)
 			}
-			if !sleep(d.ctx, backoff) {
+			t := time.NewTimer(backoff)
+			select {
+			case <-t.C:
+				backoff = min(backoff*2, d.reportBackoffMax)
+			case <-stopping:
+				// The backoff may be longer than the time left, so try now and back off afresh.
+				stopping = nil
+				backoff = d.reportBackoff
+			case <-d.reportCtx.Done():
+			}
+			t.Stop()
+			if d.reportCtx.Err() != nil {
 				d.log.Error("agentbus: daemon stopped before a delivery result reached the broker", "id", id, "state", st, "err", err)
 				return
 			}
-			backoff = min(backoff*2, d.reportBackoffMax)
 		}
 	}()
 }

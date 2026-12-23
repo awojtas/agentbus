@@ -333,10 +333,18 @@ before the first report, so a restarted daemon knows its discovered sessions fir
 
 Delivery: the daemon long-polls `pending` and keeps one queue per recipient, delivering in order and
 one at a time, each only once the recipient is idle. It reports each result with `state`, retrying
-until the broker takes or refuses it, or the daemon stops; an `internal` error or a non-JSON answer
+until the broker takes or refuses it, or the daemon has stopped; an `internal` error or a non-JSON answer
 from something in front of the broker is retried, not taken as a refusal. A message is remembered for
 an hour so a poll answered before its result landed doesn't deliver it twice. It delivers to Claude Code, Codex and OpenCode; a message to any
 other harness fails with the reason.
+
+Stopping: a daemon told to stop starts no more deliveries and has 5 seconds in all to answer the
+local API's open requests and report the results it has. A message already written to Claude Code, or
+taken by an OpenCode poll, and not yet answered for is reported `unconfirmed`, so the next daemon
+doesn't deliver it again and a sender being followed gets a notice. One not handed over yet stays
+`queued` for the next daemon, as does one waiting in Codex's queue, which the next daemon finds there.
+A message can still be delivered twice when the daemon is killed rather than stopped, or when the
+broker can't be reached for those 5 seconds.
 
 Follow-up: a send by one of the host's sessions that answers `queued` or `held` is followed, so its
 sender hears if it then fails. Every 15 seconds the daemon reads each followed send's thread from the
