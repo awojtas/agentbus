@@ -26,8 +26,9 @@ import (
 
 const idVar = "AGENTBUS_TEST_ID"
 
-// TestPreviousRelease runs the previous release's daemon against this tree's broker, and both that
-// release's CLI and this tree's against that daemon, through the calls a host depends on.
+// TestPreviousRelease runs the daemon of the release AGENTBUS_PREVIOUS names against this tree's
+// broker, and both that release's CLI and this tree's against that daemon, through the calls a host
+// depends on.
 func TestPreviousRelease(t *testing.T) {
 	tag := os.Getenv("AGENTBUS_PREVIOUS")
 	if tag == "" {

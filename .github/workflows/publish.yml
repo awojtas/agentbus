@@ -48,15 +48,17 @@ jobs:
       - run: go vet ./...
       - run: test -z "$(gofmt -l .)"
       - run: go test -race ./...
-      # In the required jobs, so a change the last release's daemon or CLI can't talk to blocks the
-      # merge (docs/embedding.md, Versions running together).
-      - name: Previous release
+      # In the required jobs, so a change that cuts off the last release's daemon or CLI, or those on
+      # the previous protocol minor, blocks the merge (docs/embedding.md, Versions running together).
+      - name: Previous releases
         run: |
           set -eu
           git fetch --quiet --tags origin
-          prev=$(git tag --list 'v*' --sort=-v:refname --no-contains HEAD | head -n 1)
-          test -n "$prev"
-          AGENTBUS_PREVIOUS=$prev go test -count=1 ./internal/compat
+          tags=$(go run ./scripts/compatreleases)
+          for tag in $tags; do
+            echo "Testing against $tag"
+            AGENTBUS_PREVIOUS=$tag go test -count=1 ./internal/compat
+          done
       # In this required job, not its own, so a promised Go export broken without the title saying so
       # blocks the merge (docs/embedding.md, Go module). The release version is checked here too:
       # the release job tags only on main, so a breaking title without go.mod's /vN move, or the
@@ -92,15 +94,17 @@ jobs:
       - run: find "$(go env GOCACHE)" -type f -exec touch {} +
       - run: go vet ./...
       - run: go test ./...
-      # In the required jobs, so a change the last release's daemon or CLI can't talk to blocks the
-      # merge (docs/embedding.md, Versions running together).
-      - name: Previous release
+      # In the required jobs, so a change that cuts off the last release's daemon or CLI, or those on
+      # the previous protocol minor, blocks the merge (docs/embedding.md, Versions running together).
+      - name: Previous releases
         run: |
           set -eu
           git fetch --quiet --tags origin
-          prev=$(git tag --list 'v*' --sort=-v:refname --no-contains HEAD | head -n 1)
-          test -n "$prev"
-          AGENTBUS_PREVIOUS=$prev go test -count=1 ./internal/compat
+          tags=$(go run ./scripts/compatreleases)
+          for tag in $tags; do
+            echo "Testing against $tag"
+            AGENTBUS_PREVIOUS=$tag go test -count=1 ./internal/compat
+          done
 
   release:
     needs: [test, test-windows]
