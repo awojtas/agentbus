@@ -377,6 +377,9 @@ func (c *cli) send(args []string, reply bool) int {
 			we.Candidates = suggest(ctx, cl, c.env, req.To)
 		}
 		if err != nil {
+			if !c.json {
+				c.notSent(err)
+			}
 			return err
 		}
 		if c.json {
@@ -392,12 +395,38 @@ func (c *cli) send(args []string, reply bool) int {
 				line += fmt.Sprintf(" (picked from %d by role)", m.Picked)
 			}
 		}
-		fmt.Fprintln(c.stdout, line)
+		// The sent line goes last: agents often read only a command's last line.
 		if m.State == wire.StateQueued {
 			fmt.Fprintf(c.stdout, "queued: %s, so don't send it again\n", whyQueued(ctx, cl, m))
 		}
+		fmt.Fprintln(c.stdout, line)
 		return nil
 	})
+}
+
+// notSent makes report's last line for a send whose recipient couldn't be picked say that it wasn't
+// sent, by printing the candidates here, above it. It isn't worded "nothing was sent", which
+// instructions.Agent says to answer by sending the same again.
+func (c *cli) notSent(err error) {
+	var we *wire.Error
+	if !errors.As(err, &we) || (we.Code != wire.ErrUnknownTo && we.Code != wire.ErrAmbiguous) {
+		return
+	}
+	if len(we.Candidates) > 0 {
+		heading := "the closest live sessions:"
+		if we.Code == wire.ErrAmbiguous {
+			heading = "the matching live sessions:"
+		}
+		fmt.Fprintln(c.stderr, heading)
+		c.printCandidates(we)
+	}
+	we.Message, we.Candidates = "not sent: "+we.Message, nil
+}
+
+func (c *cli) printCandidates(we *wire.Error) {
+	for _, s := range we.Candidates {
+		fmt.Fprintf(c.stderr, "  %s/%s\n", s.Host, s.Title)
+	}
 }
 
 // resendGap is the wait between a send's attempts while the daemon restarts.
@@ -739,13 +768,8 @@ func (c *cli) report(ctx context.Context, cl *client.Client, err error) int {
 			return exitRefused
 		}
 		fmt.Fprintln(c.stderr, we.Message)
-		if we.Code == wire.ErrUnknownTo && len(we.Candidates) > 0 {
-			fmt.Fprintln(c.stderr, "the closest live sessions:")
-		}
-		if we.Code == wire.ErrAmbiguous || we.Code == wire.ErrUnknownTo {
-			for _, s := range we.Candidates {
-				fmt.Fprintf(c.stderr, "  %s/%s\n", s.Host, s.Title)
-			}
+		if we.Code == wire.ErrAmbiguous {
+			c.printCandidates(we)
 		}
 		return exitRefused
 	}

@@ -151,7 +151,7 @@ func TestMCPRefusals(t *testing.T) {
 		`{"name":"send","arguments":{"to":"carl","text":"hi"}}`,
 	)
 	want := []string{
-		"more than one session is titled \"bob\"\n  host1/bob\n  host2/bob",
+		"the matching live sessions:\n  host1/bob\n  host2/bob\nnot sent: more than one session is titled \"bob\"",
 		"no thread nope",
 		"give to or role, not both",
 		"agentbus send: text is empty",
@@ -159,7 +159,7 @@ func TestMCPRefusals(t *testing.T) {
 		"agentbus inbox: --limit can't be negative",
 		"thread is required",
 		// A near miss is refused with the closest live sessions, as the CLI shows them.
-		"no session is \"carl\"\nthe closest live sessions:\n  host2/carol",
+		"the closest live sessions:\n  host2/carol\nnot sent: no session is \"carl\"",
 	}
 	for i, w := range want {
 		if !res[i].isError || !strings.Contains(res[i].text, w) {
@@ -281,8 +281,9 @@ func TestMCPQueuedSaysWhy(t *testing.T) {
 		`{"name":"send","arguments":{"role":"ci-engineer","text":"hi"}}`,
 		`{"name":"reply","arguments":{"thread":"t9","text":"ok"}}`,
 	)
-	for i, r := range res {
-		if r.isError || !strings.HasSuffix(r.text, "\nqueued: host2/bob is waiting on a person; it's delivered once they answer and its turn ends, so don't send it again\n") {
+	const why = "queued: host2/bob is waiting on a person; it's delivered once they answer and its turn ends, so don't send it again\nsent "
+	for i, last := range []string{" · thread t1 · queued · to host2/bob\n", " · thread t9 · queued\n"} {
+		if r := res[i]; r.isError || !strings.HasPrefix(r.text, why) || !strings.HasSuffix(r.text, last) {
 			t.Errorf("call %d = %+v", i, r)
 		}
 	}

@@ -61,6 +61,9 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, d.live())
 	case "/v1/threads":
 		reply(200, wire.ThreadPage{Threads: []wire.Thread{}, History: &wire.History{Since: brokerStart}})
+	case "/v1/mute":
+		reply(409, wire.Error{Code: wire.ErrAmbiguous, Message: `sessions on more than one host are "bob"`,
+			Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
 	case "/v1/send":
 		var req wire.SendRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -73,6 +76,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
 		case req.To != "" && !slices.ContainsFunc(d.live(), func(s wire.Session) bool { return s.Title == req.To || s.Host+"/"+s.Title == req.To }):
 			reply(404, wire.Error{Code: wire.ErrUnknownTo, Message: fmt.Sprintf("no session is %q", req.To)})
+		case req.Thread == "orphan":
+			reply(404, wire.Error{Code: wire.ErrUnknownTo, Message: `no session "s9"`})
 		case req.Thread == "nope":
 			reply(404, wire.Error{Code: wire.ErrUnknownThread, Message: "no thread nope"})
 		case req.Thread == "capped":
@@ -280,7 +285,7 @@ func TestSend(t *testing.T) {
 }
 
 func TestQueuedSaysWhy(t *testing.T) {
-	const again = ", so don't send it again\n"
+	const again = ", so don't send it again"
 	bob := func(st wire.SessionStatus, waiting bool, seen time.Time) []wire.Session {
 		return []wire.Session{
 			// Another host's session with the recipient's title isn't the recipient.
@@ -296,7 +301,7 @@ func TestQueuedSaysWhy(t *testing.T) {
 		name     string
 		sessions []wire.Session
 		fails    bool
-		want     string
+		why      string
 	}{
 		{"busy", bob(wire.StatusBusy, false, sent), false, "queued: host2/bob is busy; it's delivered when its turn ends" + again},
 		{"waiting on a person", bob(wire.StatusBusy, true, sent), false,
@@ -314,12 +319,24 @@ func TestQueuedSaysWhy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := start(t)
 			d.queue, d.noSessions = true, tc.fails
-			for _, args := range [][]string{{"send", "--role", "sre", "hi"}, {"reply", "t9", "ok"}} {
-				d.sessions = tc.sessions
-				r := runCLI("", env, args...)
-				first, why, _ := strings.Cut(r.stdout, "\n")
-				if r.code != 0 || r.stderr != "" || !strings.HasPrefix(first, "sent ") || !strings.Contains(first, " · queued") || why != tc.want {
-					t.Errorf("%v = %d %q %q, want the reason %q", args, r.code, r.stdout, r.stderr, tc.want)
+			d.sessions = tc.sessions
+			// The last line is all an agent that pipes to tail -1 reads.
+			for _, s := range []struct {
+				args []string
+				last string
+			}{
+				{[]string{"send", "host2/bob", "hi"}, "t1 · queued"},
+				{[]string{"send", "--role", "sre", "hi"}, "t1 · queued · to host2/bob (picked from 2 by role)"},
+				{[]string{"reply", "t9", "ok"}, "t9 · queued"},
+			} {
+				// The recipient has to resolve even when the list the reason is read from lacks it.
+				if s.args[1] == "host2/bob" && len(tc.sessions) == 0 {
+					continue
+				}
+				r := runCLI("", env, s.args...)
+				why, last, _ := strings.Cut(r.stdout, "\n")
+				if r.code != 0 || r.stderr != "" || why != tc.why || last != "sent "+d.sends[len(d.sends)-1].ID+" · thread "+s.last+"\n" {
+					t.Errorf("%v = %d %q %q, want %q above the sent line", s.args, r.code, r.stdout, r.stderr, tc.why)
 				}
 			}
 			r := runCLI("", env, "reply", "t9", "ok", "--json")
@@ -341,6 +358,11 @@ func TestReply(t *testing.T) {
 	if r.code != 1 || r.stderr != "no thread nope\n" {
 		t.Fatalf("reply unknown = %d %q", r.code, r.stderr)
 	}
+	// The thread's other session is gone from the broker.
+	r = runCLI("", env, "reply", "orphan", "ok")
+	if r.code != 1 || r.stderr != "not sent: no session \"s9\"\n" {
+		t.Fatalf("reply to no session = %d %q", r.code, r.stderr)
+	}
 	// A runaway-traffic refusal is shown as the broker words it.
 	r = runCLI("", env, "reply", "capped", "ok")
 	if r.code != 1 || r.stderr != "thread capped has reached its limit of 50 messages\n" {
@@ -351,7 +373,7 @@ func TestReply(t *testing.T) {
 func TestRefusals(t *testing.T) {
 	start(t)
 	r := runCLI("", env, "send", "bob", "hi")
-	want := "more than one session is titled \"bob\"\n  host1/bob\n  host2/bob\n"
+	want := "the matching live sessions:\n  host1/bob\n  host2/bob\nnot sent: more than one session is titled \"bob\"\n"
 	if r.code != 1 || r.stderr != want || r.stdout != "" {
 		t.Fatalf("ambiguous = %d %q, want %q", r.code, r.stderr, want)
 	}
@@ -360,6 +382,12 @@ func TestRefusals(t *testing.T) {
 	var we wire.Error
 	if r.code != 1 || json.Unmarshal([]byte(r.stderr), &we) != nil || we.Code != wire.ErrAmbiguous || len(we.Candidates) != 2 {
 		t.Fatalf("ambiguous --json = %d %q", r.code, r.stderr)
+	}
+
+	// A command that sends nothing doesn't say so.
+	r = runCLI("", nil, "mute", "--session", "bob")
+	if want = "sessions on more than one host are \"bob\"\n  host1/bob\n  host2/bob\n"; r.code != 1 || r.stderr != want {
+		t.Fatalf("mute = %d %q, want %q", r.code, r.stderr, want)
 	}
 
 	r = runCLI("", nil, "send", "alice", "hi")
@@ -622,7 +650,7 @@ func TestSendToAnUnknownTitle(t *testing.T) {
 		{ID: "s4", Host: "host2", Title: "bobby-tables", Status: wire.StatusIdle},
 	}
 	r := runCLI("", env, "send", "cultureshock-ci-engineer", "hi")
-	want := "no session is \"cultureshock-ci-engineer\"\nthe closest live sessions:\n  host1/cultureshock-seat-ci-engineer\n"
+	want := "the closest live sessions:\n  host1/cultureshock-seat-ci-engineer\nnot sent: no session is \"cultureshock-ci-engineer\"\n"
 	if r.code != 1 || r.stderr != want || r.stdout != "" {
 		t.Fatalf("unknown title = %d %q, want %q", r.code, r.stderr, want)
 	}
@@ -634,12 +662,12 @@ func TestSendToAnUnknownTitle(t *testing.T) {
 	}
 	// A miss by host/title.
 	r = runCLI("", env, "send", "host2/cultureshock-technical-writer", "hi")
-	if r.code != 1 || !strings.HasSuffix(r.stderr, "\n  host2/cultureshock-seat-technical-writer\n") {
+	if r.code != 1 || !strings.HasSuffix(r.stderr, "\n  host2/cultureshock-seat-technical-writer\nnot sent: no session is \"host2/cultureshock-technical-writer\"\n") {
 		t.Fatalf("unknown host/title = %d %q", r.code, r.stderr)
 	}
-	// Nothing close: the refusal as it was.
+	// Nothing close.
 	r = runCLI("", env, "send", "bobb", "hi")
-	if r.code != 1 || r.stderr != "no session is \"bobb\"\n" {
+	if r.code != 1 || r.stderr != "not sent: no session is \"bobb\"\n" {
 		t.Fatalf("nothing close = %d %q", r.code, r.stderr)
 	}
 	if r = runCLI("", env, "send", "bobb", "hi", "--json"); r.code != 1 || strings.Contains(r.stderr, "candidates") {
