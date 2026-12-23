@@ -23,7 +23,9 @@ func TestWaitForUpgrade(t *testing.T) {
 	// The same build, or none while an upgrade replaces it, isn't an upgrade.
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
+	replaced := make(chan struct{})
 	go func() {
+		defer close(replaced)
 		time.Sleep(20 * time.Millisecond)
 		os.Remove(bin)
 		time.Sleep(20 * time.Millisecond)
@@ -32,6 +34,8 @@ func TestWaitForUpgrade(t *testing.T) {
 	if WaitForUpgrade(ctx, bin, running, 5*time.Millisecond) {
 		t.Fatal("took the same build, or a missing one, for an upgrade")
 	}
+	// On a busy runner the put-back can come late, and would undo the upgrade written next.
+	<-replaced
 
 	if err := os.WriteFile(bin, []byte("v2"), 0o755); err != nil {
 		t.Fatal(err)
