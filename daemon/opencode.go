@@ -70,7 +70,7 @@ func (o *openCode) status(h wire.Handle) wire.SessionStatus {
 // deliver offers m, as text, to the next poll that lists the session as idle, and waits for the
 // plugin's result. live reports whether the session is still registered and running; while no poll
 // has taken the message, a session that ends fails it. It returns StateQueued only when ctx ends
-// before a poll takes the message.
+// before a poll takes the message, or once the plugin has handed it back.
 func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, live func() bool) (wire.State, string) {
 	if h.OpenCodeSession == "" {
 		// Registrations from before the plugin needn't carry it, so it isn't required.
@@ -81,13 +81,7 @@ func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, l
 	o.offers[of.d.Session] = of
 	o.wakeLocked()
 	o.mu.Unlock()
-	defer func() {
-		o.mu.Lock()
-		if o.offers[of.d.Session] == of {
-			delete(o.offers, of.d.Session)
-		}
-		o.mu.Unlock()
-	}()
+	defer o.withdraw(of)
 
 	tick := time.NewTicker(min(idlePoll, openCodeResultWait/2))
 	defer tick.Stop()
@@ -102,10 +96,15 @@ func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, l
 			o.wakeLocked()
 			o.mu.Unlock()
 		case <-ctx.Done():
-			if o.taken(of) {
+			if !o.withdraw(of) {
+				return wire.StateQueued, ""
+			}
+			select {
+			case r := <-of.result:
+				return r.State, r.Reason
+			default:
 				return wire.StateUnconfirmed, "the daemon stopped before OpenCode confirmed the delivery"
 			}
-			return wire.StateQueued, ""
 		case <-tick.C:
 			o.mu.Lock()
 			claimed := of.claimed
@@ -120,9 +119,13 @@ func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, l
 	}
 }
 
-func (o *openCode) taken(of *offer) bool {
+// withdraw takes of back, so no poll can take it from now on, and reports whether one already had.
+func (o *openCode) withdraw(of *offer) (taken bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.offers[of.d.Session] == of {
+		delete(o.offers, of.d.Session)
+	}
 	return !of.claimed.IsZero()
 }
 

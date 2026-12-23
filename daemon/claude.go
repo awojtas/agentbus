@@ -185,7 +185,8 @@ func (c *claude) state(h wire.Handle) (st wire.SessionStatus, waiting bool) {
 	return wire.StatusBusy, false
 }
 
-// deliver writes m to the session's socket and waits briefly for a receipt.
+// deliver writes m to the session's socket and waits briefly for a receipt. It returns StateQueued
+// only when ctx ends before anything was written.
 func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wire.State, string) {
 	if h.ClaudeSocket == "" {
 		return wire.StateFailed, "the session registered no Claude Code socket"
@@ -200,8 +201,15 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 		c.mu.Unlock()
 	}()
 
-	if err := c.write(ctx, h, m); err != nil {
-		return wire.StateFailed, err.Error()
+	const stopped = "the daemon stopped before Claude Code answered"
+	if wrote, err := c.write(ctx, h, m); err != nil {
+		switch {
+		case ctx.Err() == nil:
+			return wire.StateFailed, err.Error()
+		case wrote:
+			return wire.StateUnconfirmed, stopped
+		}
+		return wire.StateQueued, ""
 	}
 	t := time.NewTimer(claudeReceiptWait)
 	defer t.Stop()
@@ -211,18 +219,26 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 	case <-t.C:
 		return wire.StateDelivered, ""
 	case <-ctx.Done():
-		return wire.StateUnconfirmed, "the daemon stopped before Claude Code answered"
+		select {
+		case r := <-ch:
+			return receiptState(r)
+		default:
+			return wire.StateUnconfirmed, stopped
+		}
 	}
 }
 
-func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) error {
+// write sends m to the session and waits for it to be read, or for ctx to end. With an error it
+// reports whether any of m was written.
+func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (wrote bool, err error) {
 	d := net.Dialer{Timeout: claudeDial}
 	conn, err := d.DialContext(ctx, "unix", h.ClaudeSocket)
 	if err != nil {
-		return fmt.Errorf("can't reach the session's socket: %w", err)
+		return false, fmt.Errorf("can't reach the session's socket: %w", err)
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	defer context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) })()
 	from := "uds:" + c.receiptPath
 	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": h.ClaudeToken})
 	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
@@ -236,8 +252,8 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) error
 		"priority": "next",
 		"from":     from,
 	})
-	if _, err := conn.Write(append(append(append(auth, '\n'), user...), '\n')); err != nil {
-		return fmt.Errorf("write to the session's socket: %w", err)
+	if n, err := conn.Write(append(append(append(auth, '\n'), user...), '\n')); err != nil {
+		return n > 0, fmt.Errorf("write to the session's socket: %w", err)
 	}
 	if uc, ok := conn.(*net.UnixConn); ok {
 		uc.CloseWrite()
@@ -246,7 +262,7 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) error
 	if _, err := io.Copy(io.Discard, io.LimitReader(conn, maxReceiptLine)); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
 		c.log.Debug("agentbus: reading Claude Code's close", "err", err)
 	}
-	return nil
+	return true, nil
 }
 
 // frame is how a message reads in the recipient: marked as from another agent, or from a person,

@@ -244,6 +244,51 @@ func TestUnconfirmedOpenCodeDelivery(t *testing.T) {
 	}
 }
 
+func TestRestartAfterAPollTookAMessageDeliversOnce(t *testing.T) {
+	shortPolls(t)
+	openCodeResultWait = time.Minute
+	h := start(t)
+	sid := h.openCode(t, "ses_a", "oc")
+	sent := h.sendAsync(t, "m1", "oc", "hi")
+	if d, ok := h.nextWithin(t, 5*time.Second, sid); !ok || d.ID != "m1" {
+		t.Fatalf("delivery = %+v, %v", d, ok)
+	}
+	h.stop()
+	if st, reason := h.state(t, "m1"); st != wire.StateUnconfirmed {
+		t.Fatalf("state between daemons = %s (%s), want unconfirmed", st, reason)
+	}
+	<-sent
+
+	h.restart()
+	h.waitListed(t, "oc")
+	sent = h.sendAsync(t, "m2", "oc", "again")
+	if d, ok := h.nextWithin(t, 5*time.Second, sid); !ok || d.ID != "m2" {
+		t.Fatalf("delivery after the restart = %+v, %v, want m2", d, ok)
+	}
+	h.result(t, wire.DeliveryResult{ID: "m2", State: wire.StateDelivered})
+	<-sent
+}
+
+// A message left queued for the next daemon was handed to no poll, even one asking as this one stops.
+func TestStoppingOpenCodeDeliveryIsHandedOutOrQueued(t *testing.T) {
+	for range 3000 {
+		o := newOpenCode(func() {})
+		ctx, stop := context.WithCancel(context.Background())
+		pollCtx, endPoll := context.WithCancel(context.Background())
+		handed := make(chan bool, 1)
+		go func() {
+			_, ok := o.next(pollCtx, wire.DeliveryPoll{PID: 1, Idle: []string{"ses"}})
+			handed <- ok
+		}()
+		go stop()
+		st, _ := o.deliver(ctx, wire.Handle{OpenCodeSession: "ses"}, wire.Message{ID: "m1"}, func() bool { return true })
+		endPoll()
+		if ok := <-handed; ok != (st == wire.StateUnconfirmed) {
+			t.Fatalf("handed out = %t, but the delivery ended %s", ok, st)
+		}
+	}
+}
+
 func TestEndedOpenCodeSessionFailsItsMessage(t *testing.T) {
 	shortPolls(t)
 	h := start(t)
