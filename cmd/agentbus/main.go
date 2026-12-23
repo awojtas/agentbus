@@ -297,6 +297,9 @@ func (c *cli) list(args []string) int {
 				you = "\t(you)"
 			}
 			status := string(s.Status)
+			if s.Muted {
+				status += ", muted"
+			}
 			if s.Unheard {
 				status += ", not heard from since " + s.LastSeen.Local().Format("2006-01-02 15:04")
 			}

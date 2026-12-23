@@ -136,6 +136,53 @@ func TestThread(t *testing.T) {
 	}
 }
 
+// A muted session is marked on the session, and a muted thread on the thread, so that a person sees
+// which unmute to run.
+func TestThreadsMarkWhatIsMuted(t *testing.T) {
+	mutedBob := bob
+	mutedBob.Muted = true
+	d := &liveDaemon{views: map[string]*wire.ThreadView{}}
+	for _, th := range []wire.Thread{
+		{ID: "t1", A: alice, B: mutedBob},
+		{ID: "t2", A: alice, B: bob, Muted: true},
+		{ID: "t3", A: mutedBob, B: alice, Muted: true},
+		{ID: "t4", A: alice, B: bob},
+	} {
+		d.views[th.ID] = &wire.ThreadView{Thread: th}
+	}
+	f := startFollow(t, d, "threads", "--follow")
+	f.settle()
+	for i, id := range []string{"t4", "t3", "t2", "t1"} {
+		d.add(msg(id, "m"+id, alice, bob, "hi "+id, time.Duration(i)*time.Minute))
+		f.wait(f.stdout, "alice: hi "+id+"\n", 1)
+	}
+	f.interrupt()
+
+	at := func(minutes int) string {
+		return sent.Add(time.Duration(minutes) * time.Minute).Local().Format("2006-01-02 15:04")
+	}
+	want := "t1  " + at(3) + "  host1/alice ↔ host2/bob (muted)  1         alice: hi t1\n" +
+		"t2  " + at(2) + "  host1/alice ↔ host2/bob          1  muted  alice: hi t2\n" +
+		"t3  " + at(1) + "  host2/bob (muted) ↔ host1/alice  1  muted  alice: hi t3\n" +
+		"t4  " + at(0) + "  host1/alice ↔ host2/bob          1         alice: hi t4\n"
+	if r := runCLI("", personEnv, "threads"); r.code != 0 || r.stdout != want {
+		t.Errorf("threads = %d %q %q, want %q", r.code, r.stdout, r.stderr, want)
+	}
+	for _, tc := range []struct{ id, head, follow string }{
+		{"t1", "host1/alice ↔ host2/bob (muted) · 1 messages\n", "host1/alice ↔ host2/bob (muted)  1    queued"},
+		{"t2", "host1/alice ↔ host2/bob · 1 messages · muted\n", "host1/alice ↔ host2/bob  1  muted  queued"},
+		{"t3", "host2/bob (muted) ↔ host1/alice · 1 messages · muted\n", "host2/bob (muted) ↔ host1/alice  1  muted  queued"},
+		{"t4", "host1/alice ↔ host2/bob · 1 messages\n", "host1/alice ↔ host2/bob  1    queued"},
+	} {
+		if r := runCLI("", personEnv, "thread", tc.id); r.code != 0 || !strings.HasPrefix(r.stdout, "thread "+tc.id+" · "+tc.head) {
+			t.Errorf("thread %s = %d %q %q, want %q", tc.id, r.code, r.stdout, r.stderr, tc.head)
+		}
+		if !strings.Contains(f.stdout.String(), tc.follow+"  alice: hi "+tc.id+"\n") {
+			t.Errorf("threads --follow = %q, want %q", f.stdout.String(), tc.follow)
+		}
+	}
+}
+
 func TestPost(t *testing.T) {
 	d := startThreads(t)
 	r := runCLI("both of you\n", personEnv, "post", "t1", "-")
