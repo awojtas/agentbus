@@ -60,6 +60,8 @@ One machine runs the broker, which holds every message; each workstation, the br
 
 To change the secret, on the broker's machine delete `keys.pem` in `~/.config/agentbus/broker` (`%APPDATA%\agentbus\broker` on Windows) and run `agentbus setup broker`, which restarts the broker with a new secret and certificate and prints the new token. Then run `agentbus setup workstation <token>` with it on every other workstation; until then the broker refuses them. The messages are kept.
 
+To back the broker up, bring it back on a new machine, or move it to another, follow [Backing up and restoring](docs/api.md#backing-up-and-restoring).
+
 ## Layout
 
 | Path | What |
