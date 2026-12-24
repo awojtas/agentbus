@@ -736,9 +736,9 @@ agent's context. It does so on a resume, `/clear` or compaction too, which is sa
   which runs on in the app-server until it ends.
 - Codex started with `codex --no-daemon` (Codex 0.156.0 or later) runs embedded, without the shared
   app-server, even when one is running: the TUI runs the hook as its own child, so the session's
-  environment is the hook's. A `-c` override doesn't replace it: newer versions, such as 0.178.0, refuse to
-  start on a key they don't know, and some overrides, such as `--enable hooks`, leave the shared
-  app-server in use.
+  environment is the hook's. A `-c` override doesn't replace it: newer versions, such as
+  0.178.0, refuse to start on a key they don't know, and some overrides, such as `--enable hooks`,
+  leave the shared app-server in use.
   When the Codex process that ran the hook, through any shell or agentbus's npm launcher, is a
   `codex` that isn't running `app-server`, the session's title, group and roles come from
   `AGENTBUS_TITLE`, `AGENTBUS_GROUP` and `AGENTBUS_ROLES` as for Claude Code, and it registers the
