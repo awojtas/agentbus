@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/awojtas/agentbus/v3/internal/httpx"
 	"github.com/awojtas/agentbus/v3/wire"
@@ -15,29 +14,31 @@ import (
 // past the broker's limits.
 
 func (d *daemon) handleThreads(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
 	n, ok := limit(w, r)
 	if !ok {
 		return
 	}
-	if !q.Has("failed") {
-		out, err := d.cfg.Broker.Threads(r.Context(), q.Get("session"), q.Get("before"), n)
-		answer(w, out, err)
+	l, ok := httpx.Threads(w, r)
+	if !ok {
 		return
 	}
-	var since time.Duration
-	if v := q.Get("failed"); v != "" {
-		var err error
-		if since, err = time.ParseDuration(v); err != nil || since <= 0 {
-			httpx.Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "failed is a period such as 24h, not " + strconv.Quote(v)})
-			return
-		}
+	var out wire.ThreadPage
+	var err error
+	flags := ""
+	switch {
+	case l.Failed != 0:
+		flags = "--failed"
+		// A broker that ignores failed is refused by FailedThreads itself, saying so.
+		out, err = d.cfg.Broker.FailedThreads(r.Context(), l.Session, l.Before, l.Failed, n)
+	case l.Text != "" || l.Group != "" || l.NoReply != 0:
+		flags = "--text, --group and --no-reply"
+		out, err = d.cfg.Broker.FindThreads(r.Context(), l.ThreadFilter, l.Before, n)
+	default:
+		out, err = d.cfg.Broker.Threads(r.Context(), l.Session, l.Before, n)
 	}
-	out, err := d.cfg.Broker.FailedThreads(r.Context(), q.Get("session"), q.Get("before"), since, n)
-	// A broker that ignores failed is refused by FailedThreads itself, saying so.
 	var we *wire.Error
-	if errors.As(err, &we) && we.Code == wire.ErrProtocol && olderPeer(we.Message) {
-		err = &wire.Error{Code: wire.ErrUnsupported, Message: "the broker is too old for threads --failed: update it to a " +
+	if flags != "" && errors.As(err, &we) && we.Code == wire.ErrProtocol && olderPeer(we.Message) {
+		err = &wire.Error{Code: wire.ErrUnsupported, Message: "the broker is too old for threads " + flags + ": update it to a " +
 			"release that speaks protocol " + wire.ProtocolVersion + " (it answered: " + we.Message + ")"}
 	}
 	answer(w, out, err)

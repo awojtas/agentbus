@@ -191,6 +191,10 @@ existing version's.
 
 #### Protocol history
 
+- **2.12**: `GET /v1/threads` takes `text`, `group` and `noReply`, which keep the threads with a
+  message containing a text, with a session in a group, or started in a period and without a reply. A
+  broker before 2.12 refuses a 2.12 daemon, so the relay moves first; through the daemon a filtered
+  list is then 501 `unsupported`, saying the broker is too old.
 - **Unchanged at 2.11**: `unheard` in a listed session: its workstation has stopped reporting. Only
   answers carry it; an older broker or daemon leaves it out.
 - **Unchanged at 2.10**: a session that has ended has no successor, by title or role. A reply to it is

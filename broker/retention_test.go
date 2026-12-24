@@ -54,7 +54,7 @@ func TestRetentionRemovesThreadsPastThePeriod(t *testing.T) {
 	if err != nil || len(view.Messages) != 2 {
 		t.Errorf("a thread 89 days quiet lost messages: %+v, %v", view, err)
 	}
-	page, err := s.threads(context.Background(), "", "", 0)
+	page, err := s.threads(context.Background(), wire.ThreadFilter{}, "", 0)
 	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != in.Thread {
 		t.Errorf("threads lists %+v, %v", page, err)
 	}
@@ -129,7 +129,7 @@ func TestRetentionKeepsGoneSessionsAKeptThreadNames(t *testing.T) {
 	if _, err := s.send(context.Background(), "a", wire.SendRequest{ID: "m4", Thread: ask.Thread, Text: "x"}); code(t, err) != wire.ErrEnded {
 		t.Errorf("a reply on the kept thread: %v, want %s", err, wire.ErrEnded)
 	}
-	page, err := s.threads(context.Background(), "host2/bob", "", 0)
+	page, err := s.threads(context.Background(), wire.ThreadFilter{Session: "host2/bob"}, "", 0)
 	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != ask.Thread {
 		t.Errorf("bob's threads after the pass: %+v, %v", page, err)
 	}

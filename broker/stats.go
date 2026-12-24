@@ -22,13 +22,10 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 	if since.After(time.Unix(0, 0)) {
 		from = since.UnixNano()
 	}
-	h, err := s.history(ctx)
+	from, h, err := s.countedFrom(ctx, from)
 	if err != nil {
 		return wire.Stats{}, err
 	}
-	// The broker has removed what came before the retention period, and holds nothing from before its
-	// history, so a report from earlier would claim a period it can't count.
-	from = max(from, s.cutoff(), h.Since.UnixNano())
 	st := wire.Stats{Since: fromNanos(from), Until: fromNanos(now()), History: h}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT state, reason = ?, count(*) FROM messages
@@ -113,16 +110,13 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 	}
 
 	// Each thread's first message, with its recipient's first reply on the thread, if any.
-	rows, err = s.db.QueryContext(ctx, `SELECT a.sent, (SELECT min(r.sent) FROM messages r
-			WHERE r.thread = a.thread AND r.seq > a.seq AND r.person = 0
-				AND r.from_id = a.to_id)
-		FROM messages a
-		WHERE a.person = 0 AND a.sent >= ? AND a.seq = (SELECT min(seq) FROM messages WHERE thread = a.thread)`, from)
+	rows, err = s.db.QueryContext(ctx, `SELECT a.sent, (SELECT min(r.sent) `+replies+`)
+		FROM messages a WHERE `+startsThread, from)
 	if err != nil {
 		return st, err
 	}
 	defer rows.Close()
-	var replies []time.Duration
+	var times []time.Duration
 	for rows.Next() {
 		var started int64
 		var replied sql.NullInt64
@@ -131,16 +125,37 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 		}
 		st.Asks.Asked++
 		if replied.Valid {
-			replies = append(replies, time.Duration(max(replied.Int64-started, 0)))
+			times = append(times, time.Duration(max(replied.Int64-started, 0)))
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return st, err
 	}
-	st.Asks.Answered = len(replies)
+	st.Asks.Answered = len(times)
 	st.Asks.Unanswered = st.Asks.Asked - st.Asks.Answered
-	st.Asks.ReplyMedianSeconds, st.Asks.ReplyP90Seconds, _ = spread(replies)
+	st.Asks.ReplyMedianSeconds, st.Asks.ReplyP90Seconds, _ = spread(times)
 	return st, nil
+}
+
+// startsThread is the condition on messages a that it started its thread, at or after a time.
+const startsThread = `a.person = 0 AND a.sent >= ? AND a.seq = (SELECT min(seq) FROM messages WHERE thread = a.thread)`
+
+// replies is the messages r that are a reply to a, the message that started their thread.
+const replies = `FROM messages r WHERE r.thread = a.thread AND r.seq > a.seq AND r.person = 0 AND r.from_id = a.to_id`
+
+// noReply selects the threads started at or after a time that have no reply: those Stats counts as
+// Unanswered.
+const noReply = `SELECT a.thread FROM messages a WHERE ` + startsThread + ` AND NOT EXISTS (SELECT 1 ` + replies + `)`
+
+// countedFrom is where a period starting at from is counted from, and the broker's history. The
+// broker has removed what came before the retention period, and holds nothing from before its history,
+// so a report from earlier would claim a period it can't count.
+func (s *Store) countedFrom(ctx context.Context, from int64) (int64, *wire.History, error) {
+	h, err := s.history(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	return max(from, s.cutoff(), h.Since.UnixNano()), h, nil
 }
 
 // waits is how long each of the agents' messages sent since from and now delivered took to arrive.

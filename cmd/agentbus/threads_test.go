@@ -636,3 +636,72 @@ func TestThreadsFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestThreadsFound(t *testing.T) {
+	d := startThreads(t)
+	when := sent.Local().Format("2006-01-02 15:04")
+	for _, c := range []struct {
+		args        []string
+		query, more string
+	}{
+		{[]string{"--text", "DNS cache", "--limit", "2"}, "limit=2&text=DNS+cache", `--text "DNS cache" --limit 2`},
+		{[]string{"--group", "spammy-agent", "--session", "h1/bob"}, "group=spammy-agent&session=h1%2Fbob",
+			"--group spammy-agent --session h1/bob"},
+		{[]string{"--no-reply"}, "noReply=24h0m0s", "--no-reply"},
+		{[]string{"--since", "72h", "--no-reply", "--text", "a", "--group", "my group", "--session", "bob", "--before", "50"},
+			"before=50&group=my+group&noReply=72h0m0s&session=bob&text=a",
+			`--no-reply --since 72h --text a --group "my group" --session bob`},
+	} {
+		r := runCLI("", personEnv, append([]string{"threads"}, c.args...)...)
+		if r.code != exitOK || !strings.Contains(r.stdout, "\nmore: agentbus threads "+c.more+" --before 42\n") {
+			t.Errorf("%v = %+v, want more: with %s", c.args, r, c.more)
+		}
+		if q := d.queries[len(d.queries)-1]; q != "GET /v1/threads?"+c.query {
+			t.Errorf("%v: query = %q, want %q", c.args, q, c.query)
+		}
+	}
+	for _, args := range [][]string{
+		{"--text", ""},
+		{"--group", ""},
+		{"--no-reply", "--since", "0s"},
+		{"--since", "24h", "--text", "x"},
+		{"--failed", "--text", "x"},
+		{"--failed", "--group", "x"},
+		{"--failed", "--no-reply"},
+		{"--follow", "--text", "x"},
+		{"--follow", "--group", "x"},
+		{"--follow", "--no-reply"},
+	} {
+		if r := runCLI("", personEnv, append([]string{"threads"}, args...)...); r.code != exitUsage {
+			t.Errorf("%v = %+v, want usage", args, r)
+		}
+	}
+
+	// Each thread with no reply says how its newest message fared.
+	srv := httptest.NewServer(&failedDaemon{page: wire.ThreadPage{Threads: []wire.Thread{{ID: "t1", A: alice, B: bob, Messages: 1,
+		Last: wire.Message{FromTitle: "alice", Text: "hi", State: wire.StateFailed, Reason: "no\tpane\n", Sent: sent}}}}})
+	t.Cleanup(srv.Close)
+	setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
+	if r := runCLI("", personEnv, "threads", "--no-reply"); r.code != exitOK ||
+		r.stdout != "t1  "+when+"  host1/alice ↔ host2/bob  1    failed: no pane  alice: hi\n" {
+		t.Errorf("threads --no-reply = %+v", r)
+	}
+}
+
+func TestQuote(t *testing.T) {
+	for _, c := range []struct{ arg, linux, windows string }{
+		{"host1/bob", "host1/bob", "host1/bob"},
+		{"DNS cache", `"DNS cache"`, `"DNS cache"`},
+		{"it's", `"it's"`, `"it's"`},
+		{"a;b", `"a;b"`, `"a;b"`},
+		{"100%", `'100%'`, `'100%'`},
+		{`say "$HOME", it's`, `'say "$HOME", it'\''s'`, `'say "$HOME", it''s'`},
+	} {
+		if got := quote(c.arg, "linux"); got != c.linux {
+			t.Errorf("%s on Linux = %s, want %s", c.arg, got, c.linux)
+		}
+		if got := quote(c.arg, "windows"); got != c.windows {
+			t.Errorf("%s on Windows = %s, want %s", c.arg, got, c.windows)
+		}
+	}
+}

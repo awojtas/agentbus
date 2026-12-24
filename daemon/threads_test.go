@@ -171,3 +171,53 @@ func TestAPostTheBrokerMayHaveTakenSaysSo(t *testing.T) {
 		t.Errorf("a post that didn't reach the broker: %v", err)
 	}
 }
+
+func TestFindThroughTheDaemon(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	m, err := h.send("m1", "recv", "hello there")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.claude.got
+	for _, c := range []struct {
+		f    wire.ThreadFilter
+		want int
+	}{
+		{wire.ThreadFilter{Text: "HELLO", NoReply: time.Hour, Session: "recv"}, 1},
+		{wire.ThreadFilter{Text: "goodbye"}, 0},
+		{wire.ThreadFilter{Group: "no such group"}, 0},
+	} {
+		page, err := h.cl.FindThreads(ctx, c.f, "", 0)
+		if err != nil || len(page.Threads) != c.want || c.want == 1 && page.Threads[0].ID != m.Thread {
+			t.Errorf("%+v = %+v, %v, want %d", c.f, page, err, c.want)
+		}
+	}
+	for _, f := range []wire.ThreadFilter{{Text: strings.Repeat("x", wire.MaxSearch+1)}, {NoReply: -time.Hour}} {
+		var we *wire.Error
+		if _, err := h.cl.FindThreads(ctx, f, "", 0); !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
+			t.Errorf("%.40v: %v, want bad_request", f, err)
+		}
+	}
+}
+
+// A broker from before the filters refuses the daemon's protocol; the CLI should hear that the broker
+// is too old.
+func TestFindFromABrokerTooOld(t *testing.T) {
+	bs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(wire.Error{Code: wire.ErrProtocol,
+			Message: "protocol " + wire.ProtocolVersion + " isn't supported; this end speaks 2.11"})
+	}))
+	t.Cleanup(bs.Close)
+	d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}}
+	ds := httptest.NewServer(d.handler())
+	t.Cleanup(ds.Close)
+	for _, f := range []wire.ThreadFilter{{Text: "x"}, {Group: "x"}, {NoReply: time.Hour}} {
+		_, err := client.New(ds.Client(), ds.URL).FindThreads(context.Background(), f, "", 0)
+		var we *wire.Error
+		if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "broker is too old for threads --text") {
+			t.Errorf("%+v: %v, want unsupported, too old", f, err)
+		}
+	}
+}

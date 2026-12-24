@@ -87,7 +87,7 @@ func TestV015ThreadsListAndRead(t *testing.T) {
 	ctx := context.Background()
 
 	// Newest activity first, by the last that 006 filled in from each thread's messages.
-	page, err := s.threads(ctx, "", "", 0)
+	page, err := s.threads(ctx, wire.ThreadFilter{}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestV015ThreadsListAndRead(t *testing.T) {
 	}
 
 	// One session's threads, including one an ended session started.
-	page, err = s.threads(ctx, "dev01/alpha", "", 0)
+	page, err = s.threads(ctx, wire.ThreadFilter{Session: "dev01/alpha"}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestV015ThreadTakesAReply(t *testing.T) {
 	}
 
 	// The reply moves the thread to the top, as a thread created today would.
-	page, err := s.threads(ctx, "", "", 1)
+	page, err := s.threads(ctx, wire.ThreadFilter{}, "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}

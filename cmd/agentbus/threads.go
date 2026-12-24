@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,26 +27,33 @@ import (
 // session. The daemon refuses a post or a mute run from inside an agent session.
 
 func (c *cli) threads(args []string) int {
-	fs := c.flags("threads", "[--session S] [--limit N] [--before C]\n"+
+	fs := c.flags("threads", "[--text T] [--group G] [--no-reply [--since 24h]] [--session S] [--limit N] [--before C]\n"+
 		"       agentbus threads --failed [--since 24h] [--session S] [--limit N] [--before C]\n"+
 		"       agentbus threads --follow [--session S]")
 	session := fs.String("session", "", "only the threads this session (title, host/title or ID) is in")
+	text := fs.String("text", "", "only the threads with a message containing this, ignoring the case of ASCII letters")
+	group := fs.String("group", "", "only the threads where either session is in this group")
+	noReply := fs.Bool("no-reply", false, "only the threads started in the --since period that have no reply, with their newest message's state: those stats counts")
 	limit := fs.Int("limit", 0, "most threads to show (0: the broker's default)")
 	before := fs.String("before", "", "the page after the one that printed this cursor")
 	follow := fs.Bool("follow", false, "print each new message, and each change to one's state, until Ctrl-C")
 	failed := fs.Bool("failed", false, "instead, each message that failed, newest first, with why: those stats counts as failed")
-	since := fs.Duration("since", wire.DefaultStatsPeriod, "with --failed, the period, ending now, the messages were sent in")
+	since := fs.Duration("since", wire.DefaultStatsPeriod, "with --failed or --no-reply, the period, ending now, the messages were sent or the threads started in")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
 	}
-	sinceSet := false
-	fs.Visit(func(f *flag.Flag) { sinceSet = sinceSet || f.Name == "since" })
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	switch {
 	case *limit < 0:
 		return c.usage(fs, "--limit can't be negative")
-	case sinceSet && !*failed:
-		return c.usage(fs, "--since goes with --failed")
-	case *failed && *since <= 0:
+	case set["text"] && *text == "", set["group"] && *group == "":
+		return c.usage(fs, "--text and --group can't be empty")
+	case (*failed || *follow) && (*text != "" || *group != "" || *noReply):
+		return c.usage(fs, "--text, --group and --no-reply don't go with --failed or --follow")
+	case set["since"] && !*failed && !*noReply:
+		return c.usage(fs, "--since goes with --failed or --no-reply")
+	case *since <= 0:
 		return c.usage(fs, "--since is a period such as 24h or 168h")
 	case *failed && *follow:
 		return c.usage(fs, "--failed and --follow don't go together")
@@ -58,8 +67,12 @@ func (c *cli) threads(args []string) int {
 	if *failed {
 		return c.failedThreads(*session, *before, *since, *limit)
 	}
+	filter := wire.ThreadFilter{Session: *session, Text: *text, Group: *group}
+	if *noReply {
+		filter.NoReply = *since
+	}
 	return c.call(func(ctx context.Context, cl *client.Client) error {
-		page, err := cl.Threads(ctx, *session, *before, *limit)
+		page, err := cl.FindThreads(ctx, filter, *before, *limit)
 		if err != nil {
 			return err
 		}
@@ -84,21 +97,18 @@ func (c *cli) threads(args []string) int {
 			if th.Muted {
 				muted = "muted"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s ↔ %s\t%d\t%s\t%s: %s\n", th.ID, th.Last.Sent.Local().Format("2006-01-02 15:04"),
-				party(th.A), party(th.B), th.Messages, muted, from(th.Last, false), preview(th.Last.Text))
+			st := ""
+			if *noReply {
+				st = strings.Join(strings.Fields(state(th.Last)), " ") + "\t"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s ↔ %s\t%d\t%s\t%s%s: %s\n", th.ID, th.Last.Sent.Local().Format("2006-01-02 15:04"),
+				party(th.A), party(th.B), th.Messages, muted, st, from(th.Last, false), preview(th.Last.Text))
 		}
 		if err := tw.Flush(); err != nil {
 			return err
 		}
 		if page.Next != "" {
-			more := "agentbus threads"
-			if *session != "" {
-				more += " --session " + *session
-			}
-			if *limit > 0 {
-				more += " --limit " + strconv.Itoa(*limit)
-			}
-			fmt.Fprintf(c.stdout, "more: %s --before %s\n", more, page.Next)
+			fmt.Fprintf(c.stdout, "more: %s --before %s\n", threadsCommand(filter, *limit), page.Next)
 		}
 		history()
 		return nil
@@ -140,17 +150,57 @@ func (c *cli) failedThreads(session, before string, since time.Duration, limit i
 // failedCommand is the command that lists the failed messages over since, leaving out what is the
 // default.
 func failedCommand(since time.Duration, session string, limit int) string {
-	cmd := "agentbus threads --failed"
-	if since != wire.DefaultStatsPeriod {
-		cmd += " --since " + period(since)
+	return "agentbus threads --failed" + flags(wire.ThreadFilter{Session: session}, since, limit)
+}
+
+// threadsCommand is the command that lists the threads f keeps, leaving out what is the default.
+func threadsCommand(f wire.ThreadFilter, limit int) string {
+	cmd := "agentbus threads"
+	since := wire.DefaultStatsPeriod
+	if f.NoReply != 0 {
+		cmd += " --no-reply"
+		since = f.NoReply
 	}
-	if session != "" {
-		cmd += " --session " + session
+	return cmd + flags(f, since, limit)
+}
+
+// flags is the flags after --failed or --no-reply that name since, f's other fields and limit.
+func flags(f wire.ThreadFilter, since time.Duration, limit int) string {
+	out := ""
+	if since != wire.DefaultStatsPeriod {
+		out += " --since " + period(since)
+	}
+	if f.Text != "" {
+		out += " --text " + quote(f.Text, runtime.GOOS)
+	}
+	if f.Group != "" {
+		out += " --group " + quote(f.Group, runtime.GOOS)
+	}
+	if f.Session != "" {
+		out += " --session " + quote(f.Session, runtime.GOOS)
 	}
 	if limit > 0 {
-		cmd += " --limit " + strconv.Itoa(limit)
+		out += " --limit " + strconv.Itoa(limit)
 	}
-	return cmd
+	return out
+}
+
+// bare matches an argument no shell needs quoted.
+var bare = regexp.MustCompile(`^[A-Za-z0-9_./:-]+$`)
+
+// quote is arg as a person types it on goos: bare when it can be, in double quotes, which every shell
+// takes, when nothing in it is special there, and otherwise in the single quotes of a POSIX shell or,
+// on Windows, of PowerShell.
+func quote(arg, goos string) string {
+	switch {
+	case bare.MatchString(arg):
+		return arg
+	case !strings.ContainsAny(arg, "\"$`\\!%"):
+		return `"` + arg + `"`
+	case goos == "windows":
+		return "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 func (c *cli) thread(args []string) int {
