@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/title"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -50,10 +51,22 @@ func loadRegistry(path string) (*registry, error) {
 		// A corrupt file loses only registrations, which each session's next start restores.
 		return r, fmt.Errorf("%s: %w; starting empty", path, err)
 	}
-	for _, e := range list {
+	// A registry kept from before titles were cleaned.
+	titles := make([]string, len(list))
+	for i, e := range list {
+		titles[i] = e.Title
+	}
+	var dropped []error
+	for i, t := range title.CleanAll(titles) {
+		e := list[i]
+		if t == "" {
+			dropped = append(dropped, fmt.Errorf("%s: dropped session %s: nothing in its title is printable", path, e.ID))
+			continue
+		}
+		e.Title, e.Asked = t, title.Clean(e.asked())
 		r.m[e.ID] = e
 	}
-	return r, nil
+	return r, errors.Join(dropped...)
 }
 
 func (r *registry) get(id string) (wire.Registration, bool) {

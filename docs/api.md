@@ -69,7 +69,14 @@ it, whatever suffix the session had before. The daemon remembers the title each 
 and once no other live session on the host holds it, its next sweep gives the session that title
 back, as when a restart or `/clear` registers a new session while the old one still counts
 as live; until then the session keeps its suffix. Threads follow the session, not its title.
-Sessions the host lists (`Config.Discover`) are taken as titled.
+Sessions the host lists (`Config.Discover`) are taken as titled, once cleaned.
+
+A title is one printable line, since it goes in the header of each message the session sends. The
+daemon cleans one that isn't, registered or listed by the host, rather than refuse it: each run of
+spaces and unprintable characters, such as a line break, becomes one space, with none at either end.
+The session is listed and messaged under the cleaned title. One that cleaning makes the same as
+another's on the host gets a suffix, as above. A title with nothing printable in it counts as empty:
+400 `bad_request` for a registration, and a session the host lists is left out.
 
 A registration's `group` and `roles` are the host's or the session's to choose, such as the project
 and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRoles` roles, each 1 to
@@ -161,7 +168,7 @@ does on `/deliveries`, and the broker takes it as given.
 
 | Route | Body | Answer |
 |---|---|---|
-| `PUT /v1/hosts/{host}/sessions` | `[]wire.Report` | 204. The list is all of the host's sessions: any other live session on it is marked gone |
+| `PUT /v1/hosts/{host}/sessions` | `[]wire.Report` | 204. The list is all of the host's sessions: any other live session on it is marked gone. The broker cleans [titles](#local-api-cli-and-plugins-to-the-daemon) as the daemon does, for a daemon from before it did; one left empty refuses the whole list, 400 `bad_request` |
 | `GET /v1/hosts/{host}/pending[?since=V]` | | `[]wire.Message`: the host's queued messages, oldest first, with `Agentbus-Version: V` |
 | `GET /v1/sessions` | | `[]wire.Session` |
 | `POST /v1/send` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result |
