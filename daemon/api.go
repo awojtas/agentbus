@@ -13,6 +13,7 @@ import (
 
 	"github.com/awojtas/agentbus/v3/internal/httpx"
 	"github.com/awojtas/agentbus/v3/internal/release"
+	"github.com/awojtas/agentbus/v3/internal/title"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -52,6 +53,7 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &reg) {
 		return
 	}
+	reg.Title = title.Clean(reg.Title)
 	if err := validRegistration(reg); err != nil {
 		httpx.Error(w, err)
 		return
@@ -364,9 +366,5 @@ func (d *daemon) uniqueTitle(reg wire.Registration) string {
 			return prev.Title
 		}
 	}
-	for n := 2; ; n++ {
-		if t := reg.Title + "-" + strconv.Itoa(n); !taken[t] {
-			return t
-		}
-	}
+	return title.Free(reg.Title, taken)
 }

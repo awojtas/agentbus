@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/awojtas/agentbus/v3/internal/title"
 	"github.com/awojtas/agentbus/v3/wire"
 	_ "modernc.org/sqlite"
 )
@@ -732,6 +734,15 @@ func (s *Store) inbox(ctx context.Context, sessionID string, limit int) ([]wire.
 func (s *Store) syncHost(ctx context.Context, host string, reports []wire.Report) error {
 	if host == "" {
 		return refuse(wire.ErrBadRequest, "a report needs a host")
+	}
+	// The daemon cleans titles too; one from before it did doesn't.
+	titles := make([]string, len(reports))
+	for i, r := range reports {
+		titles[i] = r.Title
+	}
+	reports = slices.Clone(reports)
+	for i, t := range title.CleanAll(titles) {
+		reports[i].Title = t
 	}
 	for _, r := range reports {
 		if r.ID == "" || r.Title == "" {

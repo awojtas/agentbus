@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"runtime"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/title"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -295,11 +297,24 @@ func (d *daemon) discover(ctx context.Context) {
 	}
 	found := make(map[string]wire.Registration, len(list))
 	for _, r := range list {
-		if err := validRegistration(r); err != nil {
+		cleaned := r
+		cleaned.Title = title.Clean(r.Title)
+		if err := validRegistration(cleaned); err != nil {
 			d.log.Warn("agentbus: the host listed a session it can't register", "id", r.ID, "err", err)
 			continue
 		}
 		found[r.ID] = r
+	}
+	// In ID order, so a title cleaning made the same as another gets the same suffix each time.
+	ids := slices.Sorted(maps.Keys(found))
+	titles := make([]string, len(ids))
+	for i, id := range ids {
+		titles[i] = found[id].Title
+	}
+	for i, t := range title.CleanAll(titles) {
+		r := found[ids[i]]
+		r.Title = t
+		found[ids[i]] = r
 	}
 	d.mu.Lock()
 	d.discovered = found
