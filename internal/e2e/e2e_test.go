@@ -240,6 +240,43 @@ func TestMessageAndReplyCrossWorkstations(t *testing.T) {
 	bob.session.none(t, 0)
 }
 
+// A Claude Code session's own ID is its socket's path, which holds only a process ID, so sessions on
+// two workstations can have the same one.
+func TestSessionsWithTheSameSocketPathOnTwoWorkstations(t *testing.T) {
+	alice, bob := setUp(t)
+	// One listener takes both sessions' messages, since they share a path on one machine.
+	bob.session.sock = alice.session.sock
+	bob.session.setStatus("idle")
+	twins := map[string]*workstation{"twin1": alice, "twin2": bob}
+	for title, w := range twins {
+		s, err := w.cl.Register(context.Background(), wire.Registration{ID: alice.session.sock, Title: title, Harness: wire.HarnessClaude,
+			Handle: wire.Handle{ClaudeSocket: alice.session.sock, ClaudeToken: title, PID: w.session.pid}})
+		if err != nil || s.ID != alice.session.sock {
+			t.Fatalf("register %s = %+v, %v", title, s, err)
+		}
+		w.env = []string{idVar + "=" + alice.session.sock}
+	}
+	waitListed(t, alice, "twin1", "twin2")
+
+	sent := alice.mustSend(t, "twin2", "", "ping")
+	if sent.FromTitle != "twin1" || sent.ToHost != "h2" {
+		t.Fatalf("sent %s → %s/%s, want twin1 → h2/twin2", sent.FromTitle, sent.ToHost, sent.ToTitle)
+	}
+	assertPrompt(t, alice.session.next(t), sent, "h1/twin1")
+	reply := bob.mustSend(t, "", sent.Thread, "pong")
+	if reply.FromTitle != "twin2" || reply.ToHost != "h1" || reply.ToTitle != "twin1" {
+		t.Fatalf("reply %s → %s/%s, want twin2 → h1/twin1", reply.FromTitle, reply.ToHost, reply.ToTitle)
+	}
+	assertPrompt(t, alice.session.next(t), reply, "h2/twin2")
+	// Later reports don't take one for the other either.
+	for title, w := range twins {
+		if m := w.mustSend(t, map[string]string{"twin1": "twin2", "twin2": "twin1"}[title], "", "again from "+title); m.FromTitle != title {
+			t.Fatalf("sent as %s, want %s", m.FromTitle, title)
+		}
+		alice.session.next(t)
+	}
+}
+
 func TestWaitsForABusyRecipientOnAnotherWorkstation(t *testing.T) {
 	alice, bob := setUp(t)
 	bob.session.setStatus("busy")

@@ -61,7 +61,8 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 	d.registering.Lock()
 	asked := reg.Title
 	reg.Title = d.uniqueTitle(reg)
-	err := d.reg.put(reg, asked)
+	sess := d.identify(reg)
+	err := d.reg.put(sess, asked)
 	d.registering.Unlock()
 	if err != nil {
 		httpx.Error(w, err)
@@ -72,7 +73,7 @@ func (d *daemon) handleRegister(w http.ResponseWriter, r *http.Request) {
 	d.requestSync()
 	httpx.JSON(w, http.StatusOK, wire.Session{
 		ID: reg.ID, Host: d.cfg.Host, Title: reg.Title, Group: reg.Group, Roles: reg.Roles, Purpose: reg.Purpose, Harness: reg.Harness,
-		Status: d.status(reg), LastSeen: time.Now().UTC(),
+		Status: d.status(sess), LastSeen: time.Now().UTC(),
 	})
 }
 
@@ -132,21 +133,23 @@ func (d *daemon) handleUnregister(w http.ResponseWriter, r *http.Request) {
 }
 
 // sender resolves a caller's identity to its registered session: the first identity variable set,
-// as at registration.
+// as at registration, by its broker ID.
 func (d *daemon) sender(id wire.Identity) (string, error) {
 	val := id.Session(d.cfg.IdentityVars)
 	if val == "" {
 		return "", &wire.Error{Code: wire.ErrUnknownSender, Message: "no session identity in the request"}
 	}
-	if _, ok := d.lookup(val); !ok {
+	s, ok := d.lookup(val)
+	// A caller whose own registration hasn't come yet can have the socket path of a session that ended.
+	if !ok || s.bySocket() && s.replaced() {
 		return "", &wire.Error{Code: wire.ErrUnknownSender, Message: "this session (" + val + ") isn't registered with agentbus on " + d.cfg.Host}
 	}
-	return val, nil
+	return s.Broker, nil
 }
 
 func (d *daemon) handleSessions(w http.ResponseWriter, r *http.Request) {
 	out, err := d.cfg.Broker.Sessions(r.Context())
-	answer(w, out, err)
+	d.answer(w, out, err)
 }
 
 func (d *daemon) handleSend(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +177,7 @@ func (d *daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		d.follow(m)
 	}
-	answer(w, m, err)
+	d.answer(w, m, err)
 }
 
 var (
@@ -257,7 +260,7 @@ func (d *daemon) handleInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := d.cfg.Broker.Inbox(r.Context(), wire.Lookup{Session: from, Limit: req.Limit})
-	answer(w, out, err)
+	d.answer(w, out, err)
 }
 
 // handleNext is a harness plugin's long poll for a message to hand one of its idle sessions: 200
@@ -324,7 +327,7 @@ func (d *daemon) handleStats(w http.ResponseWriter, r *http.Request) {
 		err = &wire.Error{Code: wire.ErrUnsupported, Message: "the broker is too old for stats: update it to a release " +
 			"that speaks protocol " + wire.ProtocolVersion + " (it answered: " + we.Message + ")"}
 	}
-	answer(w, out, err)
+	d.answer(w, out, err)
 }
 
 // olderPeer reports whether msg, httpx.Protocol's refusal, names a protocol older than this end's.
@@ -332,9 +335,10 @@ func olderPeer(msg string) bool {
 	return httpx.Older(httpx.Speaks(msg), wire.ProtocolVersion)
 }
 
-// answer passes on the broker's answer: its refusal as it gave it, and a failure to reach it as the
-// daemon's own.
-func answer(w http.ResponseWriter, v any, err error) {
+// answer passes on the broker's answer, with the IDs of this host's sessions as the local API has
+// them: its refusal as it gave it, and a failure to reach it as the daemon's own.
+func (d *daemon) answer(w http.ResponseWriter, v any, err error) {
+	v = d.ids().answer(v, err)
 	var we *wire.Error
 	switch {
 	case err == nil:

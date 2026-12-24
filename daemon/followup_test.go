@@ -264,8 +264,8 @@ func TestSenderThatHasEndedGetsNoNotice(t *testing.T) {
 	})
 	t.Run("process gone", func(t *testing.T) {
 		d, logs := bareDaemon(t)
-		if err := d.reg.put(wire.Registration{ID: "alice", Title: "alice", Harness: wire.HarnessClaude,
-			Handle: wire.Handle{ClaudeSocket: "/nonexistent.sock", PID: 1 << 30}}, "alice"); err != nil {
+		if err := d.reg.put(d.identify(wire.Registration{ID: "alice", Title: "alice", Harness: wire.HarnessClaude,
+			Handle: wire.Handle{ClaudeSocket: "/nonexistent.sock", PID: 1 << 30}}), "alice"); err != nil {
 			t.Fatal(err)
 		}
 		d.follow(queuedAs(failed))
@@ -496,7 +496,7 @@ func TestSenderTheHostHasYetToListStaysFollowed(t *testing.T) {
 // A live sender's harness can refuse a notice for now or for good, so it is tried a few times.
 func TestRefusedNoticeIsTriedAgain(t *testing.T) {
 	d, _ := bareDaemon(t)
-	if err := d.reg.put(wire.Registration{ID: "alice", Title: "alice", Harness: wire.HarnessOther}, "alice"); err != nil {
+	if err := d.reg.put(d.identify(wire.Registration{ID: "alice", Title: "alice", Harness: wire.HarnessOther}), "alice"); err != nil {
 		t.Fatal(err)
 	}
 	d.follow(queuedAs(failed))

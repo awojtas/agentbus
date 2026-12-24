@@ -250,7 +250,7 @@ func (d *daemon) checkFollowed(ctx context.Context) {
 // come through. m is followed until noticed says the notice was taken, so a daemon that restarts
 // first notifies again. A sender that has ended gets none.
 func (d *daemon) notify(m wire.Message) {
-	if _, ok := d.lookup(m.From); !ok {
+	if _, ok := d.lookupBroker(m.From); !ok {
 		if d.gone(m.From) {
 			d.log.Debug("agentbus: the sender of a failed message has gone", "id", m.ID, "from", m.From)
 			d.unfollow(m.ID)
@@ -281,10 +281,10 @@ func (d *daemon) noticed(n wire.Message, st wire.State, reason string) {
 	d.unfollow(id)
 }
 
-// gone reports whether session id has ended. One that isn't known hasn't, as far as the daemon can
+// gone reports whether the session with broker ID id has ended. One that isn't known hasn't, as far as the daemon can
 // tell, while Config.Discover has yet to answer.
 func (d *daemon) gone(id string) bool {
-	if r, ok := d.lookup(id); ok {
+	if r, ok := d.lookupBroker(id); ok {
 		return d.status(r) == wire.StatusGone
 	}
 	d.mu.Lock()

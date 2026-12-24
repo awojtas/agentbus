@@ -95,7 +95,7 @@ func TestKeptTitlesAreCleaned(t *testing.T) {
 	for _, r := range []struct{ id, title, asked string }{
 		{"a", "two\nlines", "two\nlines"}, {"b", "two lines", "two lines"}, {"c", "own\nname-2", "own\nname"}, {"d", "\n", "\n"},
 	} {
-		if err := old.put(wire.Registration{ID: r.id, Title: r.title, Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}, r.asked); err != nil {
+		if err := old.put(session{Registration: wire.Registration{ID: r.id, Title: r.title, Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}}, r.asked); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,7 +103,7 @@ func TestKeptTitlesAreCleaned(t *testing.T) {
 	if err == nil {
 		t.Error("dropping a session went unsaid")
 	}
-	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]wire.Registration{}}
+	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]session{}}
 	d.retitle()
 	got := map[string]string{}
 	for _, r := range reg.all() {

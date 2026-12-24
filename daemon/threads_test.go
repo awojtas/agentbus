@@ -132,7 +132,7 @@ func TestFailedFromABrokerTooOld(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bs := httptest.NewServer(broker)
 			t.Cleanup(bs.Close)
-			d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}}
+			d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}, reg: &registry{}}
 			ds := httptest.NewServer(d.handler())
 			t.Cleanup(ds.Close)
 			_, err := client.New(ds.Client(), ds.URL).FailedThreads(context.Background(), "", "", 0, 0)
@@ -210,7 +210,7 @@ func TestFindFromABrokerTooOld(t *testing.T) {
 			Message: "protocol " + wire.ProtocolVersion + " isn't supported; this end speaks 2.11"})
 	}))
 	t.Cleanup(bs.Close)
-	d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}}
+	d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}, reg: &registry{}}
 	ds := httptest.NewServer(d.handler())
 	t.Cleanup(ds.Close)
 	for _, f := range []wire.ThreadFilter{{Text: "x"}, {Group: "x"}, {NoReply: time.Hour}} {

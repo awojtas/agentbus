@@ -11,7 +11,6 @@ import (
 
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
 	"github.com/awojtas/agentbus/v3/internal/title"
-	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // registry is this host's registered sessions with their handles, kept in a file in the daemon's
@@ -25,7 +24,7 @@ type registry struct {
 // entry is a registration under the title it was given, with the title it asked for, which it gets
 // back once no other live session on the host holds it.
 type entry struct {
-	wire.Registration
+	session
 	// Asked is empty in a registry kept from before it was recorded; Title stands in for it then.
 	Asked string `json:"asked,omitempty"`
 }
@@ -57,6 +56,7 @@ func loadRegistry(path string) (*registry, error) {
 		titles[i] = e.Title
 	}
 	var dropped []error
+	adopted := false
 	for i, t := range title.CleanAll(titles) {
 		e := list[i]
 		if t == "" {
@@ -64,23 +64,36 @@ func loadRegistry(path string) (*registry, error) {
 			continue
 		}
 		e.Title, e.Asked = t, title.Clean(e.asked())
+		if e.Broker == "" {
+			// Registered with a daemon from before broker IDs, which reported it under its own. It keeps
+			// that until it ends, and with it its threads and queued messages.
+			e.Broker, adopted = e.ID, true
+			if e.Handle.PID > 0 {
+				e.Start = procStart(e.Handle.PID)
+			}
+		}
 		r.m[e.ID] = e
+	}
+	if adopted {
+		if err := r.saveLocked(); err != nil {
+			dropped = append(dropped, err)
+		}
 	}
 	return r, errors.Join(dropped...)
 }
 
-func (r *registry) get(id string) (wire.Registration, bool) {
+func (r *registry) get(id string) (session, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	e, ok := r.m[id]
-	return e.Registration, ok
+	return e.session, ok
 }
 
-func (r *registry) all() []wire.Registration {
+func (r *registry) all() []session {
 	entries := r.entries()
-	out := make([]wire.Registration, len(entries))
+	out := make([]session, len(entries))
 	for i, e := range entries {
-		out[i] = e.Registration
+		out[i] = e.session
 	}
 	return out
 }
@@ -96,29 +109,40 @@ func (r *registry) entries() []entry {
 	return out
 }
 
-// put keeps reg, under the title it was given, as having asked for title asked.
-func (r *registry) put(reg wire.Registration, asked string) error {
+// put keeps s, under the title it was given, as having asked for title asked.
+func (r *registry) put(s session, asked string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.m[reg.ID] = entry{Registration: reg, Asked: asked}
+	r.m[s.ID] = entry{session: s, Asked: asked}
 	return r.saveLocked()
 }
 
-// remove drops ids and reports whether any was registered.
-func (r *registry) remove(ids ...string) (bool, error) {
+// remove drops id and reports whether it was registered.
+func (r *registry) remove(id string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.m[id]; !ok {
+		return false, nil
+	}
+	delete(r.m, id)
+	return true, r.saveLocked()
+}
+
+// drop removes sessions that have ended, except one whose ID a new process has registered since.
+func (r *registry) drop(ended []session) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	found := false
-	for _, id := range ids {
-		if _, ok := r.m[id]; ok {
-			delete(r.m, id)
+	for _, s := range ended {
+		if e, ok := r.m[s.ID]; ok && e.Handle == s.Handle && e.Start == s.Start {
+			delete(r.m, s.ID)
 			found = true
 		}
 	}
 	if !found {
-		return false, nil
+		return nil
 	}
-	return true, r.saveLocked()
+	return r.saveLocked()
 }
 
 func (r *registry) saveLocked() error {
