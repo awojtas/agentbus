@@ -13,7 +13,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.11"
+const ProtocolVersion = "2.12"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -325,6 +325,23 @@ const Person = "person"
 // MaxThreadPage bounds how many threads one list answers, and how many messages one thread's
 // answer holds.
 const MaxThreadPage = 500
+
+// MaxSearch bounds ThreadFilter.Text, in bytes.
+const MaxSearch = 1000
+
+// ThreadFilter narrows a list of threads to those every field that is set keeps. It is sent as the
+// list's query parameters, not as JSON.
+type ThreadFilter struct {
+	// Session is a session either end is: its ID, title or host/title.
+	Session string
+	// Text is in one of the thread's messages, ignoring case for ASCII letters only.
+	Text string
+	// Group is the group either session is in.
+	Group string
+	// NoReply, when it isn't 0, keeps the threads started in this period, ending now, that have no
+	// reply: those Stats counts as AskStats.Unanswered.
+	NoReply time.Duration
+}
 
 // Party is one of a thread's two sessions, as the broker last saw it.
 type Party struct {

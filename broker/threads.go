@@ -7,7 +7,9 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/awojtas/agentbus/v3/wire"
 )
@@ -67,20 +69,52 @@ func (s *Store) lineage(ctx context.Context, q querier, name string) ([]string, 
 	return ids, nil
 }
 
-// threads lists a page of threads, newest activity first: those of the sessions session (an ID,
-// title or host/title) names, by lineage, when it is set, and those older than before, a page's
-// Next, when it is set.
-func (s *Store) threads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
-	after, of, err := s.listing(ctx, session, before)
+// likeLiteral escapes what LIKE reads as a wildcard, for a pattern with ESCAPE '\'.
+var likeLiteral = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// threads lists a page of the threads f keeps, newest activity first, its Session by lineage, and
+// those older than before, a page's Next, when it is set.
+func (s *Store) threads(ctx context.Context, f wire.ThreadFilter, before string, limit int) (wire.ThreadPage, error) {
+	if len(f.Text) > wire.MaxSearch {
+		return wire.ThreadPage{}, refuse(wire.ErrBadRequest, "the text to find is %d bytes; the most is %d", len(f.Text), wire.MaxSearch)
+	}
+	// SQLite ends a pattern at a NUL, which would match more than was asked for.
+	if !utf8.ValidString(f.Text) || strings.ContainsRune(f.Text, 0) {
+		return wire.ThreadPage{}, refuse(wire.ErrBadRequest, "the text to find isn't valid text")
+	}
+	after, of, err := s.listing(ctx, f.Session, before)
 	if err != nil {
 		return wire.ThreadPage{}, err
 	}
+	where := `last > 0`
+	var args []any
+	keep := func(cond string, vals ...any) {
+		where += ` AND ` + cond
+		args = append(args, vals...)
+	}
+	if after != 0 {
+		keep(`last < ?`, after)
+	}
+	if f.Session != "" {
+		keep(`(a IN (SELECT value FROM json_each(?)) OR b IN (SELECT value FROM json_each(?)))`, of, of)
+	}
+	if f.Group != "" {
+		keep(`(a IN (SELECT id FROM sessions WHERE grp = ?) OR b IN (SELECT id FROM sessions WHERE grp = ?))`, f.Group, f.Group)
+	}
+	if f.Text != "" {
+		keep(`id IN (SELECT thread FROM messages WHERE text LIKE ? ESCAPE '\')`, "%"+likeLiteral.Replace(f.Text)+"%")
+	}
+	if f.NoReply != 0 {
+		from, _, err := s.countedFrom(ctx, now()-int64(f.NoReply))
+		if err != nil {
+			return wire.ThreadPage{}, err
+		}
+		keep(`id IN (`+noReply+`)`, from)
+	}
 	limit = pageSize(limit, defaultThreadPage)
 	// One more than the page, to know whether there is a next.
-	rows, err := s.db.QueryContext(ctx, `SELECT id, last FROM threads
-		WHERE last > 0 AND (? = '' OR a IN (SELECT value FROM json_each(?)) OR b IN (SELECT value FROM json_each(?)))
-		AND (? = 0 OR last < ?)
-		ORDER BY last DESC LIMIT ?`, session, of, of, after, after, limit+1)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, last FROM threads WHERE `+where+` ORDER BY last DESC LIMIT ?`,
+		append(args, limit+1)...)
 	if err != nil {
 		return wire.ThreadPage{}, err
 	}

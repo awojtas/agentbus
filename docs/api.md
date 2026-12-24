@@ -45,7 +45,7 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 | `POST /v1/inbox` | `wire.InboxRequest` | `[]wire.Message`, newest first |
 | `POST /v1/deliveries/next` | `wire.DeliveryPoll` | `wire.Delivery`, or 204 when none came within 25 seconds |
 | `POST /v1/deliveries/result` | `wire.DeliveryResult` | 204, or 404 `not_found` when the message isn't waiting on one |
-| `GET /v1/threads[?session=S&limit=N&before=C]` | | `wire.ThreadPage`, from the broker's route |
+| `GET /v1/threads[?session=S&text=T&group=G&noReply=D&limit=N&before=C]` | | `wire.ThreadPage`, from the broker's route |
 | `GET /v1/threads/{id}[?limit=N&since=V]` | | `wire.ThreadView`, from the broker's route |
 | `POST /v1/threads/{id}/post` | `wire.PersonPostRequest` | `[]wire.Message` |
 | `POST /v1/mute` | `wire.MuteRequest` | 204 |
@@ -167,7 +167,7 @@ does on `/deliveries`, and the broker takes it as given.
 | `POST /v1/send` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result |
 | `POST /v1/inbox` | `wire.Lookup` | `[]wire.Message`, newest first |
 | `PUT /v1/messages/{id}/state` | `wire.StateUpdate` | 204 |
-| `GET /v1/threads[?session=S&limit=N&before=C]` | | `wire.ThreadPage` |
+| `GET /v1/threads[?session=S&text=T&group=G&noReply=D&limit=N&before=C]` | | `wire.ThreadPage` |
 | `GET /v1/threads/{id}[?limit=N&since=V]` | | `wire.ThreadView`, with `Agentbus-Version: V` |
 | `POST /v1/threads/{id}/post` | `wire.PersonPost` | `[]wire.Message`, at once |
 | `POST /v1/mute` | `wire.Mute` | 204 |
@@ -322,12 +322,25 @@ daemons hold, so there a person reaches them through the CLI and their workstati
   holds `limit` threads, 50 when it is 0 or left out and never more than `wire.MaxThreadPage`. A
   page with more after it has `next`, which as `before` gets that page. Every page carries
   `history`, how far back the broker's database goes, as `stats` does ([Stats](#stats)).
+  Three more filters combine with each other, `session` and paging:
+  - `text` keeps the threads with a message containing it, the newest or not, a person's included.
+    Case is ignored for ASCII letters only, so `café` doesn't find `CAFÉ`, and `%` and `_` stand for
+    themselves. Text over `wire.MaxSearch` bytes, or that isn't valid UTF-8, is 400 `bad_request`.
+  - `group` keeps the threads where either session, ended or not, is in that group, by the group the
+    broker holds for it now.
+  - `noReply`, a period as a Go duration such as `72h` (empty is `24h`, as for `stats`), keeps the
+    threads started in the period that have no reply: exactly those `stats` counts as `unanswered`. `last`
+    has the newest message's state. A period that doesn't parse or isn't positive is 400 `bad_request`.
+
+  Through the daemon, a broker too old for these three (before 2.12) is 501 `unsupported`, saying so.
+
   With `failed`, a period as a Go duration such as `72h` (empty is `24h`, as for `stats`), it lists
   instead the agents' messages sent in the period that are now `failed`, newest first: the ones
   `stats` counts as `failed`, so not those a mute failed, nor a person's posts. Each is an entry of
   its own, the thread with `last` the failed message rather than its newest, so a thread with
   several appears once for each and a thread whose newest message is fine still appears. `session`,
-  `limit` and `before` work as without it. A period that doesn't parse or isn't positive is 400
+  `limit` and `before` work as without it; `text`, `group` or `noReply` with it is 400
+  `bad_request`. A period that doesn't parse or isn't positive is 400
   `bad_request`. Through the daemon, a broker that refuses the daemon's protocol as newer than its
   own (before 2.9), or answers with entries that aren't failed, is 501 `unsupported`, saying the
   broker is too old for `threads --failed`.
@@ -407,8 +420,8 @@ host calls `Store.Stats` for the same report from any start time.
 The report holds counts and times only: no message's text, and no session's, thread's or role's name.
 Through the daemon, a broker that lacks the route, or refuses the daemon's protocol as newer than
 its own, is 501 `unsupported`, saying the broker is too old for stats.
-`threads` with `failed` over the same period lists the messages `failed` counts ([A person's
-threads](#a-persons-threads)).
+Over the same period, `threads` with `failed` lists the messages `failed` counts, and with `noReply`
+the threads `unanswered` counts ([A person's threads](#a-persons-threads)).
 
 ## Daemon
 
@@ -543,12 +556,12 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `broker backup <file>` | Writes a consistent copy of the standalone broker's database to a new file while the broker runs, and prints its path, how many threads it holds and the path of `keys.pem`, which it leaves out ([Backing up and restoring](#backing-up-and-restoring)) |
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted; the service setup installs runs it |
 | `version` | This build's release and the protocol it speaks: `v3.1.0 (protocol 2.8)`. The release is the one the build was stamped with, else the agentbus module's version in the binary's build info, whether agentbus is the binary's own module (`go install …@v3.1.0`) or a host's dependency; `dev` when neither knows. The MCP server reports the same. `--json` prints `{version, protocol}`. Doesn't need the daemon |
-| `threads [--session S] [--limit N] [--before C]`, `threads --failed [--since D] [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted` when the thread is, and the newest message's sender and first line. A session that is itself muted has `(muted)` after its name: `unmute --session` lifts that, and `unmute <thread>` the thread's. A page with more after it ends with the command that gets it, and the list ends with where the broker's history starts (`history: since 2026-12-20 12:59`). `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line. `--failed` instead lists each agent's message sent in the last D (default `24h`, as for `stats`) that failed, newest first, one line each: thread ID, when it was sent, sender → recipient, why it failed, and its first line; `--json` prints the page, each entry's `last` the failed message |
+| `threads [--text T] [--group G] [--no-reply [--since D]] [--session S] [--limit N] [--before C]`, `threads --failed [--since D] [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted` when the thread is, and the newest message's sender and first line. A session that is itself muted has `(muted)` after its name: `unmute --session` lifts that, and `unmute <thread>` the thread's. `--text` keeps the threads with a message containing T, ignoring the case of ASCII letters; `--group` those with a session in G; `--no-reply` those started in the last D (default `24h`) that have no reply, the ones `stats` counts, with the newest message's state before its sender. They combine, but not with `--failed` or `--follow`. A page with more after it ends with the command that gets it, its filters kept and quoted for the shell, and the list ends with where the broker's history starts (`history: since 2026-12-20 12:59`). `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line. `--failed` instead lists each agent's message sent in the last D (default `24h`, as for `stats`) that failed, newest first, one line each: thread ID, when it was sent, sender → recipient, why it failed, and its first line; `--json` prints the page, each entry's `last` the failed message |
 | `thread <thread> [--limit N] [--follow]` | One thread's messages, oldest first, under a line with its two sessions, message count and what is muted, marked as `threads` does: each one's time, sender and recipient, state (and reason), and text. `--follow` then prints each new message as it arrives, and each change to a printed message's state once, with what it was, until Ctrl-C (exit 0), waiting on the route's `since` and at least a few seconds between polls; the daemon being away is handled as for `threads --follow`. With `--json` every message, and every change, is one `wire.Message` on a line |
 | `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |
 | `mute <thread>`, `mute --session S` | Mutes a thread, or a session by title, `host/title` or ID. Refused from inside an agent session |
 | `unmute <thread>`, `unmute --session S` | Undoes `mute` |
-| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: threads started, with a reply and with none, the reply time's median and 90th percentile, how long messages waited to be delivered (median, 90th percentile and longest), messages by state, and a person's posts ([Stats](#stats)). When D reaches before the broker's history starts, the period starts there and a line says so: `history:     since 2026-12-20 12:59; the period before that isn't held`. When any failed, it ends with the `threads --failed` command that lists them |
+| `stats [--since D]` | How the agents' messages over the last D (default `24h`) fared: threads started, with a reply and with none, the reply time's median and 90th percentile, how long messages waited to be delivered (median, 90th percentile and longest), messages by state, and a person's posts ([Stats](#stats)). When D reaches before the broker's history starts, the period starts there and a line says so: `history:     since 2026-12-20 12:59; the period before that isn't held`. When any thread has no reply, or any message failed, it ends with the `threads --no-reply` or `threads --failed` command that lists them |
 
 Exit codes: 0 done; 1 refused (the error's message, and for `ambiguous_title` the candidates, on
 standard error), or the daemon's socket refused this process, as a sandbox does (Codex's without

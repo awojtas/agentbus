@@ -87,6 +87,24 @@ func (c *Client) Threads(ctx context.Context, session, before string, limit int)
 	return out, err
 }
 
+// FindThreads lists a page of the threads f keeps, newest activity first. before and limit are as for
+// Threads. A server too old to filter refuses this client's protocol.
+func (c *Client) FindThreads(ctx context.Context, f wire.ThreadFilter, before string, limit int) (wire.ThreadPage, error) {
+	v := threadsValues(f.Session, before, limit)
+	if f.Text != "" {
+		v.Set("text", f.Text)
+	}
+	if f.Group != "" {
+		v.Set("group", f.Group)
+	}
+	if f.NoReply != 0 {
+		v.Set("noReply", f.NoReply.String())
+	}
+	var out wire.ThreadPage
+	err := c.do(ctx, http.MethodGet, "/v1/threads"+query(v), nil, &out)
+	return out, err
+}
+
 // FailedThreads lists the agents' messages that failed in the last since, newest first, those stats
 // counts as failed: each is its thread with Last that message, so a thread appears once for each.
 // session, before and limit are as for Threads; a since of 0 is wire.DefaultStatsPeriod. A server

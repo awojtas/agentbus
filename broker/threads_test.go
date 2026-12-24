@@ -28,7 +28,7 @@ func TestThreadsListNewestActivityFirst(t *testing.T) {
 	ac := send(t, s, "a", wire.SendRequest{ID: "m2", To: "carol", Text: "two"}).Thread
 	send(t, s, "b", wire.SendRequest{ID: "m3", Thread: ab, Text: "three"})
 
-	page, err := s.threads(ctx, "", "", 0)
+	page, err := s.threads(ctx, wire.ThreadFilter{}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestThreadsListNewestActivityFirst(t *testing.T) {
 
 	// Filtered by a session, named by title, host/title or ID.
 	for _, name := range []string{"carol", "h2/carol", "c"} {
-		page, err := s.threads(ctx, name, "", 0)
+		page, err := s.threads(ctx, wire.ThreadFilter{Session: name}, "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,7 +51,7 @@ func TestThreadsListNewestActivityFirst(t *testing.T) {
 			t.Errorf("threads of %s = %+v, want only %s", name, page.Threads, ac)
 		}
 	}
-	if _, err := s.threads(ctx, "nobody", "", 0); code(t, err) != wire.ErrUnknownTo {
+	if _, err := s.threads(ctx, wire.ThreadFilter{Session: "nobody"}, "", 0); code(t, err) != wire.ErrUnknownTo {
 		t.Errorf("threads of an unknown session: %v, want unknown_recipient", err)
 	}
 }
@@ -67,7 +67,7 @@ func TestThreadsPage(t *testing.T) {
 	var seen []string
 	before := ""
 	for range 3 {
-		page, err := s.threads(ctx, "", before, 2)
+		page, err := s.threads(ctx, wire.ThreadFilter{}, before, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,10 +87,10 @@ func TestThreadsPage(t *testing.T) {
 			t.Fatalf("pages gave %v, want %v", seen, want)
 		}
 	}
-	if _, err := s.threads(ctx, "", "x", 0); code(t, err) != wire.ErrBadRequest {
+	if _, err := s.threads(ctx, wire.ThreadFilter{}, "x", 0); code(t, err) != wire.ErrBadRequest {
 		t.Errorf("a malformed before: %v, want bad_request", err)
 	}
-	page, err := s.threads(ctx, "", "", wire.MaxThreadPage+1)
+	page, err := s.threads(ctx, wire.ThreadFilter{}, "", wire.MaxThreadPage+1)
 	if err != nil || len(page.Threads) != 5 {
 		t.Errorf("a limit past the most: %v %v", page, err)
 	}
@@ -215,7 +215,7 @@ func TestMuteAThreadRefusesItsSends(t *testing.T) {
 	}
 	// Other threads between the same sessions aren't muted.
 	send(t, s, "a", wire.SendRequest{ID: "m3", To: "bob", Text: "a new thread"})
-	page, err := s.threads(ctx, "", "", 0)
+	page, err := s.threads(ctx, wire.ThreadFilter{}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestThreadsByTitleFollowARestart(t *testing.T) {
 	after := send(t, s, "b2", wire.SendRequest{ID: "m2", To: "alice", Text: "back"}).Thread
 
 	for _, name := range []string{"bob", "host2/bob"} {
-		page, err := s.threads(ctx, name, "", 0)
+		page, err := s.threads(ctx, wire.ThreadFilter{Session: name}, "", 0)
 		if err != nil {
 			t.Fatalf("threads of %s: %v", name, err)
 		}
@@ -391,17 +391,17 @@ func TestThreadsByTitleFollowARestart(t *testing.T) {
 		}
 	}
 	// An ID is still the one session.
-	if page, err := s.threads(ctx, "b1", "", 0); err != nil || len(page.Threads) != 1 || page.Threads[0].ID != before {
+	if page, err := s.threads(ctx, wire.ThreadFilter{Session: "b1"}, "", 0); err != nil || len(page.Threads) != 1 || page.Threads[0].ID != before {
 		t.Errorf("threads of b1 = %+v, %v, want only %s", page, err, before)
 	}
 
 	register(t, s, "host3", "b3", "bob")
-	_, err := s.threads(ctx, "bob", "", 0)
+	_, err := s.threads(ctx, wire.ThreadFilter{Session: "bob"}, "", 0)
 	var e *wire.Error
 	if !errors.As(err, &e) || e.Code != wire.ErrAmbiguous || len(e.Candidates) != 3 {
 		t.Errorf("threads of bob on two hosts: %v, want ambiguous_title with every candidate", err)
 	}
-	if page, err := s.threads(ctx, "host2/bob", "", 0); err != nil || len(page.Threads) != 2 {
+	if page, err := s.threads(ctx, wire.ThreadFilter{Session: "host2/bob"}, "", 0); err != nil || len(page.Threads) != 2 {
 		t.Errorf("threads of host2/bob beside host3's: %+v, %v", page, err)
 	}
 }

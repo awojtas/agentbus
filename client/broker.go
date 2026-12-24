@@ -76,6 +76,11 @@ func (b *Broker) Threads(ctx context.Context, session, before string, limit int)
 	return out, err
 }
 
+// FindThreads lists a page of the threads f keeps, as Client.FindThreads does.
+func (b *Broker) FindThreads(ctx context.Context, f wire.ThreadFilter, before string, limit int) (wire.ThreadPage, error) {
+	return b.c.FindThreads(ctx, f, before, limit)
+}
+
 // FailedThreads lists the agents' messages that failed in the last since, newest first, as
 // Client.FailedThreads does.
 func (b *Broker) FailedThreads(ctx context.Context, session, before string, since time.Duration, limit int) (wire.ThreadPage, error) {

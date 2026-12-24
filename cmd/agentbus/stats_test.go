@@ -57,7 +57,8 @@ func TestStats(t *testing.T) {
 		"delivery:    median 3s, 90th percentile 2m13s, longest 12m12s\n" +
 		"messages:    5 sent: 4 delivered, 1 queued, 0 held, 0 unconfirmed, 0 failed, 0 muted\n" +
 		"unreached:   4 sends reached no one: 2 unknown title, 1 ambiguous title, 0 unknown role, 1 ambiguous role\n" +
-		"a person:    0 messages posted\n"
+		"a person:    0 messages posted\n" +
+		"no reply:    agentbus threads --no-reply lists them\n"
 	if r.code != exitOK || r.stdout != want {
 		t.Fatalf("stats = %+v, want:\n%s", r, want)
 	}
@@ -166,6 +167,7 @@ func TestStatsRefusals(t *testing.T) {
 func TestStatsPointsAtTheFailedMessages(t *testing.T) {
 	failed := report
 	failed.Messages = wire.MessageStats{Sent: 6, Delivered: 1, Failed: 5}
+	failed.Asks = wire.AskStats{}
 	startStats(t, &statsDaemon{report: failed})
 	for args, want := range map[string]string{
 		"":            "failed:      agentbus threads --failed lists them\n",
@@ -180,6 +182,22 @@ func TestStatsPointsAtTheFailedMessages(t *testing.T) {
 	startStats(t, &statsDaemon{report: report})
 	if r := runCLI("", personEnv, "stats"); strings.Contains(r.stdout, "--failed") {
 		t.Errorf("stats with nothing failed points at the failed list: %q", r.stdout)
+	}
+}
+
+// From a count of threads with no reply, stats points at the command that lists them, over the same
+// period.
+func TestStatsPointsAtTheThreadsWithNoReply(t *testing.T) {
+	startStats(t, &statsDaemon{report: report})
+	if r := runCLI("", personEnv, "stats", "--since", "72h"); r.code != exitOK ||
+		!strings.HasSuffix(r.stdout, "\nno reply:    agentbus threads --no-reply --since 72h lists them\n") {
+		t.Errorf("stats --since 72h = %+v", r)
+	}
+	replied := report
+	replied.Asks = wire.AskStats{Asked: 2, Answered: 2}
+	startStats(t, &statsDaemon{report: replied})
+	if r := runCLI("", personEnv, "stats"); r.code != exitOK || strings.Contains(r.stdout, "--no-reply") {
+		t.Errorf("stats with every thread replied to = %+v, want no command", r)
 	}
 }
 

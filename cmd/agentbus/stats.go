@@ -58,6 +58,9 @@ func (c *cli) stats(args []string) int {
 		}
 		fmt.Fprintf(c.stdout, "unreached:   %s\n", unreached)
 		fmt.Fprintf(c.stdout, "a person:    %d messages posted\n", st.PersonMessages)
+		if a.Unanswered > 0 {
+			fmt.Fprintf(c.stdout, "no reply:    %s lists them\n", threadsCommand(wire.ThreadFilter{NoReply: *since}, 0))
+		}
 		if m.Failed > 0 {
 			fmt.Fprintf(c.stdout, "failed:      %s lists them\n", failedCommand(*since, "", 0))
 		}

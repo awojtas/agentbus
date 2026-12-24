@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -126,13 +127,50 @@ func Status(c wire.ErrorCode) int {
 // Since reads the since query parameter of a stats request, a Go duration, answering a malformed or
 // non-positive one itself. It is wire.DefaultStatsPeriod when left out.
 func Since(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
-	v := r.URL.Query().Get("since")
+	return period(w, r.URL.Query(), "since")
+}
+
+// ThreadList is what a request to list threads asks for, its limit aside.
+type ThreadList struct {
+	wire.ThreadFilter
+	// Before is the cursor of the page asked for, unchecked.
+	Before string
+	// Failed, when it isn't 0, is the period to list the failed messages of, instead of threads.
+	Failed time.Duration
+}
+
+// Threads reads the query parameters of a request to list threads, answering a malformed period, or
+// a filter that failed doesn't take, itself.
+func Threads(w http.ResponseWriter, r *http.Request) (ThreadList, bool) {
+	q := r.URL.Query()
+	l := ThreadList{Before: q.Get("before"),
+		ThreadFilter: wire.ThreadFilter{Session: q.Get("session"), Text: q.Get("text"), Group: q.Get("group")}}
+	ok := true
+	if q.Has("noReply") {
+		if l.NoReply, ok = period(w, q, "noReply"); !ok {
+			return l, false
+		}
+	}
+	if q.Has("failed") {
+		if l.Text != "" || l.Group != "" || l.NoReply != 0 {
+			Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "failed doesn't go with text, group or noReply"})
+			return l, false
+		}
+		l.Failed, ok = period(w, q, "failed")
+	}
+	return l, ok
+}
+
+// period reads the query parameter name, a Go duration, answering a malformed or non-positive one
+// itself. It is wire.DefaultStatsPeriod when empty.
+func period(w http.ResponseWriter, q url.Values, name string) (time.Duration, bool) {
+	v := q.Get(name)
 	if v == "" {
 		return wire.DefaultStatsPeriod, true
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d <= 0 {
-		Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "since is a period such as 24h, not " + strconv.Quote(v)})
+		Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: name + " is a period such as 24h, not " + strconv.Quote(v)})
 		return 0, false
 	}
 	return d, true

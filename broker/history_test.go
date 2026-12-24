@@ -65,7 +65,7 @@ func TestStatsOverAPeriodBeforeTheHistoryIsCutShort(t *testing.T) {
 func TestThreadsCarryTheHistoryStart(t *testing.T) {
 	created := time.Date(2026, 12, 20, 12, 59, 0, 0, time.UTC)
 	s := openAt(t, created)
-	page, err := s.threads(context.Background(), "", "", 0)
+	page, err := s.threads(context.Background(), wire.ThreadFilter{}, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

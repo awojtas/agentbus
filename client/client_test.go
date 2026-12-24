@@ -146,3 +146,20 @@ func TestFailedThreadsRefusesAServerThatIgnoresIt(t *testing.T) {
 		}
 	}
 }
+
+func TestFindThreadsSendsItsFilter(t *testing.T) {
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(wire.ThreadPage{Threads: []wire.Thread{{ID: "t1"}}})
+	}))
+	defer srv.Close()
+	f := wire.ThreadFilter{Session: "bob", Text: "50% & up", Group: "g", NoReply: time.Hour}
+	page, err := New(srv.Client(), srv.URL).FindThreads(context.Background(), f, "7", 5)
+	if err != nil || len(page.Threads) != 1 || query != "before=7&group=g&limit=5&noReply=1h0m0s&session=bob&text=50%25+%26+up" {
+		t.Errorf("found %+v, %v with query %q", page, err, query)
+	}
+	if _, err := New(srv.Client(), srv.URL).FindThreads(context.Background(), wire.ThreadFilter{}, "", 0); err != nil || query != "" {
+		t.Errorf("no filter: %v with query %q, want none", err, query)
+	}
+}
