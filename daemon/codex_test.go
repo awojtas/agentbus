@@ -354,7 +354,8 @@ func TestCodexMessageAgesWhileItWaits(t *testing.T) {
 // Codex takes the item off its queue as the turn starts, which can be before the rollout shows it.
 func TestCodexRewriteThatComesTooLateChangesNothing(t *testing.T) {
 	f := newFakeCodex(t)
-	got := f.deliverAged(58 * time.Second)
+	// Long enough before the rewrite for a slow machine to queue the message and empty the queue.
+	got := f.deliverAged(54 * time.Second)
 	it := f.waitQueued()
 	if err := os.WriteFile(filepath.Join(f.dir, "queue.json"), []byte("[]"), 0o600); err != nil {
 		t.Fatal(err)
