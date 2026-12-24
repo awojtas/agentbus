@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -83,6 +84,7 @@ func fakeAppServer(dir string) error {
 		}
 		fmt.Fprintln(calls, req.Method)
 		var result any = map[string]any{}
+		refusal := ""
 		switch req.Method {
 		case "thread/queue/list":
 			result = map[string]any{"data": load()}
@@ -93,6 +95,18 @@ func fakeAppServer(dir string) error {
 				return err
 			}
 			result = map[string]any{"queuedSubmission": item}
+		case "thread/queue/update":
+			q := load()
+			i := slices.IndexFunc(q, func(it fakeItem) bool { return it.ID == req.Params.Item })
+			if i < 0 {
+				refusal = "queued submission not found: " + req.Params.Item
+				break
+			}
+			q[i].Text = req.Params.Input[0].Text
+			if err := save(q); err != nil {
+				return err
+			}
+			result = map[string]any{"queuedSubmission": q[i]}
 		case "thread/queue/delete":
 			var kept []fakeItem
 			for _, it := range load() {
@@ -103,6 +117,10 @@ func fakeAppServer(dir string) error {
 			if err := save(kept); err != nil {
 				return err
 			}
+		}
+		if refusal != "" {
+			enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -32600, "message": refusal}})
+			continue
 		}
 		enc.Encode(map[string]any{"id": *req.ID, "result": result})
 	}
@@ -251,34 +269,119 @@ func TestDeliversToACodexSession(t *testing.T) {
 	}
 }
 
-// Codex keeps the text it was queued with, so an age is given only when a turn starts with it at once.
-func TestCodexMessageSaysItsAgeOnlyWhenTheThreadIsIdle(t *testing.T) {
-	for _, c := range []struct {
-		name, event string
-		aged        bool
-	}{
-		{"idle", "task_complete", true},
-		{"busy", "task_started", false},
+// deliverAged delivers m1, sent age ago, straight through the adapter to a thread mid-turn.
+func (f *fakeCodex) deliverAged(age time.Duration) (result <-chan wire.State) {
+	f.write(`{"type":"event_msg","payload":{"type":"task_started"}}`)
+	cx := &codex{log: slog.New(slog.DiscardHandler), poll: codexPoll}
+	ctx, cancel := context.WithCancel(context.Background())
+	h := f.registration().Handle
+	m := wire.Message{ID: "m1", Thread: "t1", FromHost: "h1", FromTitle: "sender", Text: "hold", Sent: time.Now().Add(-age)}
+	done := make(chan struct{})
+	ch := make(chan wire.State, 1)
+	go func() {
+		defer close(done)
+		st, _ := cx.deliver(ctx, h, m, func() (wire.Handle, bool) { return h, true })
+		ch <- st
+	}()
+	f.t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	return ch
+}
+
+// waitFor waits for ok to hold.
+func (f *fakeCodex) waitFor(what string, ok func() bool) {
+	f.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			f.t.Fatalf("%s; queue = %+v, calls = %v", what, f.queue(), f.calls())
+		}
+	}
+}
+
+func (f *fakeCodex) called(method string) int {
+	n := 0
+	for _, c := range f.calls() {
+		if c == method {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fakeCodex) wantState(got <-chan wire.State, want wire.State) {
+	f.t.Helper()
+	select {
+	case st := <-got:
+		if st != want {
+			f.t.Errorf("state = %s, want %s", st, want)
+		}
+	case <-time.After(10 * time.Second):
+		f.t.Fatalf("the delivery never ended, want %s", want)
+	}
+}
+
+func TestCodexMessageBehindATurnSaysItsAgeAsABound(t *testing.T) {
+	f := newFakeCodex(t)
+	f.deliverAged(10*time.Minute + 5*time.Second)
+	if text := f.waitQueued().Text; !strings.Contains(text, " (over 10m ago)]\n") {
+		t.Errorf("text = %q, want its age as a bound", text)
+	}
+}
+
+func TestCodexMessageAgesWhileItWaits(t *testing.T) {
+	f := newFakeCodex(t)
+	got := f.deliverAged(59 * time.Second)
+	f.waitFor("the queued text never got its age", func() bool {
+		q := f.queue()
+		return len(q) == 1 && strings.Contains(q[0].Text, " (over 1m ago)]\n")
+	})
+	it := f.queue()[0]
+	if it.ClientID != messageUUID("m1") || !strings.HasSuffix(it.Text, "\nhold") {
+		t.Errorf("rewritten item = %+v", it)
+	}
+	f.startTurn(it)
+	f.wantState(got, wire.StateDelivered)
+	if n := f.called("thread/queue/add"); n != 1 {
+		t.Errorf("queued %d times, want once", n)
+	}
+	if n := f.called("thread/queue/update"); n != 1 {
+		t.Errorf("rewrote %d times, want once", n)
+	}
+}
+
+// Codex takes the item off its queue as the turn starts, which can be before the rollout shows it.
+func TestCodexRewriteThatComesTooLateChangesNothing(t *testing.T) {
+	f := newFakeCodex(t)
+	got := f.deliverAged(58 * time.Second)
+	it := f.waitQueued()
+	if err := os.WriteFile(filepath.Join(f.dir, "queue.json"), []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.waitFor("never tried a rewrite", func() bool { return f.called("thread/queue/update") > 0 })
+	f.startTurn(it)
+	f.wantState(got, wire.StateDelivered)
+	if n := f.called("thread/queue/add"); n != 1 || len(f.queue()) != 0 {
+		t.Errorf("queued %d times, queue = %+v, want once and empty", n, f.queue())
+	}
+}
+
+func TestCodexRewritesDoubleUpToAnHourApart(t *testing.T) {
+	sent := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ age, next time.Duration }{
+		{-10 * time.Minute, time.Minute},
+		{0, time.Minute},
+		{59 * time.Second, time.Minute},
+		{time.Minute + time.Second, 2 * time.Minute},
+		{2 * time.Minute, 4 * time.Minute},
+		{4*time.Minute + 30*time.Second, 8 * time.Minute},
+		{64 * time.Minute, 124 * time.Minute},
+		{26 * time.Hour, 27 * time.Hour},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			f := newFakeCodex(t)
-			f.write(`{"type":"event_msg","payload":{"type":"` + c.event + `"}}`)
-			cx := &codex{log: slog.New(slog.DiscardHandler), poll: codexPoll}
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				h := f.registration().Handle
-				cx.deliver(ctx, h, wire.Message{ID: "m1", Thread: "t1", FromHost: "h1", FromTitle: "sender", Text: "hold",
-					Sent: time.Now().Add(-10*time.Minute - 5*time.Second)}, func() (wire.Handle, bool) { return h, true })
-			}()
-			text := f.waitQueued().Text
-			cancel()
-			<-done
-			if strings.Contains(text, " (10m ago)]\n") != c.aged || sentNow.MatchString(text) == c.aged {
-				t.Errorf("text = %q, want an age: %v", text, c.aged)
-			}
-		})
+		if got := nextRewrite(sent, sent.Add(c.age)).Sub(sent); got != c.next {
+			t.Errorf("after an age of %s, next at %s, want %s", c.age, got, c.next)
+		}
 	}
 }
 
@@ -311,6 +414,10 @@ func TestCodexMessageAlreadyQueuedIsntQueuedAgain(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	f.waitFor("never refreshed the queued text", func() bool {
+		q := f.queue()
+		return len(q) == 1 && q[0].ClientID == prior.ClientID && strings.HasSuffix(q[0].Text, "\nhello")
+	})
 	f.startTurn(prior)
 	h.waitState(t, "m1", wire.StateDelivered)
 	for _, c := range f.calls() {

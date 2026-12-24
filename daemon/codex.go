@@ -135,19 +135,17 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 	if w.landed(h.CodexRollout) {
 		return wire.StateDelivered, ""
 	}
-	// Codex keeps the text as it is queued now, so behind a running turn an age would be out of date
-	// by the time it is read.
-	var read time.Time
-	if c.status(h) == wire.StatusIdle {
-		read = time.Now()
-	}
-	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m, read))
+	// Codex keeps the text as it is queued, and when the turn ahead of it ends isn't known, so its age
+	// is a bound, raised while it waits.
+	written := time.Now()
+	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m, sentOver(m.Sent, written)))
 	if err != nil {
 		if ctx.Err() != nil {
 			return wire.StateQueued, ""
 		}
 		return wire.StateFailed, err.Error()
 	}
+	next := nextRewrite(m.Sent, written)
 	for {
 		if !sleep(ctx, c.poll) {
 			return wire.StateQueued, ""
@@ -160,6 +158,13 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 			return wire.StateDelivered, ""
 		}
 		if ok && now.CodexThread == h.CodexThread {
+			if written := time.Now(); m.Kind != kindNotice && !written.Before(next) {
+				// Refused once the turn has taken the message, and otherwise its older bound still holds.
+				if err := c.rewrite(ctx, h.CodexThread, item, frame(m, sentOver(m.Sent, written))); err != nil {
+					c.log.Debug("agentbus: rewriting the age of a message in a Codex thread's queue", "thread", h.CodexThread, "err", err)
+				}
+				next = nextRewrite(m.Sent, written)
+			}
 			continue
 		}
 		if err := c.withdraw(ctx, h.CodexThread, item); err != nil {
@@ -171,6 +176,13 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 		}
 		return wire.StateFailed, "the session has ended"
 	}
+}
+
+// nextRewrite is when a queued message whose text was written at written is due new text: each time its
+// age has doubled, from a minute, but at least hourly. Each rewrite starts an app-server.
+func nextRewrite(sent, written time.Time) time.Time {
+	age := max(written.Sub(sent).Truncate(time.Minute), 0)
+	return sent.Add(age + min(max(age, time.Minute), time.Hour))
 }
 
 // rolloutWatch looks for a user message in a rollout, reading only what was added since its last
@@ -217,8 +229,8 @@ type queuedSubmission struct {
 	ClientID string `json:"clientUserMessageId"`
 }
 
-// enqueue queues text on thread as clientID, unless an earlier daemon already did, and returns the
-// queue item's ID.
+// enqueue queues text on thread as clientID and returns the queue item's ID. One an earlier daemon
+// queued gets the new text instead.
 func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (string, error) {
 	var item string
 	err := c.rpc(ctx, func(call rpcCall) error {
@@ -231,6 +243,9 @@ func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (str
 		for _, q := range listed.Data {
 			if q.ClientID == clientID {
 				item = q.ID
+				if err := update(call, thread, item, text); err != nil {
+					c.log.Debug("agentbus: rewriting a message an earlier daemon queued at Codex", "thread", thread, "err", err)
+				}
 				return nil
 			}
 		}
@@ -240,12 +255,30 @@ func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (str
 		err := call("thread/queue/add", map[string]any{
 			"threadId":            thread,
 			"clientUserMessageId": clientID,
-			"input":               []map[string]any{{"type": "text", "text": text}},
+			"input":               textInput(text),
 		}, &added)
 		item = added.Queued.ID
 		return err
 	})
 	return item, err
+}
+
+// rewrite gives a queued item new text. Codex keeps its client ID and its place in the queue, and
+// refuses once a turn has taken the item, so it can neither lose nor repeat the message.
+func (c *codex) rewrite(ctx context.Context, thread, item, text string) error {
+	return c.rpc(ctx, func(call rpcCall) error { return update(call, thread, item, text) })
+}
+
+func update(call rpcCall, thread, item, text string) error {
+	return call("thread/queue/update", map[string]any{
+		"threadId":           thread,
+		"queuedSubmissionId": item,
+		"input":              textInput(text),
+	}, nil)
+}
+
+func textInput(text string) []map[string]any {
+	return []map[string]any{{"type": "text", "text": text}}
 }
 
 func (c *codex) withdraw(ctx context.Context, thread, item string) error {
