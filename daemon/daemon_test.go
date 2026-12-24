@@ -519,7 +519,8 @@ func TestRegistrationSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := wire.Registration{ID: "a", Title: "t", Harness: wire.HarnessClaude, Handle: wire.Handle{ClaudeSocket: "/s", PID: 7}}
+	reg := session{Broker: "b", Start: "then", Registration: wire.Registration{ID: "a", Title: "t", Harness: wire.HarnessClaude,
+		Handle: wire.Handle{ClaudeSocket: "/s", PID: 7}}}
 	if err := r.put(reg, reg.Title); err != nil {
 		t.Fatal(err)
 	}
@@ -909,11 +910,11 @@ func TestKeptDuplicateTitlesAreMadeUnique(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b", "c"} {
-		if err := reg.put(wire.Registration{ID: id, Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}, "home"); err != nil {
+		if err := reg.put(session{Registration: wire.Registration{ID: id, Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: os.Getpid()}}, Broker: id}, "home"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]wire.Registration{}}
+	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]session{}}
 	d.retitle()
 	titles := map[string]bool{}
 	for _, r := range reg.all() {
@@ -986,7 +987,7 @@ func TestRetitleStartsFromTheSessionsOwnTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid, end := liveProcess(t)
-	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]wire.Registration{}}
+	d := &daemon{log: slog.New(slog.NewTextHandler(io.Discard, nil)), reg: reg, discovered: map[string]session{}}
 	d.registering.Lock()
 	for _, r := range []wire.Registration{
 		{ID: "a", Title: "home", Harness: wire.HarnessOther, Handle: wire.Handle{PID: pid}},
@@ -994,7 +995,7 @@ func TestRetitleStartsFromTheSessionsOwnTitle(t *testing.T) {
 	} {
 		asked := r.Title
 		r.Title = d.uniqueTitle(r)
-		if err := reg.put(r, asked); err != nil {
+		if err := reg.put(d.identify(r), asked); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1006,7 +1007,7 @@ func TestRetitleStartsFromTheSessionsOwnTitle(t *testing.T) {
 	end()
 	b, _ := reg.get("b")
 	b.Title = "home"
-	if got := d.uniqueTitle(b); got != "home" {
+	if got := d.uniqueTitle(b.Registration); got != "home" {
 		t.Fatalf("b registering again once a has gone = %q, want home", got)
 	}
 	d.retitle()
@@ -1124,7 +1125,7 @@ func TestStatsFromABrokerTooOld(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			bs := httptest.NewServer(broker)
 			t.Cleanup(bs.Close)
-			d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}}
+			d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}, reg: &registry{}}
 			ds := httptest.NewServer(d.handler())
 			t.Cleanup(ds.Close)
 			_, err := client.New(ds.Client(), ds.URL).Stats(context.Background(), 0)

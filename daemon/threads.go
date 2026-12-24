@@ -22,6 +22,7 @@ func (d *daemon) handleThreads(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	l.Session = d.ids().out(l.Session)
 	var out wire.ThreadPage
 	var err error
 	flags := ""
@@ -41,7 +42,7 @@ func (d *daemon) handleThreads(w http.ResponseWriter, r *http.Request) {
 		err = &wire.Error{Code: wire.ErrUnsupported, Message: "the broker is too old for threads " + flags + ": update it to a " +
 			"release that speaks protocol " + wire.ProtocolVersion + " (it answered: " + we.Message + ")"}
 	}
-	answer(w, out, err)
+	d.answer(w, out, err)
 }
 
 func (d *daemon) handleThread(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +54,7 @@ func (d *daemon) handleThread(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		w.Header().Set(wire.VersionHeader, ver)
 	}
-	answer(w, out, err)
+	d.answer(w, out, err)
 }
 
 func (d *daemon) handlePost(w http.ResponseWriter, r *http.Request) {
@@ -65,11 +66,11 @@ func (d *daemon) handlePost(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	out, err := d.cfg.Broker.Post(r.Context(), r.PathValue("id"), wire.PersonPost{ID: req.ID, To: req.To, Text: req.Text})
+	out, err := d.cfg.Broker.Post(r.Context(), r.PathValue("id"), wire.PersonPost{ID: req.ID, To: d.ids().out(req.To), Text: req.Text})
 	if err != nil && !refused(err) && !unreached(err) {
 		err = unsure(err.Error())
 	}
-	answer(w, out, err)
+	d.answer(w, out, err)
 }
 
 func (d *daemon) handleMute(w http.ResponseWriter, r *http.Request) {
@@ -81,12 +82,12 @@ func (d *daemon) handleMute(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	err := d.cfg.Broker.Mute(r.Context(), wire.Mute{Thread: req.Thread, Session: req.Session, Muted: req.Muted})
+	err := d.cfg.Broker.Mute(r.Context(), wire.Mute{Thread: req.Thread, Session: d.ids().out(req.Session), Muted: req.Muted})
 	if err == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	answer(w, nil, err)
+	d.answer(w, nil, err)
 }
 
 // person refuses a caller whose identity names a session registered here.

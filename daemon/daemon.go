@@ -99,7 +99,7 @@ type daemon struct {
 
 	mu sync.Mutex
 	// discovered is Config.Discover's latest answer, by session ID, and nil until its first.
-	discovered map[string]wire.Registration
+	discovered map[string]session
 	// seen is when each message, by ID, was delivered, or the zero time while it is being delivered.
 	seen    map[string]time.Time
 	queues  map[string][]wire.Message
@@ -210,14 +210,17 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 }
 
 // status is a registered session's state, from its harness.
-func (d *daemon) status(r wire.Registration) wire.SessionStatus {
-	st, _ := d.state(r)
+func (d *daemon) status(s session) wire.SessionStatus {
+	st, _ := d.state(s)
 	return st
 }
 
 // state is status, and whether a busy session is stopped on a person's answer, which only Claude
 // Code says.
-func (d *daemon) state(r wire.Registration) (st wire.SessionStatus, waiting bool) {
+func (d *daemon) state(r session) (st wire.SessionStatus, waiting bool) {
+	if r.replaced() {
+		return wire.StatusGone, false
+	}
 	switch r.Harness {
 	case wire.HarnessClaude:
 		return d.claude.state(r.Handle)
@@ -247,7 +250,7 @@ func (d *daemon) retitle() {
 		holders[r.Title]++
 	}
 	for _, e := range entries {
-		if d.status(e.Registration) != wire.StatusGone {
+		if d.status(e.session) != wire.StatusGone {
 			live = append(live, e)
 			holders[e.Title]++
 		}
@@ -259,9 +262,9 @@ func (d *daemon) retitle() {
 		if e.Title == e.asked() && holders[e.Title] == 1 {
 			continue
 		}
-		r := e.Registration
+		r := e.session
 		r.Title = e.asked()
-		if t := d.uniqueTitle(r); t != e.Title {
+		if t := d.uniqueTitle(r.Registration); t != e.Title {
 			r.Title = t
 			if err := d.reg.put(r, e.asked()); err != nil {
 				d.log.Warn("agentbus: saving the registry", "err", err)
@@ -271,8 +274,8 @@ func (d *daemon) retitle() {
 	}
 }
 
-// lookup finds a session by ID among the registered, then the discovered.
-func (d *daemon) lookup(id string) (wire.Registration, bool) {
+// lookup finds a session by its local ID among the registered, then the discovered.
+func (d *daemon) lookup(id string) (session, bool) {
 	if r, ok := d.reg.get(id); ok {
 		return r, true
 	}
@@ -280,6 +283,18 @@ func (d *daemon) lookup(id string) (wire.Registration, bool) {
 	defer d.mu.Unlock()
 	r, ok := d.discovered[id]
 	return r, ok
+}
+
+// lookupBroker finds a session by its broker ID. A delivery looks its recipient up this way each
+// time, so a message never goes to a later session with the same local ID.
+func (d *daemon) lookupBroker(id string) (session, bool) {
+	registered, discovered := d.sessions()
+	for _, s := range slices.Concat(registered, discovered) {
+		if s.Broker == id {
+			return s, true
+		}
+	}
+	return session{}, false
 }
 
 // discover replaces the discovered sessions with Config.Discover's answer. A failed call keeps the
@@ -318,13 +333,17 @@ func (d *daemon) discover(ctx context.Context) {
 		r.Title = t
 		found[ids[i]] = r
 	}
+	sessions := make(map[string]session, len(found))
+	for id, r := range found {
+		sessions[id] = d.identify(r)
+	}
 	d.mu.Lock()
-	d.discovered = found
+	d.discovered = sessions
 	d.mu.Unlock()
 }
 
 // sessions is every session to report: the registered, then the discovered not also registered.
-func (d *daemon) sessions() (registered, discovered []wire.Registration) {
+func (d *daemon) sessions() (registered, discovered []session) {
 	registered = d.reg.all()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -333,7 +352,7 @@ func (d *daemon) sessions() (registered, discovered []wire.Registration) {
 			discovered = append(discovered, r)
 		}
 	}
-	slices.SortFunc(discovered, func(a, b wire.Registration) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(discovered, func(a, b session) int { return strings.Compare(a.ID, b.ID) })
 	return registered, discovered
 }
 
@@ -345,18 +364,18 @@ func (d *daemon) sync(ctx context.Context) error {
 	d.retitle()
 	registered, discovered := d.sessions()
 	var reports []wire.Report
-	var gone []string
+	var gone []session
 	for _, r := range registered {
 		st, waiting := d.state(r)
 		if st == wire.StatusGone {
-			gone = append(gone, r.ID)
+			gone = append(gone, r)
 			continue
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Purpose: r.Purpose, Harness: r.Harness, Status: st, Waiting: waiting,
+			ID: r.Broker, Title: r.Title, Group: r.Group, Roles: r.Roles, Purpose: r.Purpose, Harness: r.Harness, Status: st, Waiting: waiting,
 		})
 	}
-	if _, err := d.reg.remove(gone...); err != nil {
+	if err := d.reg.drop(gone); err != nil {
 		d.log.Warn("agentbus: saving the registry", "err", err)
 	}
 	for _, r := range discovered {
@@ -366,7 +385,7 @@ func (d *daemon) sync(ctx context.Context) error {
 			st = wire.StatusIdle
 		}
 		reports = append(reports, wire.Report{
-			ID: r.ID, Title: r.Title, Group: r.Group, Roles: r.Roles, Purpose: r.Purpose, Harness: r.Harness, Status: st, Waiting: waiting,
+			ID: r.Broker, Title: r.Title, Group: r.Group, Roles: r.Roles, Purpose: r.Purpose, Harness: r.Harness, Status: st, Waiting: waiting,
 		})
 	}
 	return d.cfg.Broker.Sync(ctx, d.cfg.Host, reports)
@@ -533,9 +552,9 @@ func (d *daemon) lateReceipt(id string, st wire.State, reason string) {
 	d.reportLocked(id, u)
 }
 
-// live reports whether the session id is registered or listed here and hasn't ended.
+// live reports whether the session with broker ID id is registered or listed here and hasn't ended.
 func (d *daemon) live(id string) bool {
-	r, ok := d.lookup(id)
+	r, ok := d.lookupBroker(id)
 	return ok && d.status(r) != wire.StatusGone
 }
 
@@ -543,7 +562,7 @@ func (d *daemon) live(id string) bool {
 // StateQueued only when ctx ends first.
 func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, string) {
 	for {
-		r, ok := d.lookup(m.To)
+		r, ok := d.lookupBroker(m.To)
 		if !ok {
 			return wire.StateFailed, "the session isn't registered on " + d.cfg.Host
 		}
@@ -552,19 +571,19 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, strin
 		case wire.HarnessCodex:
 			// Codex holds a queued message until the thread's turn ends, so it isn't waited for here.
 			return d.codex.deliver(ctx, r.Handle, m, func() (wire.Handle, bool) {
-				now, ok := d.lookup(m.To)
-				return now.Handle, ok && d.codex.status(now.Handle) != wire.StatusGone
+				now, ok := d.lookupBroker(m.To)
+				return now.Handle, ok && d.status(now) != wire.StatusGone
 			})
 		case wire.HarnessOpenCode:
 			// The plugin polls only with idle sessions, so it isn't waited for here either.
 			return d.openCode.deliver(ctx, r.Handle, m, func() bool {
-				now, ok := d.lookup(m.To)
-				return ok && d.openCode.status(now.Handle) != wire.StatusGone
+				now, ok := d.lookupBroker(m.To)
+				return ok && d.status(now) != wire.StatusGone
 			})
 		default:
 			return wire.StateFailed, fmt.Sprintf("agentbus can't deliver to %s sessions yet", r.Harness)
 		}
-		switch d.claude.status(r.Handle) {
+		switch d.status(r) {
 		case wire.StatusGone:
 			return wire.StateFailed, "the session has ended"
 		case wire.StatusIdle:

@@ -65,13 +65,7 @@ func TestPreviousRelease(t *testing.T) {
 	run(t, old, "go", "build", "-o", oldDaemon, "./internal/compat/rundaemon")
 	run(t, root, "go", "build", "-o", newCLI, "./cmd/agentbus")
 
-	store, err := broker.Open(filepath.Join(t.TempDir(), "bus.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
-	bs := httptest.NewServer(broker.NewServer(store).Handler())
-	t.Cleanup(bs.Close)
+	bs := startBroker(t)
 
 	// The daemon's endpoint is under XDG_RUNTIME_DIR, or LOCALAPPDATA on Windows; a Unix socket's
 	// path is limited to about 100 bytes, so it is a short directory.
@@ -88,6 +82,78 @@ func TestPreviousRelease(t *testing.T) {
 		}
 		exercise(t, newCLI, env, cc, "new")
 	})
+
+	newDaemon := exe(bin, "rundaemon-new")
+	run(t, root, "go", "build", "-o", newDaemon, "./internal/compat/rundaemon")
+	rt, claudeDir = shortDir(t), t.TempDir()
+	env = []string{"XDG_RUNTIME_DIR=" + rt, "LOCALAPPDATA=" + rt, "CLAUDE_CONFIG_DIR=" + claudeDir}
+	cc = newFakeClaude(t, claudeDir)
+	// Its own broker: the previous daemon is still taking h1's messages from the other.
+	startDaemon(t, newDaemon, env, startBroker(t).URL)
+	t.Run("previous CLI, this daemon", func(t *testing.T) { exerciseSocketID(t, oldCLI, env, cc, "old") })
+	t.Run("this CLI, this daemon", func(t *testing.T) { exerciseSocketID(t, newCLI, env, cc, "new") })
+}
+
+// exerciseSocketID checks what a Claude Code session that goes by its socket's path sees through cli:
+// the daemon gives the broker another ID for it (docs/api.md, Session IDs), which cli never meets.
+func exerciseSocketID(t *testing.T, cli string, env []string, cc *fakeClaude, prefix string) {
+	peer, title := prefix+"-peer", prefix+"-socket"
+	peerEnv := append(slices.Clone(env), idVar+"="+peer)
+	me := append(slices.Clone(env), idVar+"="+cc.sock)
+	var s wire.Session
+	jsonOut(t, cli, peerEnv, &s, "register", "--harness", "other", "--title", peer)
+	jsonOut(t, cli, me, &s, "register", "--harness", "claude", "--title", title,
+		"--claude-socket", cc.sock, "--claude-token", "tok", "--pid", strconv.Itoa(os.Getpid()))
+	if s.ID != cc.sock {
+		t.Fatalf("registered as %s, want %s", s.ID, cc.sock)
+	}
+	text := func(args ...string) string {
+		cmd := exec.Command(cli, args...)
+		cmd.Env = append(os.Environ(), me...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("agentbus %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+	you := regexp.MustCompile(`(?m)^h1/` + title + `\b.*\(you\)`)
+	for deadline := time.Now().Add(10 * time.Second); !you.MatchString(text("list")); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("list never showed %s as (you):\n%s", title, text("list"))
+		}
+	}
+	if out := text("status"); !strings.Contains(out, "h1/"+title) {
+		t.Errorf("status = %s", out)
+	}
+
+	var m wire.Message
+	jsonOut(t, cli, peerEnv, &m, "send", title, "hello "+prefix)
+	if m.State != wire.StateDelivered || m.To != cc.sock {
+		t.Fatalf("send answered %+v, want delivered to %s", m, cc.sock)
+	}
+	cc.next(t)
+	var inbox []wire.Message
+	jsonOut(t, cli, me, &inbox, "inbox")
+	if !slices.ContainsFunc(inbox, func(x wire.Message) bool { return x.ID == m.ID && x.To == cc.sock }) {
+		t.Errorf("inbox = %+v, want %s", inbox, m.ID)
+	}
+	var page wire.ThreadPage
+	jsonOut(t, cli, env, &page, "threads", "--session", cc.sock)
+	if !slices.ContainsFunc(page.Threads, func(th wire.Thread) bool { return th.ID == m.Thread && th.B.ID == cc.sock }) {
+		t.Errorf("threads --session = %+v, want %s", page, m.Thread)
+	}
+	for _, mute := range []bool{true, false} {
+		cmd := exec.Command(cli, map[bool]string{true: "mute", false: "unmute"}[mute], "--session", cc.sock)
+		cmd.Env = append(os.Environ(), env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("mute %v: %v\n%s", mute, err, out)
+		}
+		var sessions []wire.Session
+		jsonOut(t, cli, peerEnv, &sessions, "list")
+		if !slices.ContainsFunc(sessions, func(s wire.Session) bool { return s.ID == cc.sock && s.Title == title && s.Muted == mute }) {
+			t.Errorf("after mute %v, list = %+v", mute, sessions)
+		}
+	}
 }
 
 // exercise registers a sender and a Claude Code recipient through cli, then lists, sends, replies
@@ -141,6 +207,18 @@ func exercise(t *testing.T, cli string, env []string, cc *fakeClaude, prefix str
 	if i < 0 || inbox[i].State != wire.StateDelivered || inbox[i].Text != "hello from "+prefix {
 		t.Fatalf("inbox = %+v, want %s delivered", inbox, m.ID)
 	}
+}
+
+func startBroker(t *testing.T) *httptest.Server {
+	t.Helper()
+	store, err := broker.Open(filepath.Join(t.TempDir(), "bus.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	bs := httptest.NewServer(broker.NewServer(store).Handler())
+	t.Cleanup(bs.Close)
+	return bs
 }
 
 func startDaemon(t *testing.T, bin string, env []string, brokerURL string) {

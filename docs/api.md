@@ -62,6 +62,25 @@ An OpenCode session's `id` is its session ID (`handle.openCodeSession`, with `ha
 OpenCode process's; a message to one registered without it fails), and a host lists `OPENCODE_SESSION_ID` before its own variable for the same
 reason: one OpenCode process holds several sessions, all in one environment.
 
+#### Session IDs
+
+A session has a **local ID**, the `id` it registered with, and a **broker ID**, which the daemon
+reports it under and sends and looks up as. They are the same, except for a Claude Code session
+whose `id` is its own messaging socket's path (`handle.claudeSocket`). That path holds only a
+process ID, which another workstation or a later process can have too, so its broker ID is
+`claude-` and a hash of the host's name, the path and when the process started (Linux: field 22 of
+`/proc/<pid>/stat`, with the boot's ID; Windows: its creation time; the host and path alone where
+that can't be read).
+
+- The local API takes and answers with local IDs for this host's sessions, in every route: a CLI, an
+  MCP server or a hook never needs the broker ID. It takes the broker ID too, as another host shows it.
+- Every other session shows under its broker ID. One that is also the local ID of a session here, as
+  an ended session's from before broker IDs can be, shows as `other:` and the ID, and is named so.
+- The same process registering again, as after a resume or compaction, is the same session. Another
+  process with the same path is a new one, with none of the old one's threads or queued messages.
+- A session with an ID its host gave it, or a Codex or OpenCode one, keeps it whatever its process.
+- A session registered with a daemon from before broker IDs keeps its `id` as its broker ID until it ends.
+
 A title is how a session is messaged, so two live sessions on a host can't share one. A
 registration whose title another live session on the host already has gets the first free `-2`,
 `-3`… after it, and the answer's `title` is the one it got. A registration whose title is free gets
@@ -180,7 +199,7 @@ does on `/deliveries`, and the broker takes it as given.
 | `POST /v1/mute` | `wire.Mute` | 204 |
 | `GET /v1/stats[?since=D]` | | `wire.Stats` ([Stats](#stats)) |
 
-A thread is between two sessions, `a` and `b`, by ID, and nothing inherits it. A session that
+Every session ID here is a broker ID ([Session IDs](#session-ids)). A thread is between two sessions, `a` and `b`, by ID, and nothing inherits it. A session that
 restarts, or runs Claude Code's `/clear`, has a new ID and so is a new session: it starts fresh
 threads, even under the same host and title. The broker can't tell a relaunched seat from the next of
 a repo's workers, so it never guesses that one session stands for another:
@@ -435,7 +454,9 @@ the threads `unanswered` counts ([A person's threads](#a-persons-threads)).
 `daemon.Run` takes the host's name, its identity variables and a broker client; the host (Spammy's
 listener) runs it. It keeps its registrations in `registry.json` in its directory, so a restarted
 daemon still reaches sessions registered before it, and every 30 seconds, and on each change, it
-reports them to the broker, leaving out any whose process has ended. A delivery that fails because
+reports them to the broker, leaving out any whose process has ended. The file keeps each session's
+broker ID and when its process started ([Session IDs](#session-ids)): a process ID that now belongs
+to a process started at another time means the session has ended. A delivery that fails because
 its session has ended, or isn't registered, reports the host's sessions again before its result, so
 the broker knows of the end when it takes the result.
 
