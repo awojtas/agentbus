@@ -734,10 +734,11 @@ agent's context. It does so on a resume, `/clear` or compaction too, which is sa
   session started the app-server. So a Codex session's thread is `session_id` and its rollout
   `transcript_path`, and `SessionEnd` unregisters it. Closing Codex's TUI doesn't end the session,
   which runs on in the app-server until it ends.
-- Codex started with a command-line override, such as `codex -c agentbus=true` (a key Codex
-  ignores), runs embedded, without the shared app-server: the TUI runs the hook as its own child, so
-  the session's environment is the hook's. An override of a feature to the state it is already in,
-  such as `--enable hooks`, doesn't count.
+- Codex started with `codex --no-daemon` (Codex 0.156.0 or later) runs embedded, without the shared
+  app-server, even when one is running: the TUI runs the hook as its own child, so the session's
+  environment is the hook's. A `-c` override doesn't replace it: newer versions, such as
+  0.178.0, refuse to start on a key they don't know, and some overrides, such as `--enable hooks`,
+  leave the shared app-server in use.
   When the Codex process that ran the hook, through any shell or agentbus's npm launcher, is a
   `codex` that isn't running `app-server`, the session's title, group and roles come from
   `AGENTBUS_TITLE`, `AGENTBUS_GROUP` and `AGENTBUS_ROLES` as for Claude Code, and it registers the
