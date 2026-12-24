@@ -50,10 +50,11 @@ type codex struct {
 	poll time.Duration
 }
 
-// codexClientID is the clientUserMessageId a message is queued with. Codex records it on the
-// user message it starts the turn with, which is how delivery is confirmed; derived from the
-// message's ID, so a redelivery after a restart finds the first one rather than queueing twice.
-func codexClientID(msgID string) string {
+// messageUUID is the ID a message is given to a harness with, as the harnesses name one back only by
+// a UUID. For Codex it is the clientUserMessageId, which Codex records on the user message it starts
+// the turn with, and which is how delivery is confirmed. Derived from the message's ID, so a
+// redelivery after a restart finds the first one rather than queueing twice.
+func messageUUID(msgID string) string {
 	h := sha256.Sum256([]byte("agentbus:" + msgID))
 	h[6] = h[6]&0x0f | 0x80 // version 8: custom
 	h[8] = h[8]&0x3f | 0x80 // RFC 9562 variant
@@ -129,7 +130,7 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 	if h.CodexThread == "" {
 		return wire.StateFailed, "the session registered no Codex thread"
 	}
-	id := codexClientID(m.ID)
+	id := messageUUID(m.ID)
 	w := &rolloutWatch{want: []byte(id)}
 	if w.landed(h.CodexRollout) {
 		return wire.StateDelivered, ""

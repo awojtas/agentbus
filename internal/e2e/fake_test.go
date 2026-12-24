@@ -2,14 +2,18 @@ package e2e
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
-	"net"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/awojtas/agentbus/v3/internal/claude"
 )
 
 // shortDir is a temporary directory with a short path: a Unix socket's path is limited to about
@@ -30,6 +34,15 @@ type prompt struct {
 	content string
 }
 
+// claudeSock is a messaging socket as Claude Code's own is on this platform: a named pipe on
+// Windows, a Unix socket elsewhere.
+func claudeSock(t *testing.T) string {
+	if runtime.GOOS == "windows" {
+		return claude.ReceiptPath("")
+	}
+	return filepath.Join(shortDir(t), "cc.sock")
+}
+
 // fakeClaude stands in for a Claude Code session, as daemon/daemon_test.go's does: it listens on a
 // messaging socket, keeps sessions/<pid>.json in its configuration directory, and answers each
 // message with a delivered receipt, as Claude Code does for one it hands an idle session.
@@ -47,7 +60,7 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 	t.Helper()
 	f := &fakeClaude{
 		t:    t,
-		sock: filepath.Join(shortDir(t), "cc.sock"),
+		sock: claudeSock(t),
 		pid:  os.Getpid(),
 		got:  make(chan prompt, 10),
 	}
@@ -56,7 +69,7 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 		t.Fatal(err)
 	}
 	f.setStatus("idle")
-	ln, err := net.Listen("unix", f.sock)
+	ln, err := claude.Listen(f.sock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,10 +100,11 @@ func (f *fakeClaude) setStatus(st string) {
 }
 
 // serve reads one message, an auth line then the message line, and answers it.
-func (f *fakeClaude) serve(conn net.Conn) {
+func (f *fakeClaude) serve(conn claude.Conn) {
 	var lines []map[string]any
 	sc := bufio.NewScanner(conn)
-	for sc.Scan() {
+	// Not to the end: the daemon holds a named pipe open, as Claude Code does.
+	for len(lines) < 2 && sc.Scan() {
 		var m map[string]any
 		if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
 			f.t.Errorf("not JSON: %q", sc.Text())
@@ -99,7 +113,15 @@ func (f *fakeClaude) serve(conn net.Conn) {
 		}
 		lines = append(lines, m)
 	}
-	conn.Close()
+	if claude.IsPipe(f.sock) {
+		// Claude Code closes a pipe itself only to refuse the message.
+		go func() {
+			defer conn.Close()
+			io.Copy(io.Discard, conn)
+		}()
+	} else {
+		conn.Close()
+	}
 	if len(lines) != 2 || lines[0]["type"] != "auth" || lines[1]["type"] != "user" {
 		f.t.Errorf("got %v, want an auth line then a user message", lines)
 		return
@@ -110,7 +132,7 @@ func (f *fakeClaude) serve(conn net.Conn) {
 	f.got <- prompt{id: id, content: content}
 
 	from, _ := lines[1]["from"].(string)
-	c, err := net.Dial("unix", strings.TrimPrefix(from, "uds:"))
+	c, err := claude.Dial(context.Background(), strings.TrimPrefix(from, "uds:"))
 	if err != nil {
 		f.t.Errorf("dial the receipt socket %q: %v", from, err)
 		return

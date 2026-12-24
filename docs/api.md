@@ -54,7 +54,7 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 `/v1/register`'s `id` is the session's identity: the first variable in `identityVars` that is set
 in the session's environment, so the host lists its own variable (Spammy's `SPAMMY_SESSION_ID`)
 before the harnesses' own. For Claude Code, the handle's `pid` is the number in the socket's name
-(`<pid>.sock`), since the hook's parent process is a shell. A Codex session's `id` is its thread
+(`<pid>.sock`), or on Windows the process serving the named pipe, since the hook's parent process is a shell. A Codex session's `id` is its thread
 (`handle.codexThread`, required), and a host lists `CODEX_THREAD_ID` first: a Codex thread run by
 Codex's shared app-server daemon runs its commands in the daemon's environment, which holds the
 variables of whichever session started the daemon, and only `CODEX_THREAD_ID` is the thread's own.
@@ -506,7 +506,20 @@ is also reported as the session's `waiting`. It writes to its messaging socket a
 describes, claiming no permission mode. It listens for receipts on `cc-socks/<its pid>.sock` in
 `$XDG_RUNTIME_DIR` (or `claude-<pid>.sock` in its own directory without one), since Claude Code
 writes a receipt only to the process that sent the message. A held receipt within 3 seconds makes
-the answer `held`, and a later receipt updates it; no receipt means delivered.
+the answer `held`, and a later receipt updates it; no receipt means delivered. The message's `msg_id`
+is a UUID derived from its ID, since Claude Code leaves any other kind of ID out of its receipts.
+
+On native Windows both sockets are named pipes, `\\.\pipe\LOCAL\cc-msg-<32 hex digits>`, and three
+things differ (seen with Claude Code 2.1.357):
+
+- Claude Code checks the token. `CLAUDE_CODE_MESSAGING_TOKEN` is one it accepts, though not the
+  `peerToken` in the session's key file, which it accepts too. It closes the pipe on any other, which
+  fails the message.
+- It leaves the pipe open after reading a message, so the daemon doesn't wait for it to close.
+- It sends receipts only to a pipe with a key file, so the daemon keeps one for its own in Claude
+  Code's `sessions` folder, `<its pid>.<SHA-256 of the lower-cased pipe name>.key`, and removes it when
+  it stops. Claude Code clears one a killed daemon left. If the daemon can't write it, messages still
+  arrive but a held one shows as delivered.
 
 Codex: the daemon starts its own `codex app-server` (embedded, with hooks and notify off) and calls
 `thread/queue/add`. Codex keeps the queue on disk and starts a turn with the message once the

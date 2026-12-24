@@ -125,8 +125,8 @@ func exercise(t *testing.T, cli string, env []string, cc *fakeClaude, prefix str
 	if m.State != wire.StateDelivered || m.To != recv {
 		t.Fatalf("send answered %+v, want delivered to %s", m, recv)
 	}
-	if got := cc.next(t); got != m.ID {
-		t.Fatalf("Claude Code got message %q, want %q", got, m.ID)
+	if got := cc.next(t); !strings.Contains(got, m.Text) {
+		t.Fatalf("Claude Code got %q, want %q in it", got, m.Text)
 	}
 
 	var r wire.Message
@@ -276,28 +276,30 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 	return f
 }
 
-// serve reads the auth line and the message, and records the message's ID.
+// serve reads the auth line and the message, and records the message's text.
 func (f *fakeClaude) serve(conn net.Conn) {
 	defer conn.Close()
 	sc := bufio.NewScanner(conn)
-	var id string
+	var content string
 	for sc.Scan() {
 		var line struct {
-			Type  string `json:"type"`
-			MsgID string `json:"msg_id"`
+			Type    string `json:"type"`
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
 		}
 		if json.Unmarshal(sc.Bytes(), &line) == nil && line.Type == "user" {
-			id = line.MsgID
+			content = line.Message.Content
 		}
 	}
-	f.got <- id
+	f.got <- content
 }
 
 func (f *fakeClaude) next(t *testing.T) string {
 	t.Helper()
 	select {
-	case id := <-f.got:
-		return id
+	case content := <-f.got:
+		return content
 	case <-time.After(10 * time.Second):
 		t.Fatal("Claude Code got no message")
 		return ""

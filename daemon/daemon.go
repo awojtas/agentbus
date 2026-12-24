@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/awojtas/agentbus/v3/client"
+	cc "github.com/awojtas/agentbus/v3/internal/claude"
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
 	"github.com/awojtas/agentbus/v3/internal/title"
 	"github.com/awojtas/agentbus/v3/wire"
@@ -150,8 +151,8 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	}
 	d.openCode = newOpenCode(d.requestSync)
 	d.claude = &claude{
-		dir: claudeConfigDir, receiptPath: claudeReceiptPath(dir), log: log,
-		late: d.lateReceipt, waiting: map[string]chan receipt{},
+		dir: claudeConfigDir, receiptPath: cc.ReceiptPath(dir), log: log,
+		late: d.lateReceipt, waiting: map[string]chan receipt{}, sent: map[string]sentMessage{},
 	}
 	d.retitle()
 
@@ -164,6 +165,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	if err := d.claude.listen(ctx); err != nil {
 		return err
 	}
+	defer d.claude.unvouch()
 	ln, err := endpoint.Listen(dir)
 	if err != nil {
 		return err

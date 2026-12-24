@@ -239,8 +239,8 @@ func TestDeliversToACodexSession(t *testing.T) {
 		sent <- m
 	}()
 	it := f.waitQueued()
-	if it.ClientID != codexClientID("m1") {
-		t.Errorf("clientUserMessageId = %q, want %q", it.ClientID, codexClientID("m1"))
+	if it.ClientID != messageUUID("m1") {
+		t.Errorf("clientUserMessageId = %q, want %q", it.ClientID, messageUUID("m1"))
 	}
 	if !strings.HasPrefix(it.Text, "[agent message from h1/sender · thread ") || !strings.HasSuffix(it.Text, "\nhello") || !sentNow.MatchString(it.Text) {
 		t.Errorf("queued text = %q", it.Text)
@@ -297,7 +297,7 @@ func TestCodexSessionCanSend(t *testing.T) {
 func TestCodexMessageAlreadyQueuedIsntQueuedAgain(t *testing.T) {
 	f := newFakeCodex(t)
 	// An earlier daemon queued it and stopped before Codex took it.
-	prior := fakeItem{ID: "q1", ClientID: codexClientID("m1"), Text: "earlier"}
+	prior := fakeItem{ID: "q1", ClientID: messageUUID("m1"), Text: "earlier"}
 	data, _ := json.Marshal([]fakeItem{prior})
 	if err := os.WriteFile(filepath.Join(f.dir, "queue.json"), data, 0o600); err != nil {
 		t.Fatal(err)
@@ -322,7 +322,7 @@ func TestCodexMessageAlreadyQueuedIsntQueuedAgain(t *testing.T) {
 
 func TestCodexMessageAlreadyDeliveredIsntQueued(t *testing.T) {
 	f := newFakeCodex(t)
-	f.startTurn(fakeItem{ClientID: codexClientID("m1"), Text: "earlier"})
+	f.startTurn(fakeItem{ClientID: messageUUID("m1"), Text: "earlier"})
 	h := f.startCodex(t)
 	m, err := h.send("m1", "cx", "hello")
 	if err != nil {
@@ -379,11 +379,11 @@ func TestCodexStatusFollowsTheRollout(t *testing.T) {
 }
 
 func TestCodexClientIDIsAStableUUID(t *testing.T) {
-	a, b := codexClientID("m1"), codexClientID("m1")
+	a, b := messageUUID("m1"), messageUUID("m1")
 	if a != b {
 		t.Fatalf("%s != %s", a, b)
 	}
-	if codexClientID("m2") == a {
+	if messageUUID("m2") == a {
 		t.Fatal("two messages share a client ID")
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(a) {
