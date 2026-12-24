@@ -74,7 +74,7 @@ func TestATitleWithALineBreakIsCleaned(t *testing.T) {
 		if err != nil || m.State != wire.StateDelivered {
 			t.Fatalf("send to %q = %+v, %v", c.to, m, err)
 		}
-		if header, text, _ := strings.Cut(frame(m, m.Sent), "\n"); !strings.HasPrefix(header, "[agent message from h1/"+c.title+" · ") || text != "hi" {
+		if header, text, _ := strings.Cut(frame(m, sentAt(m.Sent, m.Sent)), "\n"); !strings.HasPrefix(header, "[agent message from h1/"+c.title+" · ") || text != "hi" {
 			t.Errorf("header = %q, text = %q", header, text)
 		}
 	}

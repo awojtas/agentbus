@@ -296,7 +296,7 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refu
 	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": h.ClaudeToken})
 	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
 	content := fmt.Sprintf("<cross-session-message from=%s from-name=%s>\n%s\n</cross-session-message>",
-		attr(from), attr(sender(m)), escapeBody(frame(m, time.Now())))
+		attr(from), attr(sender(m)), escapeBody(frame(m, sentAt(m.Sent, time.Now()))))
 	user, _ := json.Marshal(map[string]any{
 		"msgV":     1,
 		"msg_id":   messageUUID(m.ID), // a receipt names the message only when its ID is a UUID
@@ -333,32 +333,41 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refu
 
 // frame is how a message reads in the recipient: marked as from another agent, or from a person,
 // with how to reply. A reply on a thread goes to its other agent, never to the person, who reads the
-// thread instead. read is when the recipient reads it, or zero when that isn't known yet.
-func frame(m wire.Message, read time.Time) string {
+// thread instead. sent is when it was sent, as sentAt or sentOver gives it.
+func frame(m wire.Message, sent string) string {
 	if m.Kind == kindNotice {
 		return m.Text
 	}
 	if m.Person {
 		return fmt.Sprintf("[message from a person, who reads this thread · thread %s · agentbus reply %s \"…\" "+
-			"goes to the other agent in it · %s]\n%s", m.Thread, m.Thread, sentAt(m.Sent, read), m.Text)
+			"goes to the other agent in it · %s]\n%s", m.Thread, m.Thread, sent, m.Text)
 	}
 	return fmt.Sprintf("[agent message from %s/%s · thread %s · reply: agentbus reply %s \"…\" · %s]\n%s",
-		m.FromHost, m.FromTitle, m.Thread, m.Thread, sentAt(m.Sent, read), m.Text)
+		m.FromHost, m.FromTitle, m.Thread, m.Thread, sent, m.Text)
 }
 
 // sentAt is when a message was sent, in the host's time zone, and how long before read when that is
 // a minute or more. The broker's clock sets sent, so it can be ahead of read; that gives no age.
 func sentAt(sent, read time.Time) string {
+	return sentAgo(sent, read, "")
+}
+
+// sentOver is sentAt for a message read at some unknown time after now: its age is a lower bound.
+func sentOver(sent, now time.Time) string {
+	return sentAgo(sent, now, "over ")
+}
+
+func sentAgo(sent, at time.Time, bound string) string {
 	s := "sent " + sent.Local().Format("2006-01-02 15:04:05 -07:00")
-	age := read.Sub(sent).Truncate(time.Minute)
-	if read.IsZero() || age < time.Minute {
+	age := at.Sub(sent).Truncate(time.Minute)
+	if age < time.Minute {
 		return s
 	}
 	ago := strings.TrimSuffix(age.String(), "0s")
 	if strings.HasSuffix(ago, "h0m") {
 		ago = strings.TrimSuffix(ago, "0m")
 	}
-	return s + " (" + ago + " ago)"
+	return s + " (" + bound + ago + " ago)"
 }
 
 // sender is who a message is from, as its recipient is told.

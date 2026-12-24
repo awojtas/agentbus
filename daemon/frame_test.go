@@ -33,11 +33,10 @@ func TestFrameSaysWhenAMessageWasSent(t *testing.T) {
 		"an hour":                   {sent.Add(time.Hour + 5*time.Second), stamp + " (1h ago)"},
 		"hours":                     {sent.Add(26*time.Hour + 10*time.Minute), stamp + " (26h10m ago)"},
 		"ahead of the host's clock": {sent.Add(-10 * time.Minute), stamp},
-		"read at an unknown time":   {time.Time{}, stamp},
 	} {
 		for kind, m := range kinds {
 			t.Run(kind+" "+name, func(t *testing.T) {
-				got := frame(m, read.at)
+				got := frame(m, sentAt(m.Sent, read.at))
 				header, text, _ := strings.Cut(got, "\n")
 				if !strings.HasSuffix(header, " · "+read.want+"]") {
 					t.Errorf("header = %q, want it to end %q", header, read.want)

@@ -163,7 +163,7 @@ func (o *openCode) next(ctx context.Context, p wire.DeliveryPoll) (wire.Delivery
 					return wire.Delivery{}, false
 				}
 				of.claimed = time.Now()
-				of.d.Text = frame(of.m, of.claimed)
+				of.d.Text = frame(of.m, sentAt(of.m.Sent, of.claimed))
 				d := of.d
 				o.mu.Unlock()
 				return d, true

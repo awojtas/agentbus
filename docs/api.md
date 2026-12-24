@@ -461,8 +461,9 @@ The recipient reads a message as one header line, then its text. From an agent, 
 
 `sent` is when the broker took the message, in the recipient's host's time zone. The age follows when
 the message is handed over a minute or more after that, by the host's clock, so a clock behind the
-broker's gives a shorter age or none, never a negative one. One queued behind a running Codex turn
-has no age, since Codex keeps the text it was queued with.
+broker's gives a shorter age or none, never a negative one. A message to Codex waits in Codex's
+queue with its text already written, so its age is a lower bound, `(over 8m ago)`, which the daemon
+raises while the message waits.
 
 The daemon delivers to Claude Code, Codex and OpenCode; a message to any other harness fails with
 the reason.
@@ -527,11 +528,14 @@ thread's current turn ends, never during one, whether the thread runs in its TUI
 shared daemon. The message's `clientUserMessageId` is a UUID derived from its ID, and delivered
 means the thread's rollout records a user message carrying it. Before queueing, the daemon looks for
 that ID in the rollout and in the queue (`thread/queue/list`), so a message a stopped daemon left
-queued isn't queued twice. While it waits, a session that stops being listed, or whose process
-ends, has its message taken back off the queue (`thread/queue/delete`) and fails with "the session
-has ended", so it can't surface when the thread is next resumed. The session's status is read from
-the end of its rollout: busy after a `task_started` event, idle after `task_complete` or
-`turn_aborted`.
+queued isn't queued twice. While it waits, the daemon rewrites its text with its age
+(`thread/queue/update`) a minute after it was sent, then each time that age doubles, at most an hour
+apart. A rewrite keeps the ID and the place in the queue. Codex refuses one that comes after the
+turn has taken the message, which then reads with its last bound. A session that stops being listed,
+or whose process ends, has its waiting message taken back off the queue (`thread/queue/delete`) and
+fails with "the session has ended", so it can't surface when the thread is next resumed. The
+session's status is read from the end of its rollout: busy after a `task_started` event, idle after
+`task_complete` or `turn_aborted`.
 
 OpenCode (V1): agentbus's plugin, installed by `agentbus opencode install`, delivers. OpenCode loads
 it once per process, and one process holds several sessions, so the plugin learns them from events:
