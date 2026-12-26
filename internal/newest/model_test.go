@@ -14,7 +14,8 @@ import (
 	"testing"
 )
 
-// stubModel answers every request to OpenAI's Responses API with one line of text, and holds a turn
+// stubModel answers every request to OpenAI's Responses API, which Codex uses, or Anthropic's Messages
+// API, which Claude Code does, with one line of text. It holds a turn
 // whose conversation has a holdPrompt open until its title is released.
 type stubModel struct {
 	*httptest.Server
@@ -31,6 +32,7 @@ func startStubModel(t *testing.T) *stubModel {
 	s := &stubModel{held: map[string]chan struct{}{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/responses", s.respond)
+	mux.HandleFunc("POST /v1/messages", s.message)
 	s.Server = httptest.NewServer(mux)
 	t.Cleanup(func() {
 		s.CloseClientConnections()
@@ -92,11 +94,67 @@ func (s *stubModel) respond(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	w.Header().Set("Content-Type", "text/event-stream")
-	event := func(kind, data string) {
-		fmt.Fprintf(w, "event: %s\ndata: {\"type\":%q,%s}\n\n", kind, kind, data)
-		w.(http.Flusher).Flush()
+	sendEvent(w, "response.created", `"response":{"id":"r1"}`)
+	if !s.hold(r, texts) {
+		return
 	}
-	event("response.created", `"response":{"id":"r1"}`)
+	sendEvent(w, "response.output_item.done", `"item":{"type":"message","role":"assistant","id":"m1","content":[{"type":"output_text","text":"Hello."}]}`)
+	sendEvent(w, "response.completed", `"response":{"id":"r1","usage":{"input_tokens":1,"input_tokens_details":null,"output_tokens":1,"output_tokens_details":null,"total_tokens":2}}`)
+}
+
+// message answers a request to the Messages API. Only a turn's carries tools, so one without, such as
+// for the session's title, is answered but isn't the conversation.
+func (s *stubModel) message(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Tools    []json.RawMessage `json:"tools"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var texts []string
+	for _, m := range req.Messages {
+		if m.Role != "user" {
+			continue
+		}
+		var text string
+		var blocks []struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(m.Content, &text) == nil {
+			texts = append(texts, text)
+		} else if json.Unmarshal(m.Content, &blocks) == nil {
+			for _, b := range blocks {
+				texts = append(texts, b.Text)
+			}
+		}
+	}
+	turn := len(req.Tools) > 0
+	if turn {
+		s.mu.Lock()
+		s.asked = append(s.asked, texts)
+		s.mu.Unlock()
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	sendEvent(w, "message_start", `"message":{"id":"m1","type":"message","role":"assistant","model":"stub","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}`)
+	if turn && !s.hold(r, texts) {
+		return
+	}
+	sendEvent(w, "content_block_start", `"index":0,"content_block":{"type":"text","text":""}`)
+	sendEvent(w, "content_block_delta", `"index":0,"delta":{"type":"text_delta","text":"Hello."}`)
+	sendEvent(w, "content_block_stop", `"index":0`)
+	sendEvent(w, "message_delta", `"delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}`)
+	sendEvent(w, "message_stop", `"stop":true`)
+}
+
+// hold waits for the release of each title the conversation has a holdPrompt for, and reports whether
+// the harness is still there for an answer.
+func (s *stubModel) hold(r *http.Request, texts []string) bool {
 	for _, text := range texts {
 		_, rest, ok := strings.Cut(text, "[hold ")
 		title, _, closed := strings.Cut(rest, "]")
@@ -106,9 +164,13 @@ func (s *stubModel) respond(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-s.gate(title):
 		case <-r.Context().Done():
-			return
+			return false
 		}
 	}
-	event("response.output_item.done", `"item":{"type":"message","role":"assistant","id":"m1","content":[{"type":"output_text","text":"Hello."}]}`)
-	event("response.completed", `"response":{"id":"r1","usage":{"input_tokens":1,"input_tokens_details":null,"output_tokens":1,"output_tokens_details":null,"total_tokens":2}}`)
+	return true
+}
+
+func sendEvent(w http.ResponseWriter, kind, data string) {
+	fmt.Fprintf(w, "event: %s\ndata: {\"type\":%q,%s}\n\n", kind, kind, data)
+	w.(http.Flusher).Flush()
 }

@@ -20,16 +20,23 @@ For Codex, on Linux, it checks that:
 - a message queued behind a running turn is rewritten with its age, then delivered once;
 - a message for a session that has ended is taken back off Codex's queue.
 
-It runs on GitHub's runners with no sign-in and no secrets: Codex's model is a stub on localhost (`internal/newest`), so nothing here says how a real model reads a message. Codex on Windows isn't covered.
+For Claude Code, on Linux, it checks that:
+
+- the hook `agentbus setup` writes registers the session with its own title, group and roles;
+- Claude Code's record of the session, `sessions/<pid>.json`, shows it busy in a turn and idle after one;
+- a message waits for a busy session, is delivered once its turn ends, and is delivered to an idle one;
+- a message Claude Code holds for its person shows `held`, then `delivered` once approved or `failed` once denied.
+
+It runs on GitHub's runners with no sign-in and no secrets: the model is a stub on localhost (`internal/newest`), so nothing here says how a real model reads a message. Claude Code runs a turn against it with a placeholder token, and with its nonessential traffic off, so a change Anthropic switches on remotely isn't covered. Neither harness is covered on Windows.
 
 When a scheduled run fails, it opens an issue, or comments on the one already open, naming the harness, its version and each check that failed. Then:
 
-1. Read the failed run's `Check Codex` step, which ends with Codex's screen and the daemon's log.
-2. Run it on a machine with `tmux`, with that version of Codex installed in a temporary folder and first on `PATH`: `AGENTBUS_NEWEST=codex go test -count=1 -v ./internal/newest`. It uses its own home, broker and daemon, and leaves yours alone. If it passes on the version before, the update caused it.
-3. Fix agentbus, or the README's advice, so it works on both versions where it can. Fix the test instead only where agentbus doesn't rely on what changed, such as the stub model's answers.
+1. Read the failed run's `Check Codex` or `Check Claude Code` step, which ends with the harness's screen and the daemon's log.
+2. Run it on a machine with `tmux`, with that version of the harness installed in a temporary folder and first on `PATH`: `AGENTBUS_NEWEST=codex go test -count=1 -v ./internal/newest`, or `AGENTBUS_NEWEST=claude`. It uses its own home, broker and daemon, and leaves yours alone. If it passes on the version before, the update caused it.
+3. Fix agentbus, or the README's advice, so it works on both versions where it can. Fix the test instead only where agentbus doesn't rely on what changed, such as the stub model's answers or the words of Claude Code's question about a held message.
 4. Run the workflow by hand on the fix's branch, and close the issue once it passes.
 
-A run that fails before `Check Codex` is npm's or the runner's trouble, not a break in agentbus.
+A run that fails before its `Check` step is npm's or the runner's trouble, not a break in agentbus.
 
 ## Proving the standalone setup
 
