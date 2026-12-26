@@ -14,7 +14,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.13"
+const ProtocolVersion = "2.14"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -144,6 +144,9 @@ const (
 	StateHeld        State = "held"
 	StateFailed      State = "failed"
 	StateUnconfirmed State = "unconfirmed"
+	// StateWithdrawn is a message its sender took back before it was delivered. Only the recipient's
+	// daemon settles that, so it never arrives.
+	StateWithdrawn State = "withdrawn"
 )
 
 // Message is one message in a thread, with its delivery state.
@@ -168,6 +171,9 @@ type Message struct {
 	// Picked is how many live sessions a send by role chose its recipient from, when more than one
 	// had the role; the broker's answer to the send carries it, and no stored copy of the message does.
 	Picked int `json:"picked,omitempty"`
+	// Withdrawing marks a queued message its sender has asked to take back, until the recipient's daemon
+	// says whether it was in time.
+	Withdrawing bool `json:"withdrawing,omitempty"`
 }
 
 // Identity is the environment a CLI found itself in: the values of the variables the daemon's
@@ -206,6 +212,12 @@ type SendRequest struct {
 	Thread string   `json:"thread,omitempty"`
 	Kind   Kind     `json:"kind"`
 	Text   string   `json:"text"`
+}
+
+// WithdrawRequest asks the daemon to take back message ID, which From sent and which is still queued.
+type WithdrawRequest struct {
+	ID   string   `json:"id"`
+	From Identity `json:"from"`
 }
 
 // InboxRequest asks for the caller's recent messages, sent and received, newest first.
@@ -274,6 +286,8 @@ const (
 	// sessions to start a new thread with instead: one with its host and title, and those in its group
 	// that share a role with it.
 	ErrEnded ErrorCode = "session_ended"
+	// ErrTooLate is a withdrawal of a message that is no longer queued, such as one already delivered.
+	ErrTooLate ErrorCode = "too_late"
 	// ErrInternal is a failure on the answering end; its detail is in that end's log.
 	ErrInternal ErrorCode = "internal"
 )
@@ -327,6 +341,11 @@ type Post struct {
 type Lookup struct {
 	Session string `json:"session"`
 	Limit   int    `json:"limit,omitempty"`
+}
+
+// Withdrawal names the session a withdrawal is for, which must be the message's sender.
+type Withdrawal struct {
+	From string `json:"from"`
 }
 
 // StateUpdate is a delivery result the daemon reports for one message.
@@ -526,6 +545,8 @@ type MessageStats struct {
 	// session before they were delivered.
 	Failed int `json:"failed"`
 	Muted  int `json:"muted"`
+	// Withdrawn is zero from a broker or daemon older than protocol 2.14, which has none.
+	Withdrawn int `json:"withdrawn"`
 }
 
 // DeliveryStats is how long the agents' messages sent in the period and now delivered waited, from

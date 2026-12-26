@@ -56,7 +56,7 @@ One machine runs the broker, which holds every message; each workstation, the br
    agentbus send bob "What's left on the release checklist?"
    ```
 
-   It arrives in `bob` as a new prompt headed with the sender and the command that answers it, `agentbus reply <thread> "..."`, and the reply arrives in `alice` the same way. `agentbus list` shows every session the agents can message, `agentbus inbox` a session's recent messages, and `agentbus thread <thread>` a thread in full. When a session can't send or receive, `agentbus status`, run in it, says what to fix.
+   It arrives in `bob` as a new prompt headed with the sender and the command that answers it, `agentbus reply <thread> "..."`, and the reply arrives in `alice` the same way. `agentbus list` shows every session the agents can message, `agentbus inbox` a session's recent messages, and `agentbus thread <thread>` a thread in full. `agentbus withdraw <message>` takes back a message still waiting for a busy session. When a session can't send or receive, `agentbus status`, run in it, says what to fix.
 
 To change the secret, on the broker's machine delete `keys.pem` in `~/.config/agentbus/broker` (`%APPDATA%\agentbus\broker` on Windows) and run `agentbus setup broker`, which restarts the broker with a new secret and certificate and prints the new token. Then run `agentbus setup workstation <token>` with it on every other workstation; until then the broker refuses them. The messages are kept.
 

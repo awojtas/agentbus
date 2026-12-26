@@ -63,6 +63,15 @@ func (b *Broker) Inbox(ctx context.Context, l wire.Lookup) ([]wire.Message, erro
 	return out, err
 }
 
+// Withdraw takes back message id for its sender. The answer is withdrawn, or still queued and
+// withdrawing when the recipient's daemon hasn't settled it; one no longer queued is refused with
+// wire.ErrTooLate.
+func (b *Broker) Withdraw(ctx context.Context, id string, w wire.Withdrawal) (wire.Message, error) {
+	var out wire.Message
+	err := b.c.do(ctx, http.MethodPost, "/v1/messages/"+url.PathEscape(id)+"/withdraw", w, &out)
+	return out, err
+}
+
 // SetState reports message id's delivery result.
 func (b *Broker) SetState(ctx context.Context, id string, u wire.StateUpdate) error {
 	return b.c.do(ctx, http.MethodPut, "/v1/messages/"+url.PathEscape(id)+"/state", u, nil)

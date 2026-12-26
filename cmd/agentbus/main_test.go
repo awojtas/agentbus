@@ -104,6 +104,21 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			reply(200, m)
 		}
+	case "/v1/withdraw":
+		var req wire.WithdrawRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		m := wire.Message{ID: req.ID, Thread: "t1", ToHost: "host2", ToTitle: "bob", State: wire.StateWithdrawn}
+		switch {
+		case req.From["SPAMMY_SESSION_ID"] == "":
+			reply(403, wire.Error{Code: wire.ErrUnknownSender, Message: "this session isn't registered"})
+			return
+		case req.ID == "late":
+			reply(409, wire.Error{Code: wire.ErrTooLate, Message: "too late to withdraw late: it has been delivered to host2/bob"})
+			return
+		case req.ID == "away":
+			m.State, m.Withdrawing = wire.StateQueued, true
+		}
+		reply(200, m)
 	case "/v1/inbox":
 		var req wire.InboxRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -338,7 +353,7 @@ func TestSend(t *testing.T) {
 }
 
 func TestQueuedSaysWhy(t *testing.T) {
-	const again = ", so don't send it again"
+	const again = ", so don't send it again; `agentbus withdraw ID` takes it back until then"
 	bob := func(st wire.SessionStatus, waiting bool, seen time.Time) []wire.Session {
 		return []wire.Session{
 			// Another host's session with the recipient's title isn't the recipient.
@@ -388,6 +403,7 @@ func TestQueuedSaysWhy(t *testing.T) {
 				}
 				r := runCLI("", env, s.args...)
 				why, last, _ := strings.Cut(r.stdout, "\n")
+				why = strings.Replace(why, d.sends[len(d.sends)-1].ID, "ID", 1)
 				if r.code != 0 || r.stderr != "" || why != tc.why || last != "sent "+d.sends[len(d.sends)-1].ID+" · thread "+s.last+"\n" {
 					t.Errorf("%v = %d %q %q, want %q above the sent line", s.args, r.code, r.stdout, r.stderr, tc.why)
 				}
@@ -453,7 +469,7 @@ func TestRefusals(t *testing.T) {
 func TestInbox(t *testing.T) {
 	d := start(t)
 	r := runCLI("", env, "inbox", "--limit", "5")
-	want := "t1  " + sent.Local().Format("2006-01-02 15:04") + "  host1/alice → host2/bob  queued  hello…\n"
+	want := "t1  " + sent.Local().Format("2006-01-02 15:04") + "  host1/alice → host2/bob  queued, message m1  hello…\n"
 	if r.code != 0 || r.stdout != want {
 		t.Fatalf("inbox = %d %q, want %q", r.code, r.stdout, want)
 	}

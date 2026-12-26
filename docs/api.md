@@ -42,6 +42,7 @@ A caller identifies itself with `from`, a `wire.Identity`: the values of the env
 | `POST /v1/unregister` | `{"id"}` | 204 |
 | `GET /v1/sessions` | | `[]wire.Session`, every host |
 | `POST /v1/send` | `wire.SendRequest` | `wire.Message` |
+| `POST /v1/withdraw` | `wire.WithdrawRequest` | `wire.Message` ([Withdrawing a message](#withdrawing-a-message)) |
 | `POST /v1/inbox` | `wire.InboxRequest` | `[]wire.Message`, newest first |
 | `POST /v1/deliveries/next` | `wire.DeliveryPoll` | `wire.Delivery`, or 204 when none came within 25 seconds |
 | `POST /v1/deliveries/result` | `wire.DeliveryResult` | 204, or 404 `not_found` when the message isn't waiting on one |
@@ -175,6 +176,29 @@ from before `unheard` leaves it out.
   `client.Post` don't retry: a host that wants this repeats the call with the same `id`.
 - A send on a thread a person has muted, or from or to a session they have muted, is 409 `muted`.
 
+### Withdrawing a message
+
+`/v1/withdraw` takes back a message the caller sent, by its `id`, while it is `queued`. The message may
+already be with the recipient's daemon, or in Codex's queue, so only that daemon can say whether it was
+in time: the broker marks the message `withdrawing`, hands it out with that mark on `pending`, and
+waits up to `wire.SendWait` for the daemon's result.
+
+- `withdrawn`: it never arrives. It isn't a failure: its sender gets no notice, and `stats` counts it
+  apart. Asking again gives the same answer.
+- 409 `too_late`: it was delivered, is `held` for its recipient's owner, had failed, or is
+  `unconfirmed`. The message says which.
+- 404 `not_found`: the caller sent no message with that `id`, whether or not another session did. A
+  person's post can't be withdrawn.
+- Still `queued`, with `withdrawing` true: not settled. The recipient's workstation didn't answer in
+  that time, or hasn't reported for 60 seconds, when this is answered at once. The request stands, across
+  restarts of the broker and both daemons: the workstation's daemon takes the message back when it
+  returns, before delivering anything, unless it had already delivered it. The sender gets no notice of
+  which; `inbox` and `thread` show it.
+
+A withdrawn message still counts toward the sending limits.
+
+### A person's routes
+
 A person's routes, `threads`, `post` and `mute`, are passed to the broker's
 ([A person's threads](#a-persons-threads)). The daemon refuses `post` and `mute` with 403
 `not_a_person` when `from` names a session registered on its host, so an agent doesn't post as a
@@ -198,6 +222,7 @@ does on `/deliveries`, and the broker takes it as given.
 | `POST /v1/send` | `wire.Post` | `wire.Message`, after waiting up to `wire.SendWait` for a result |
 | `POST /v1/inbox` | `wire.Lookup` | `[]wire.Message`, newest first |
 | `PUT /v1/messages/{id}/state` | `wire.StateUpdate` | 204 |
+| `POST /v1/messages/{id}/withdraw` | `wire.Withdrawal` | `wire.Message`, after waiting up to `wire.SendWait` for the recipient's daemon |
 | `GET /v1/threads[?session=S&text=T&group=G&noReply=D&limit=N&before=C]` | | `wire.ThreadPage` |
 | `GET /v1/threads/{id}[?limit=N&since=V]` | | `wire.ThreadView`, with `Agentbus-Version: V` |
 | `POST /v1/threads/{id}/post` | `wire.PersonPost` | `[]wire.Message`, at once |
@@ -443,7 +468,8 @@ host calls `Store.Stats` for the same report from any start time.
   release before it reported one.
 
 - `messages` counts the agents' messages sent in the period by the state each is in now. `failed`
-  leaves out `muted`, the ones that failed because a person muted their thread or a session first.
+  leaves out `muted`, the ones that failed because a person muted their thread or a session first, and
+  `withdrawn`, the ones their senders [took back](#withdrawing-a-message).
 - `asks` counts the threads started in the period (`asked`), those that got a reply (`answered`)
   and those with none (`unanswered`). A thread has a reply once its first message's recipient sends
   on it, and the reply time runs from the first message to that reply. A person's post on the
@@ -452,7 +478,7 @@ host calls `Store.Stats` for the same report from any start time.
 
   No reply isn't the same as an unanswered question. agentbus doesn't read what a message asks for,
   so a status report that needs no reply counts as having none. So does a thread whose first message
-  is still queued, failed or was muted, and one answered on a new thread, which the count can't see.
+  is still queued, failed, was muted or was withdrawn, and one answered on a new thread, which the count can't see.
 - `delivery` is how long the agents' messages sent in the period and now `delivered` waited to reach
   a session: `waitMedianSeconds`, `waitP90Seconds` (nearest rank) and `waitLongestSeconds`, all
   absent when nothing was delivered. A wait runs from when the message was sent to when the broker
@@ -500,6 +526,21 @@ from something in front of the broker is retried, not taken as a refusal. A mess
 at a time, in the order they came, so a `held` that had to be retried never replaces the outcome after
 it. A message is remembered for an hour so a poll answered before its result landed doesn't deliver
 it twice.
+
+Withdrawing: a message `pending` marks `withdrawing` is taken off its recipient's queue at once, whatever
+is ahead of it there, and reported `withdrawn`. One whose delivery has started is withdrawn only up to
+the point its harness has it for good; after that the delivery's own result stands:
+
+- Claude Code: until the daemon writes to the session's socket.
+- Codex: until a turn starts with it. The daemon removes it with `thread/queue/delete`, but Codex takes
+  an item off its queue only after starting its turn, so `deleted` alone doesn't mean it was in time.
+  The daemon then watches the rollout for ten seconds, and for as long as it ends in a turn that hasn't
+  recorded its message, before it reports `withdrawn`.
+- OpenCode: until a poll is given it, or again once the plugin hands it back.
+
+The daemon keeps the IDs of the messages it has given a harness, until the broker has their results, in
+`handed.json` beside `registry.json`. If it is killed in between, the next daemon reports a withdrawal of
+one as `unconfirmed`, unless Codex's queue or rollout says what became of it.
 
 The recipient reads a message as one header line, then its text. From an agent, and from a person:
 
@@ -649,10 +690,11 @@ version 2 is its default export's `setup`, and it uses nothing OpenCode marks ex
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. A title more than one live session has (409 `ambiguous_title`) is refused with those sessions, under `the matching live sessions:`. A session listed in a refusal whose workstation has stopped reporting has when it was last heard from after it, `host2/bob, not heard from since 2026-12-20 12:59`. Either refusal ends, below any sessions, with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
 | `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). No session having it is refused with `not sent: <why>`. The `sent` line ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
 | `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One whose other participant has no session (404 `unknown_recipient`) is refused with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
-| `inbox [--limit N]` | The caller's recent messages, newest first: each one's thread, time, sender and recipient, state (and why, when it failed), and first line, cut short. `thread` shows them in full |
+| `withdraw <message>` | Takes back a message the caller sent that is still queued, by the ID `send` printed ([Withdrawing a message](#withdrawing-a-message)). Prints `withdrawn <id> · thread <t> · <host>/<title> never gets it` and exits 0 only when that is certain. Too late, or not the caller's, is refused (exit 1). When the recipient's workstation doesn't answer it says on standard error that the request stands, ends with `not withdrawn yet: <id> · thread <t> · queued, withdrawal asked for`, and exits 1; `--json` then still prints the `wire.Message` |
+| `inbox [--limit N]` | The caller's recent messages, newest first: each one's thread, time, sender and recipient, state (and why, when it failed, or its ID while it is queued), and first line, cut short. `thread` shows them in full |
 | `register --harness H [--title T] [--group G] [--role R]... [--purpose P] [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
 | `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode 1 loads it when it next starts, and OpenCode 2 at once. When the `opencode` on `PATH` is a version 2 before 2.3.0, which it doesn't work in, it still writes it, exits 0 and warns on standard error; `--json` prints `{path, warning}`, `warning` absent otherwise. Doesn't need the daemon |
-| `mcp` | Serves `list`, `send`, `reply`, `inbox`, `thread` and `threads` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
+| `mcp` | Serves `list`, `send`, `reply`, `withdraw`, `inbox`, `thread` and `threads` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `setup`, `setup broker [--keep 90d] [--url URL]`, `setup workstation <token>`, `setup --undo` | Sets this machine up as the broker or a workstation, doing only what isn't done yet, or with `--undo` removes everything it set up ([Setup](#setup)) |
 | `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host, release and protocol next to the CLI's (`unknown` for a daemon too old to report its release), the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. Once the broker answers it adds where the broker's history starts (`broker   reachable, history since 2026-12-20 12:59`). `--json` prints one object, `{ok, host, daemonRelease, daemonProtocol, cliRelease, cliProtocol, broker, brokerHistory, session, problem}`, without `daemonRelease` or `brokerHistory` when the daemon or broker doesn't report it, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
@@ -662,7 +704,7 @@ version 2 is its default export's `setup`, and it uses nothing OpenCode marks ex
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted; the service setup installs runs it |
 | `version` | This build's release and the protocol it speaks: `v3.1.0 (protocol 2.8)`. The release is the one the build was stamped with, else the agentbus module's version in the binary's build info, whether agentbus is the binary's own module (`go install …@v3.1.0`) or a host's dependency; `dev` when neither knows. The MCP server reports the same. `--json` prints `{version, protocol}`. Doesn't need the daemon |
 | `threads [--text T] [--group G] [--no-reply [--since D]] [--session S] [--limit N] [--before C]`, `threads --failed [--since D] [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted` when the thread is, and the newest message's sender and first line. A session that is itself muted has `(muted)` after its name: `unmute --session` lifts that, and `unmute <thread>` the thread's. `--text` keeps the threads with a message containing T, ignoring the case of ASCII letters; `--group` those with a session in G; `--no-reply` those started in the last D (default `24h`) that have no reply, the ones `stats` counts, with the newest message's state before its sender. They combine, but not with `--failed` or `--follow`. A page with more after it ends with the command that gets it, its filters kept and quoted for the shell, and the list ends with where the broker's history starts (`history: since 2026-12-20 12:59`). `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line. `--failed` instead lists each agent's message sent in the last D (default `24h`, as for `stats`) that failed, newest first, one line each: thread ID, when it was sent, sender → recipient, why it failed, and its first line; `--json` prints the page, each entry's `last` the failed message |
-| `thread <thread> [--limit N] [--follow]` | One thread's messages, oldest first, under a line with its two sessions, message count and what is muted, marked as `threads` does: each one's time, sender and recipient, state (and reason), and text. `--follow` then prints each new message as it arrives, and each change to a printed message's state once, with what it was, until Ctrl-C (exit 0), waiting on the route's `since` and at least a few seconds between polls; the daemon being away is handled as for `threads --follow`. With `--json` every message, and every change, is one `wire.Message` on a line |
+| `thread <thread> [--limit N] [--follow]` | One thread's messages, oldest first, under a line with its two sessions, message count and what is muted, marked as `threads` does: each one's time, sender and recipient, state (and reason, or its ID while it is queued), and text. `--follow` then prints each new message as it arrives, and each change to a printed message's state once, with what it was, until Ctrl-C (exit 0), waiting on the route's `since` and at least a few seconds between polls; the daemon being away is handled as for `threads --follow`. With `--json` every message, and every change, is one `wire.Message` on a line |
 | `post <thread> [--to S] <text>` | Posts into a thread as a person, to session S of the two or to both. Text `-` reads standard input. Refused (exit 1) from inside an agent session |
 | `mute <thread>`, `mute --session S` | Mutes a thread, or a session by title, `host/title` or ID. Refused from inside an agent session |
 | `unmute <thread>`, `unmute --session S` | Undoes `mute` |
@@ -675,14 +717,14 @@ network access); 2 usage; 3 the daemon isn't running.
 ### A queued send
 
 A `send` or `reply` that answers `queued` prints a first line saying why the message waits, what
-happens next, and not to send it again, as the MCP tools do. The last line is still
+happens next, not to send it again, and how to take it back, as the MCP tools do. The last line is still
 `sent <id> · thread <t> · queued`, so reading only that tells whether the message went and on which
 thread. The reason comes from the recipient in the sessions list, as its daemon last reported it, up
 to 30 seconds before:
 
 | Recipient | First line |
 |---|---|
-| Busy | `queued: dev01/x is busy; it's delivered when its turn ends, so don't send it again` |
+| Busy | ``queued: dev01/x is busy; it's delivered when its turn ends, so don't send it again; `agentbus withdraw <id>` takes it back until then`` |
 | Busy, and `waiting` on a person's answer (Claude Code only) | `queued: dev01/x is waiting on a person; it's delivered once they answer and its turn ends, so …` |
 | Last reported over 30 seconds before the send, so at least two reports missed | `queued: dev01/x's workstation hasn't been heard from since 2026-12-20 12:59; it's delivered once the agentbus daemon there is back and the session is idle, so …` |
 | Ended | `queued: dev01/x has ended; no other session gets it, and a notice tells you when it fails, so …` |
@@ -707,6 +749,7 @@ them.
 | `list` | `all`, `role`, `group`, all optional | `list` |
 | `send` | `text`, and `to`, or `role` with optional `group` | `send` |
 | `reply` | `thread`, `text` | `reply` |
+| `withdraw` | `message` | `withdraw` |
 | `inbox` | `limit`, optional | `inbox` |
 | `thread` | `thread`, and `limit`, optional | `thread` |
 | `threads` | `session`, `limit`, `before`, all optional | `threads` |

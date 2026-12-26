@@ -61,12 +61,13 @@ Commands:
   send --role R [--group G] <text|->
                            start a thread with the session that has role R
   reply <thread> <text|->  reply on a thread
+  withdraw <message>       take back a message you sent that hasn't been delivered yet
   inbox [--limit N]        this session's recent messages and their states
   register --harness H     register this session (hooks run it)
   hook claude|codex        what setup's hooks run: register the session and print the instructions
   opencode install         install the OpenCode plugin
-  mcp                      serve list, send, reply, inbox, thread and threads as
-                           MCP tools over stdio
+  mcp                      serve list, send, reply, withdraw, inbox, thread and
+                           threads as MCP tools over stdio
   status                   whether this session can send and receive, and if not, what to fix
   stats [--since 24h]      how many messages were sent and delivered, how many threads got a
                            reply, and how fast
@@ -132,6 +133,7 @@ var commands = map[string]func(*cli, []string) int{
 	"list":     (*cli).list,
 	"send":     func(c *cli, args []string) int { return c.send(args, false) },
 	"reply":    func(c *cli, args []string) int { return c.send(args, true) },
+	"withdraw": (*cli).withdraw,
 	"inbox":    (*cli).inbox,
 	"register": (*cli).register,
 	"opencode": (*cli).openCode,
@@ -425,7 +427,7 @@ func (c *cli) send(args []string, reply bool) int {
 		}
 		// The sent line goes last: agents often read only a command's last line.
 		if m.State == wire.StateQueued {
-			fmt.Fprintf(c.stdout, "queued: %s, so don't send it again\n", whyQueued(ctx, cl, m))
+			fmt.Fprintf(c.stdout, "queued: %s, so don't send it again; `agentbus withdraw %s` takes it back until then\n", whyQueued(ctx, cl, m), m.ID)
 		}
 		fmt.Fprintln(c.stdout, line)
 		return nil
@@ -668,7 +670,7 @@ func (c *cli) inbox(args []string) int {
 		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 		for _, m := range msgs {
 			fmt.Fprintf(tw, "%s\t%s\t%s/%s → %s/%s\t%s\t%s\n", m.Thread, m.Sent.Local().Format("2006-01-02 15:04"),
-				m.FromHost, m.FromTitle, m.ToHost, m.ToTitle, strings.Join(strings.Fields(state(m)), " "), preview(m.Text))
+				m.FromHost, m.FromTitle, m.ToHost, m.ToTitle, strings.Join(strings.Fields(listed(m)), " "), preview(m.Text))
 		}
 		return tw.Flush()
 	})

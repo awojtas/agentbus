@@ -244,13 +244,24 @@ func (c *cli) printHead(th wire.Thread) {
 
 func (c *cli) printMessage(m wire.Message) {
 	fmt.Fprintf(c.stdout, "\n%s  %s → %s/%s  %s\n", m.Sent.Local().Format("2006-01-02 15:04"), from(m, true),
-		m.ToHost, m.ToTitle, state(m))
+		m.ToHost, m.ToTitle, listed(m))
 	for _, line := range strings.Split(m.Text, "\n") {
 		fmt.Fprintln(c.stdout, "  "+line)
 	}
 }
 
+// listed is state, with a queued message's ID, which is what withdraw takes.
+func listed(m wire.Message) string {
+	if m.State == wire.StateQueued {
+		return state(m) + ", message " + m.ID
+	}
+	return state(m)
+}
+
 func state(m wire.Message) string {
+	if m.Withdrawing {
+		return string(m.State) + ", withdrawal asked for"
+	}
 	if m.Reason != "" {
 		return string(m.State) + ": " + m.Reason
 	}

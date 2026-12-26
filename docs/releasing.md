@@ -18,13 +18,14 @@ For Codex, on Linux, it checks that:
 
 - `codex --no-daemon` starts, and the hooks `agentbus setup` writes register the session with its own title, group and roles;
 - a message queued behind a running turn is rewritten with its age, then delivered once;
-- a message for a session that has ended is taken back off Codex's queue.
+- a message for a session that has ended is taken back off Codex's queue;
+- a message its sender withdraws behind a running turn never reaches Codex's model.
 
 For Claude Code, on Linux, it checks that:
 
 - the hook `agentbus setup` writes registers the session with its own title, group and roles;
 - Claude Code's record of the session, `sessions/<pid>.json`, shows it busy in a turn and idle after one;
-- a message waits for a busy session, is delivered once its turn ends, and is delivered to an idle one;
+- a message waits for a busy session, is delivered once its turn ends, and is delivered to an idle one, and one withdrawn while it waits never arrives;
 - a message Claude Code holds for its person shows `held`, then `delivered` once approved or `failed` once denied.
 
 It runs on GitHub's runners with no sign-in and no secrets: the model is a stub on localhost (`internal/newest`), so nothing here says how a real model reads a message. Claude Code runs a turn against it with a placeholder token, and with its nonessential traffic off, so a change Anthropic switches on remotely isn't covered. Neither harness is covered on Windows.

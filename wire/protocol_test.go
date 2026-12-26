@@ -30,6 +30,8 @@ var requests = map[string]any{
 	"Report":            wire.Report{},
 	"Post":              wire.Post{},
 	"Lookup":            wire.Lookup{},
+	"WithdrawRequest":   wire.WithdrawRequest{},
+	"Withdrawal":        wire.Withdrawal{},
 	"StateUpdate":       wire.StateUpdate{},
 	"DeliveryPoll":      wire.DeliveryPoll{},
 	"DeliveryResult":    wire.DeliveryResult{},

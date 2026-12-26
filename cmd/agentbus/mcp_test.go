@@ -100,7 +100,7 @@ func TestMCPToolsAreTheCLIs(t *testing.T) {
 		`{"name":"reply","arguments":{"thread":"t9","text":"ok"}}`,
 		`{"name":"inbox","arguments":{"limit":5}}`,
 	)
-	if !slices.Equal(names, []string{"list", "send", "reply", "inbox", "thread", "threads"}) {
+	if !slices.Equal(names, []string{"list", "send", "reply", "withdraw", "inbox", "thread", "threads"}) {
 		t.Fatalf("tools = %q", names)
 	}
 	for i, r := range res {
@@ -312,13 +312,13 @@ func TestMCPQueuedSaysWhy(t *testing.T) {
 		`{"name":"send","arguments":{"role":"ci-engineer","text":"hi"}}`,
 		`{"name":"reply","arguments":{"thread":"t9","text":"ok"}}`,
 	)
-	const why = "queued: host2/bob is waiting on a person; it's delivered once they answer and its turn ends, so don't send it again\nsent "
+	const why = "queued: host2/bob is waiting on a person; it's delivered once they answer and its turn ends, so don't send it again; `agentbus withdraw "
 	for i, last := range []string{" · thread t1 · queued · to host2/bob\n", " · thread t9 · queued\n"} {
 		if r := res[i]; r.isError || !strings.HasPrefix(r.text, why) || !strings.HasSuffix(r.text, last) {
 			t.Errorf("call %d = %+v", i, r)
 		}
 	}
-	if got := initializeInstructions(t); !strings.Contains(got, "A queued message arrives once its recipient can take it, so don't send it again.") {
+	if got := initializeInstructions(t); !strings.Contains(got, "A queued message arrives once its recipient can take it, so don't send it again; if it stops being true first, withdraw takes it back.") {
 		t.Errorf("instructions = %q", got)
 	}
 }
