@@ -724,7 +724,7 @@ to 30 seconds before:
 
 | Recipient | First line |
 |---|---|
-| Busy | `queued: dev01/x is busy; it's delivered when its turn ends, so don't send it again; … takes it back until then` |
+| Busy | ``queued: dev01/x is busy; it's delivered when its turn ends, so don't send it again; `agentbus withdraw <id>` takes it back until then`` |
 | Busy, and `waiting` on a person's answer (Claude Code only) | `queued: dev01/x is waiting on a person; it's delivered once they answer and its turn ends, so …` |
 | Last reported over 30 seconds before the send, so at least two reports missed | `queued: dev01/x's workstation hasn't been heard from since 2026-12-20 12:59; it's delivered once the agentbus daemon there is back and the session is idle, so …` |
 | Ended | `queued: dev01/x has ended; no other session gets it, and a notice tells you when it fails, so …` |
