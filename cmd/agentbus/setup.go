@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -66,7 +67,7 @@ func (c *cli) setupCmd(args []string) int {
 	return c.setupMachine(role, token, *host, brokerChoices{URL: *pubURL, Keep: keepSet})
 }
 
-func (c *cli) printSteps(steps []setup.Step, undo bool, warning string) {
+func (c *cli) printSteps(steps []setup.Step, undo bool, pathWarning, openCodeWarning string) {
 	if len(steps) == 0 {
 		fmt.Fprintln(c.stdout, "Found no Claude Code, Codex or OpenCode on this workstation.")
 		return
@@ -87,14 +88,40 @@ func (c *cli) printSteps(steps []setup.Step, undo bool, warning string) {
 		fmt.Fprintln(c.stdout, "\nSessions running now keep what they loaded until they restart.")
 		return
 	}
-	if warning != "" {
-		fmt.Fprintf(c.stdout, "\nWarning: %s\n", warning)
-	} else {
-		fmt.Fprintln(c.stdout, "\nSessions started from now on register themselves; restart the ones running now.")
+	if pathWarning != "" {
+		fmt.Fprintf(c.stdout, "\nWarning: %s\n", pathWarning)
+	} else if whose := registering(steps, openCodeWarning != ""); whose != "" {
+		fmt.Fprintf(c.stdout, "\n%s; restart the ones running now.\n", whose)
+	}
+	if openCodeWarning != "" {
+		fmt.Fprintf(c.stdout, "\nWarning: %s\n", openCodeWarning)
 	}
 	if codexHooks {
 		fmt.Fprintln(c.stdout, `Codex asks you to review the new hooks when it next starts: choose "Trust all and continue".`)
 	}
+}
+
+// registering says whose sessions register themselves after setup, and is empty when none will.
+func registering(steps []setup.Step, notOpenCode bool) string {
+	const promise = "essions started from now on register themselves"
+	var others []string
+	unread := false
+	for _, s := range steps {
+		if s.Harness == "OpenCode" {
+			unread = s.Version == ""
+		} else if !slices.Contains(others, s.Harness) {
+			others = append(others, s.Harness)
+		}
+	}
+	switch {
+	case notOpenCode && len(others) == 0:
+		return ""
+	case notOpenCode:
+		return strings.Join(others, " and ") + " s" + promise
+	case unread:
+		return "S" + promise + ", OpenCode's only in version 1"
+	}
+	return "S" + promise
 }
 
 // hookInput is what Claude Code and Codex pass a hook on standard input.

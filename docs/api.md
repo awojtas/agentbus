@@ -558,7 +558,10 @@ fails with "the session has ended", so it can't surface when the thread is next 
 session's status is read from the end of its rollout: busy after a `task_started` event, idle after
 `task_complete` or `turn_aborted`.
 
-OpenCode (V1): agentbus's plugin, installed by `agentbus opencode install`, delivers. OpenCode loads
+OpenCode: only version 1 works. Version 2 refuses the plugin ("Plugin must export a default
+definition with an id and an effect or setup function", in its log), so its sessions aren't listed and
+can't be messaged, and [setup](#setup) and `opencode install` say so. In version 1, agentbus's plugin,
+installed by `agentbus opencode install`, delivers. OpenCode loads
 it once per process, and one process holds several sessions, so the plugin learns them from events:
 it registers each top-level session as OpenCode reports it, under `AGENTBUS_TITLE` when it is set
 where OpenCode was started, otherwise the name of the session's folder, and unregisters a deleted
@@ -592,7 +595,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One whose other participant has no session (404 `unknown_recipient`) is refused with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
 | `inbox [--limit N]` | The caller's recent messages, newest first: each one's thread, time, sender and recipient, state (and why, when it failed), and first line, cut short. `thread` shows them in full |
 | `register --harness H [--title T] [--group G] [--role R]... [--purpose P] [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
-| `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. Doesn't need the daemon |
+| `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. When the `opencode` on `PATH` is version 2 or later, which doesn't load it, it still writes it, exits 0 and warns on standard error; `--json` prints `{path, warning}`, `warning` absent otherwise. Doesn't need the daemon |
 | `mcp` | Serves `list`, `send`, `reply`, `inbox`, `thread` and `threads` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `setup`, `setup broker [--keep 90d] [--url URL]`, `setup workstation <token>`, `setup --undo` | Sets this machine up as the broker or a workstation, doing only what isn't done yet, or with `--undo` removes everything it set up ([Setup](#setup)) |
 | `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
@@ -698,7 +701,7 @@ which. Each step is skipped when it is already done:
 A broker's setup runs the broker with `--keep` when it is given one, and ends with the token for
 workstations, `https://<this machine's name>:7300` unless `--url` says otherwise. It keeps `--keep`
 and `--url` in `broker-setup.json` in the configuration folder, so a later setup without them uses
-them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses, warning, logout}`.
+them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses, warning, openCodeWarning, logout}`.
 Going back to the default retention takes `--keep 90d`.
 
 `--undo` removes the harnesses' set-up, both services and the join. It keeps the `broker` folder,
@@ -730,12 +733,18 @@ already set up, and prints what it did to each item: `added`, `unchanged`, `skip
 |---|---|
 | Claude Code | A `SessionStart` hook, `agentbus hook claude`, in `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`; the [MCP server](#mcp-server), through `claude mcp add` |
 | Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, replacing the rule an earlier release's setup wrote; a file setup didn't write, or one changed since, is left alone, and `skipped` when it lacks the current rule; the MCP server's table in `config.toml` there |
-| OpenCode | The plugin, as `opencode install` writes it, which also gives agents [the instructions](#daemon) |
+| OpenCode 1 | The plugin, as `opencode install` writes it, which also gives agents [the instructions](#daemon) |
 
 The Claude Code and Codex hooks run plain `agentbus`. When either harness is there and `agentbus`
 isn't on the `PATH` setup itself has, setup warns that their sessions may not register, and gives the
 folder and the command that adds it; `--json` has the same text in `warning`, absent otherwise. It is
 only a warning, and exits 0: a harness started elsewhere can have another `PATH`.
+
+Setup asks the `opencode` on `PATH` its version, which `--json` gives as `version` on OpenCode's item.
+When it is version 2 or later, setup still installs the plugin, but warns that OpenCode's sessions
+can't be reached and why, and exits 0; `--json` has the same text in `openCodeWarning`, absent
+otherwise. When it can't read the version it warns of nothing, and says that OpenCode's sessions
+register only in version 1.
 
 On Linux, when `loginctl` says lingering is off for the user, setup ends with a warning naming the
 services on this machine that stop when they log out, and the `sudo loginctl enable-linger` command

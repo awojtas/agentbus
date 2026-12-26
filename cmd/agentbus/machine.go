@@ -17,6 +17,7 @@ import (
 	"github.com/awojtas/agentbus/v3/broker"
 	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
+	"github.com/awojtas/agentbus/v3/internal/opencode"
 	"github.com/awojtas/agentbus/v3/internal/setup"
 	"github.com/awojtas/agentbus/v3/internal/standalone"
 	"github.com/awojtas/agentbus/v3/wire"
@@ -60,7 +61,10 @@ type setupReport struct {
 	Token   string       `json:"token,omitempty"`
 	Harness []setup.Step `json:"harnesses"`
 	Warning string       `json:"warning,omitempty"`
-	Logout  string       `json:"logout,omitempty"`
+	// OpenCodeWarning is why OpenCode's sessions can't be reached, when its version doesn't load the
+	// plugin.
+	OpenCodeWarning string `json:"openCodeWarning,omitempty"`
+	Logout          string `json:"logout,omitempty"`
 }
 
 const (
@@ -201,6 +205,11 @@ func (c *cli) finish(r setupReport) int {
 	var werr error
 	r.Warning, werr = setup.PathWarning(steps)
 	err = errors.Join(err, werr)
+	for _, s := range steps {
+		if s.Harness == "OpenCode" {
+			r.OpenCodeWarning = opencode.VersionWarning(s.Version)
+		}
+	}
 	if r.Joined != "" {
 		r.Logout = logoutWarning()
 	}
@@ -215,7 +224,7 @@ func (c *cli) finish(r setupReport) int {
 		if r.Joined != "" {
 			fmt.Fprintf(c.stdout, "join: %s, %s as %s\ndaemon: %s\n", r.Joined, r.URL, r.Host, r.Daemon)
 		}
-		c.printSteps(steps, false, r.Warning)
+		c.printSteps(steps, false, r.Warning, r.OpenCodeWarning)
 		if r.Token != "" {
 			fmt.Fprintf(c.stdout, "\nOn each workstation, run this (the token is a password: anyone holding it can read and send messages):\n\n  agentbus setup workstation %s\n", r.Token)
 		}
@@ -319,7 +328,7 @@ func (c *cli) setupUndo() int {
 			return c.refuse("setup", perr)
 		}
 	} else {
-		c.printSteps(steps, true, "")
+		c.printSteps(steps, true, "", "")
 		fmt.Fprintln(c.stdout, "Stopped and removed the daemon and broker services, if they were installed, and left the broker.")
 	}
 	var kept string

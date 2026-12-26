@@ -34,8 +34,9 @@ func newHome(t *testing.T, programs ...string) *home {
 	t.Setenv("CLAUDE_CONFIG_DIR", h.claude)
 	t.Setenv("CODEX_HOME", h.codex)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
-	oldLook, oldRun := lookPath, run
-	t.Cleanup(func() { lookPath, run = oldLook, oldRun })
+	oldLook, oldRun, oldVersion := lookPath, run, openCodeVersion
+	t.Cleanup(func() { lookPath, run, openCodeVersion = oldLook, oldRun, oldVersion })
+	openCodeVersion = func() string { return "1.19.6" }
 	lookPath = func(name string) (string, error) {
 		if slices.Contains(programs, name) {
 			return "/usr/bin/" + name, nil

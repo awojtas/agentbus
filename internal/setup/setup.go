@@ -39,6 +39,8 @@ type Step struct {
 	Path    string `json:"path,omitempty"`
 	Result  Result `json:"result"`
 	Detail  string `json:"detail,omitempty"`
+	// Version is the harness's own, where Install reads it: OpenCode's, or empty when it can't.
+	Version string `json:"version,omitempty"`
 }
 
 // HookPrefix starts every hook command setup writes, which is how undo finds them.
@@ -65,10 +67,12 @@ const codexRule = marker + " It lets agents reach the daemon from Codex's sandbo
 // not one with anything added.
 var ownRule = regexp.MustCompile(`^` + regexp.QuoteMeta(marker) + `[^\n]*\nprefix_rule\(pattern=\["agentbus", \[[^\]\n]*\]\], decision="allow"\)\n$`)
 
-// lookPath and run find and run a CLI; tests replace them.
+// lookPath and run find and run a CLI, and openCodeVersion asks OpenCode its version; tests replace
+// them.
 var (
-	lookPath = exec.LookPath
-	run      = runCommand
+	lookPath        = exec.LookPath
+	run             = runCommand
+	openCodeVersion = opencode.Version
 )
 
 func runCommand(name string, args ...string) error {
@@ -144,6 +148,9 @@ func apply(install bool) ([]Step, error) {
 	// The plugin's folder is plugins/ in OpenCode's configuration folder.
 	if present(filepath.Dir(filepath.Dir(plugin)), "opencode") || exists(plugin) {
 		add("OpenCode", "plugin", plugin, func() (Result, string, error) { return openCodePlugin(plugin, install) })
+		if install {
+			steps[len(steps)-1].Version = openCodeVersion()
+		}
 	}
 	return steps, errors.Join(errs...)
 }
