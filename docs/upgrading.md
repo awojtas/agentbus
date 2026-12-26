@@ -66,7 +66,7 @@ which every server accepts.
    protocol the relay doesn't speak yet; the OpenCode plugin is still yours to reinstall.
    On its own, also run `agentbus setup` again on each workstation with Codex: only setup updates
    Codex's sandbox rule, which lets agents run the commands a release adds, such as `thread` and
-   `threads`. A host updates the rule file it writes itself.
+   `threads`. Its first run after an upgrade restarts the services once more, which loses nothing. A host updates the rule file it writes itself.
 4. **Check.** Run `agentbus status` in a session on each workstation; it ends on the session's name
    when it can send and receive.
 

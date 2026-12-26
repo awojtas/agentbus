@@ -175,7 +175,7 @@ func PathWarning(steps []Step) (string, error) {
 	}
 	dir := filepath.Dir(exe)
 	// The same commands as scripts/install.sh and install.ps1 give.
-	where, add, reload := "", `echo 'export PATH="`+dir+`:$PATH"' >>~/.profile`, "log in again"
+	where, add, reload := "", `echo 'export PATH="`+dir+`:$PATH"' >>~/`+loginProfile(), "log in again"
 	if runtime.GOOS == "windows" {
 		where = " in PowerShell"
 		add = `[Environment]::SetEnvironmentVariable('Path', "` + dir + `;" + [Environment]::GetEnvironmentVariable('Path', 'User'), 'User')`
@@ -183,6 +183,19 @@ func PathWarning(steps []Step) (string, error) {
 	}
 	return fmt.Sprintf("agentbus isn't on this shell's PATH, so Claude Code and Codex sessions may not register: their hooks run it by name. Add its folder, %s, to PATH%s:\n\n  %s\n\nThen %s and restart your sessions.",
 		dir, where, add, reload), nil
+}
+
+// loginProfile is the file in the home folder a login shell reads: for bash, only the first of these
+// that exists.
+func loginProfile() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		for _, f := range []string{".bash_profile", ".bash_login"} {
+			if exists(filepath.Join(home, f)) {
+				return f
+			}
+		}
+	}
+	return ".profile"
 }
 
 func envOr(key, fallback string) string {

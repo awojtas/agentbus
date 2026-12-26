@@ -58,6 +58,7 @@ jobs:
 
   new-machine:
     needs: first-machine
+    if: ${{ !cancelled() }} # the broker is moved out before the first machine's last checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

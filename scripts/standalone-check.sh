@@ -207,8 +207,9 @@ step_machine() {
 END
 		cp .claude/settings.json .codex/hooks.json
 		printf "model = \"gpt\"\n" >.codex/config.toml'
-	as hub 'cat .bash_profile' >&2
-	as hub 'rm .bash_profile'; as desk 'rm .bash_profile' # TEMPORARY
+	# GitHub's image gives new users a ~/.bash_profile, which hides ~/.profile from bash, as some
+	# tools' installers do. hub keeps it, and desk is a plain Ubuntu user.
+	as desk 'rm .bash_profile'
 	for user in hub desk; do files "$user" >"$state/files-$user"; done
 }
 
@@ -223,6 +224,8 @@ step_install() {
 	else
 		follow "$1" README.md "$install" | tee "$state/install.out" >&2
 	fi
+	sudo install -m 644 "$repo/scripts/install.sh" /tmp/tree-install.sh # TEMPORARY
+	as "$1" "AGENTBUS_VERSION=${2:-} sh /tmp/tree-install.sh" | tee "$state/install.out" >&2 # TEMPORARY
 	# What it says to do when its folder isn't on PATH.
 	cmd=$(sed -n "s/^  \(echo 'export PATH=.*\)/\1/p" "$state/install.out")
 	if [ -n "$cmd" ]; then
@@ -328,8 +331,9 @@ step_restore_here() {
 # move-out: takes the broker off this machine, as "Moving the broker" says, leaving its files in
 # $moved.
 step_move_out() {
-	as hub 'pkill -x claude'
-	as desk 'pkill -x claude'
+	as hub 'pkill -u "$USER" -x claude'
+	as desk 'pkill -u "$USER" -x claude'
+	for u in hub desk; do sudo rm /home/$u/.local/bin/agentbus; (cd "$repo" && go build -o "$state/ab" ./cmd/agentbus); sudo install -o $u -m 755 "$state/ab" /home/$u/.local/bin/agentbus; done # TEMPORARY
 	follow hub docs/api.md 'agentbus setup --undo' | tee "$state/undo-hub" >&2
 	follow hub docs/api.md 'agentbus broker backup broker-copy.db' >&2
 	as hub 'cat broker-copy.db' >"$moved/broker-copy.db"
@@ -342,7 +346,7 @@ step_move_out() {
 undone() {
 	as "$1" '! systemctl --user list-unit-files "agentbus*" --no-legend | grep . &&
 		! pgrep -u "$USER" -x agentbus' >&2 || fail "$1 still has agentbus services"
-	files "$1" | diff "$state/files-$1" - | sed -n 's/^[<>] [0-9a-f]*  //p' | sort -u
+	files "$1" | { diff "$state/files-$1" - || true; } | sed -n 's/^[<>] [0-9a-f]*  //p' | sort -u
 }
 
 step_undo() {
