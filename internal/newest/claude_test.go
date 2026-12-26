@@ -129,7 +129,7 @@ func (w *world) answer(t *testing.T, ui *tui, label string) {
 		switch screen := ui.screen(); {
 		case !strings.Contains(screen, label):
 			return true
-		case strings.Contains(screen, "❯ "+label):
+		case strings.Contains(screen, "❯ "+label), strings.Contains(screen, "> "+label): // Windows has the second
 			ui.press(t, "Enter")
 		default:
 			ui.press(t, "Down")

@@ -601,16 +601,19 @@ the answer `held`, and a later receipt updates it; no receipt means delivered. T
 is a UUID derived from its ID, since Claude Code leaves any other kind of ID out of its receipts.
 
 On native Windows both sockets are named pipes, `\\.\pipe\LOCAL\cc-msg-<32 hex digits>`, and three
-things differ (seen with Claude Code 2.1.357):
+things differ (seen with Claude Code 2.1.357 and 2.1.358):
 
-- Claude Code checks the token. `CLAUDE_CODE_MESSAGING_TOKEN` is one it accepts, though not the
-  `peerToken` in the session's key file, which it accepts too. It closes the pipe on any other, which
-  fails the message.
+- Claude Code checks the token, and closes the pipe on one it doesn't know, which fails the message.
+  The daemon sends the `peerToken` from the session's key file,
+  `sessions/<pid>.<SHA-256 of the lower-cased pipe name>.key`, and fails the message if it can't read
+  it. Claude Code also accepts the session's `CLAUDE_CODE_MESSAGING_TOKEN`, but takes a message sent
+  with it as the session's own, so a session that bypasses permission prompts would run it instead of
+  holding it for its person.
 - It leaves the pipe open after reading a message, so the daemon doesn't wait for it to close.
 - It sends receipts only to a pipe with a key file, so the daemon keeps one for its own in Claude
-  Code's `sessions` folder, `<its pid>.<SHA-256 of the lower-cased pipe name>.key`, and removes it when
-  it stops. Claude Code clears one a killed daemon left. If the daemon can't write it, messages still
-  arrive but a held one shows as delivered.
+  Code's `sessions` folder, named the same way, and removes it when it stops. Claude Code clears one
+  a killed daemon left. If the daemon can't write it, messages still arrive but a held one shows as
+  delivered.
 
 Codex: the daemon starts its own `codex app-server` (embedded, with hooks and notify off) and calls
 `thread/queue/add`. Codex keeps the queue on disk and starts a turn with the message once the

@@ -261,7 +261,7 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 	case r := <-ch:
 		return receiptState(r)
 	case <-refused:
-		return wire.StateFailed, "Claude Code refused the message: the session has ended, or registered with a token it doesn't accept"
+		return wire.StateFailed, "Claude Code refused the message: the session has ended, or doesn't accept the token agentbus has for it"
 	case <-t.C:
 		return wire.StateDelivered, ""
 	case <-ctx.Done():
@@ -280,6 +280,13 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 // refused is then closed.
 func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refused <-chan struct{}, wrote bool, err error) {
 	c.vouch()
+	token := h.ClaudeToken
+	if cc.IsPipe(h.ClaudeSocket) {
+		// Never the session's own token instead, which would skip its person's approval.
+		if token, err = cc.PeerToken(c.dir, h.ClaudeSocket, h.PID); err != nil {
+			return nil, false, fmt.Errorf("can't read the session's key: %w", err)
+		}
+	}
 	dctx, cancel := context.WithTimeout(ctx, claudeDial)
 	defer cancel()
 	conn, err := cc.Dial(dctx, h.ClaudeSocket)
@@ -293,7 +300,7 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refu
 		conn.Close()
 	}
 	from := "uds:" + c.receiptPath
-	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": h.ClaudeToken})
+	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": token})
 	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
 	content := fmt.Sprintf("<cross-session-message from=%s from-name=%s>\n%s\n</cross-session-message>",
 		attr(from), attr(sender(m)), escapeBody(frame(m, sentAt(m.Sent, time.Now()))))

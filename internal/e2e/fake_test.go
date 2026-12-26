@@ -74,6 +74,10 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
+	// A pipe has a key file, as this makes, and a socket file none.
+	if _, err := claude.Vouch(claudeDir, f.sock); err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		for {
 			conn, err := ln.Accept()
