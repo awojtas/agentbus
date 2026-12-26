@@ -1,0 +1,89 @@
+name: Standalone
+
+# Follows the README's standalone setup, and docs/api.md's backup and restore, on clean machines with
+# the latest published release. It tests what is released, not this tree, so it runs on a schedule
+# and by hand, and blocks no pull request or release. What it covers: docs/releasing.md.
+on:
+  schedule:
+    - cron: '17 18 * * 0' # Monday morning in New Zealand
+  workflow_dispatch:
+  push:
+    branches: [208-prove-standalone-setup]
+
+concurrency:
+  group: standalone-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Only GitHub's own runners: the steps create users and services on a machine nothing else uses.
+jobs:
+  first-machine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release tags, to pick an older one
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Two clean users, with systemd and lingering
+        run: scripts/standalone-check.sh machine
+      - name: Install an older release, set up, send and reply
+        run: scripts/standalone-check.sh setup
+      - name: Upgrade
+        run: scripts/standalone-check.sh upgrade
+      - name: Change the secret
+        run: scripts/standalone-check.sh secret
+      - name: Back up, and restore on the same machine
+        run: scripts/standalone-check.sh restore-here
+      - name: Undo and copy the broker's files, to move it
+        run: scripts/standalone-check.sh move-out
+      # It holds the broker's secret, which opens nothing once this machine is gone.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moved-broker
+          path: /tmp/standalone/moved
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - name: Undo left only what the README says
+        run: scripts/standalone-check.sh undo
+      - name: Set up again from what undo kept
+        run: scripts/standalone-check.sh put-back
+      - if: failure()
+        run: scripts/standalone-check.sh logs
+
+  new-machine:
+    needs: first-machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: moved-broker
+          path: /tmp/standalone/moved
+      - name: Two clean users, with systemd and lingering
+        run: scripts/standalone-check.sh machine
+      - name: Install, and restore the broker moved here
+        run: scripts/standalone-check.sh restore-new
+      - if: failure()
+        run: scripts/standalone-check.sh logs
+
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install from npm, set up and undo
+        run: scripts/standalone-check.sh npm

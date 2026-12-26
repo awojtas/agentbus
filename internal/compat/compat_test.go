@@ -3,10 +3,8 @@
 package compat
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
-	"net"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -21,6 +19,7 @@ import (
 	"time"
 
 	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/internal/fakeclaude"
 	"github.com/awojtas/agentbus/v3/wire"
 )
 
@@ -318,9 +317,7 @@ func shortDir(t *testing.T) string {
 	return d
 }
 
-// fakeClaude stands in for an idle Claude Code session run by this test's process: it keeps
-// sessions/<pid>.json and takes messages on its socket without sending a receipt, which Claude
-// Code does for a message it delivers at once.
+// fakeClaude is a stand-in Claude Code session run by this test's process.
 type fakeClaude struct {
 	sock string
 	got  chan string
@@ -329,48 +326,12 @@ type fakeClaude struct {
 func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 	t.Helper()
 	f := &fakeClaude{sock: filepath.Join(shortDir(t), "cc.sock"), got: make(chan string, 10)}
-	record := filepath.Join(claudeDir, "sessions", strconv.Itoa(os.Getpid())+".json")
-	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	data, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "status": "idle", "messagingSocketPath": f.sock})
-	if err := os.WriteFile(record, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	ln, err := net.Listen("unix", f.sock)
+	s, err := fakeclaude.Start(claudeDir, f.sock, func(content string) { f.got <- content })
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go f.serve(conn)
-		}
-	}()
+	t.Cleanup(func() { s.Close() })
 	return f
-}
-
-// serve reads the auth line and the message, and records the message's text.
-func (f *fakeClaude) serve(conn net.Conn) {
-	defer conn.Close()
-	sc := bufio.NewScanner(conn)
-	var content string
-	for sc.Scan() {
-		var line struct {
-			Type    string `json:"type"`
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		}
-		if json.Unmarshal(sc.Bytes(), &line) == nil && line.Type == "user" {
-			content = line.Message.Content
-		}
-	}
-	f.got <- content
 }
 
 func (f *fakeClaude) next(t *testing.T) string {
