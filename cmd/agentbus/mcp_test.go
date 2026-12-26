@@ -182,7 +182,7 @@ func TestMCPRefusals(t *testing.T) {
 		`{"name":"send","arguments":{"to":"carl","text":"hi"}}`,
 	)
 	want := []string{
-		"the matching live sessions:\n  host1/bob\n  host2/bob\nnot sent: more than one session is titled \"bob\"",
+		"the matching live sessions:\n  host1/bob\n  host2/bob, not heard from since " + brokerStart.Local().Format("2006-01-02 15:04") + "\nnot sent: more than one session is titled \"bob\"",
 		"no thread nope",
 		"give to or role, not both",
 		"agentbus send: text is empty",

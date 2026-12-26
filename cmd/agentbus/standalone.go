@@ -59,10 +59,15 @@ func (k *keepFlag) Set(s string) error {
 const joinCheckWait = 15 * time.Second
 
 func (c *cli) broker(args []string) int {
-	if len(args) > 0 && args[0] == "backup" {
-		return c.brokerBackup(args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case "backup":
+			return c.brokerBackup(args[1:])
+		case "end-host":
+			return c.brokerEndHost(args[1:])
+		}
 	}
-	fs := c.flags("broker", "[--listen ADDR] [--keep 90d] [--log FILE] | backup <file>")
+	fs := c.flags("broker", "[--listen ADDR] [--keep 90d] [--log FILE] | backup <file> | end-host <host>")
 	listen := fs.String("listen", fmt.Sprintf(":%d", standalone.Port), "the address to serve on")
 	keep := keepFlag(broker.DefaultRetention)
 	fs.Var(&keep, "keep", keepUsage)
@@ -96,6 +101,24 @@ func (c *cli) brokerBackup(args []string) int {
 		Keys    string `json:"keys"`
 	}{path, threads, keys},
 		fmt.Sprintf("backed up %d threads to %s\nIt leaves out the broker's secret and certificate, which a new machine needs for workstations to stay joined: keep a copy of %s too, as you would a password", threads, path, keys))
+}
+
+func (c *cli) brokerEndHost(args []string) int {
+	fs := c.flags("broker end-host", "<host>")
+	pos, code := c.parse(fs, args, 1)
+	if code >= 0 {
+		return code
+	}
+	sessions, failed, err := standalone.EndHost(context.Background(), pos[0])
+	if err != nil {
+		return c.refuse("broker end-host", err)
+	}
+	return c.answer("broker end-host", struct {
+		Host     string `json:"host"`
+		Sessions int    `json:"sessions"`
+		Failed   int    `json:"failed"`
+	}{pos[0], sessions, failed},
+		fmt.Sprintf("ended %d sessions on %s, and failed %d messages waiting for them, whose senders are told\nIf %s reports again, its sessions are listed again", sessions, pos[0], failed, pos[0]))
 }
 
 // brokerServiceFlags are the flags the broker service runs the broker with.

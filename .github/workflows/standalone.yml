@@ -77,6 +77,8 @@ jobs:
         run: scripts/standalone-check.sh machine
       - name: Install, and restore the broker moved here
         run: scripts/standalone-check.sh restore-new
+      - name: Restore from a machine that died, and end its sessions
+        run: scripts/standalone-check.sh lost-machine
       - if: failure()
         run: scripts/standalone-check.sh logs
 

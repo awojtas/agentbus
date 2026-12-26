@@ -44,6 +44,7 @@ CI's tests stub the service manager. The `Standalone` workflow doesn't: weekly, 
 
 - `first-machine` has two new users stand for the broker's machine and a workstation. It installs an older release with `install.sh`, sets both up, sends a message and its reply, upgrades, changes the secret, backs up, restores in place, and runs `agentbus setup --undo`, checking what that leaves.
 - `new-machine` restores that broker onto a second machine, where the workstation joins with the token it already had.
+  It then restores a copy taken while sessions were running, as from a machine that died: a title of the dead machine's is refused as ambiguous until `agentbus broker end-host` ends its sessions, what waited for them fails and tells its sender, and a message for a workstation that is only off arrives.
 - `npm` installs the package, then runs `setup broker` and `--undo`.
 
 After each step, every earlier thread must read the same from both machines. It doesn't cover Windows, a second machine over a network, Codex or OpenCode beyond the files setup writes for them, or retention.

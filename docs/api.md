@@ -107,7 +107,8 @@ and `ci-engineer`; agentbus only matches them. A session has at most `wire.MaxRo
 `purpose` says what it is working on, in one printable line of at most `wire.MaxName`, for an agent
 choosing whom to message; every session can read it, as it can a title.
 
-Only a workstation's own daemon says its sessions have ended, so one that is switched off leaves them
+Only a workstation's own daemon says its sessions have ended, or a person, for one that
+[never comes back](#a-workstation-that-never-comes-back), so one that is switched off leaves them
 listed as they last were. When a session ends, each message `held` for it becomes `unconfirmed`,
 since nobody can approve it now: its reason says whether it was approved isn't known, because a
 receipt goes only to the daemon process that delivered the message. It goes to no other session, and
@@ -320,8 +321,28 @@ What each other workstation needs:
 - **`agentbus setup workstation <token>`**, with the token step 5 printed, when either changed: the
   address, or the keys because there was no copy of `keys.pem`. The messages are there either way.
 
-Sessions that were running on a machine that died, with no `--undo` run there, stay listed as live
-(#217). Where that puts a title on two hosts, send to `host/title`.
+Then, if the old machine died with no `--undo` run there, end its sessions, as below, once
+`agentbus list` shows the workstations that are up no longer `not heard from`: until each has reported
+to the restored broker, it looks as lost as the dead one.
+
+##### A workstation that never comes back
+
+A machine that died, was wiped, or was renamed with `setup --host` can't say its sessions have ended,
+so they stay listed, `not heard from since` its last report. A title that is also on another machine is
+then ambiguous, and a message to one of them waits. On the broker's machine, as the user the broker
+runs as, with the broker running or stopped:
+
+```bash
+agentbus broker end-host <host>
+```
+
+`<host>` is the name before the slash in `agentbus list`. It ends the sessions there, and each message
+waiting for them is `failed`, so its sender gets a [notice](#daemon) saying why. A `held` one becomes
+`unconfirmed`. It is refused for a machine that has reported in the last 60 seconds, and for one with
+nothing to end, naming those not heard from.
+
+Don't run it for a machine that is only off or asleep: its messages wait and arrive when it is back.
+If it does come back, its sessions are listed again by themselves, but the failed messages stay failed.
 
 ##### Moving the broker
 
@@ -623,7 +644,7 @@ Seen with OpenCode 2.6.7 and 2.3.0 on Linux. The plugin's part for version 2 is 
 | Command | Does |
 |---|---|
 | `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`, then its purpose if it has one. A session whose workstation has stopped reporting has its last status and when it was last heard from, `idle, not heard from since 2026-12-20 12:59`; with `--json` its `status` is unchanged and `unheard` is true. A session a person has muted has `muted` after its status, `idle, muted`, until `unmute --session` lifts it. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
-| `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. A title more than one live session has (409 `ambiguous_title`) is refused with those sessions, under `the matching live sessions:`. Either refusal ends, below any sessions, with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
+| `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. A title more than one live session has (409 `ambiguous_title`) is refused with those sessions, under `the matching live sessions:`. A session listed in a refusal whose workstation has stopped reporting has when it was last heard from after it, `host2/bob, not heard from since 2026-12-20 12:59`. Either refusal ends, below any sessions, with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
 | `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). No session having it is refused with `not sent: <why>`. The `sent` line ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
 | `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One whose other participant has no session (404 `unknown_recipient`) is refused with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
 | `inbox [--limit N]` | The caller's recent messages, newest first: each one's thread, time, sender and recipient, state (and why, when it failed), and first line, cut short. `thread` shows them in full |
@@ -635,6 +656,7 @@ Seen with OpenCode 2.6.7 and 2.3.0 on Linux. The plugin's part for version 2 is 
 | `status` | Whether this session can send and receive, checked in order and stopping at the first failure: the daemon answers (not running, or a sandbox blocks it), its host, release and protocol next to the CLI's (`unknown` for a daemon too old to report its release), the daemon reaches the broker (listing sessions succeeds), and this session is registered, as which `host/title` (the same lookup `list` uses for `(you)`). A failure ends with one line on standard error saying what to fix. Once the broker answers it adds where the broker's history starts (`broker   reachable, history since 2026-12-20 12:59`). `--json` prints one object, `{ok, host, daemonRelease, daemonProtocol, cliRelease, cliProtocol, broker, brokerHistory, session, problem}`, without `daemonRelease` or `brokerHistory` when the daemon or broker doesn't report it, on success or failure. Exits 0 when every check passes, 3 when the daemon isn't running, 1 otherwise |
 | `broker [--listen ADDR] [--keep 90d] [--log FILE]` | Runs the standalone broker (below) until interrupted, on `:7300` by default; the service setup installs runs it. `--keep` is how long it keeps a thread after the thread's last message, in days (`90d`, the default) or as a Go duration (`720h`); a thread quiet that long is removed, and `0` keeps everything. A host embedding the broker sets the period with `Store.SetRetention`. `--log` appends its log to a file instead of standard error; on Windows it also lets go of the console, as the logon task needs |
 | `broker backup <file>` | Writes a consistent copy of the standalone broker's database to a new file while the broker runs, and prints its path, how many threads it holds and the path of `keys.pem`, which it leaves out ([Backing up and restoring](#backing-up-and-restoring)) |
+| `broker end-host <host>` | On the broker's machine, ends the sessions of a workstation that is never coming back and fails the messages waiting for them, and prints how many of each; `--json` prints `{host, sessions, failed}` ([A workstation that never comes back](#a-workstation-that-never-comes-back)) |
 | `daemon [--log FILE]` | Runs the standalone daemon against the joined broker until interrupted; the service setup installs runs it |
 | `version` | This build's release and the protocol it speaks: `v3.1.0 (protocol 2.8)`. The release is the one the build was stamped with, else the agentbus module's version in the binary's build info, whether agentbus is the binary's own module (`go install …@v3.1.0`) or a host's dependency; `dev` when neither knows. The MCP server reports the same. `--json` prints `{version, protocol}`. Doesn't need the daemon |
 | `threads [--text T] [--group G] [--no-reply [--since D]] [--session S] [--limit N] [--before C]`, `threads --failed [--since D] [--session S] [--limit N] [--before C]`, `threads --follow [--session S]` | The threads between sessions, newest activity first: ID, newest message's time, the two sessions, message count, `muted` when the thread is, and the newest message's sender and first line. A session that is itself muted has `(muted)` after its name: `unmute --session` lifts that, and `unmute <thread>` the thread's. `--text` keeps the threads with a message containing T, ignoring the case of ASCII letters; `--group` those with a session in G; `--no-reply` those started in the last D (default `24h`) that have no reply, the ones `stats` counts, with the newest message's state before its sender. They combine, but not with `--failed` or `--follow`. A page with more after it ends with the command that gets it, its filters kept and quoted for the shell, and the list ends with where the broker's history starts (`history: since 2026-12-20 12:59`). `--follow` instead prints each message sent from then on, on any thread in the first page, as it arrives, polling every few seconds until Ctrl-C (exit 0): one line each with the same columns and the message's state, and again, once, when a message it printed queued or held changes state. While the daemon can't be reached it says so on standard error and keeps trying. With `--json` each is one `wire.Message` on a line. `--failed` instead lists each agent's message sent in the last D (default `24h`, as for `stats`) that failed, newest first, one line each: thread ID, when it was sent, sender → recipient, why it failed, and its first line; `--json` prints the page, each entry's `last` the failed message |
@@ -739,7 +761,7 @@ Going back to the default retention takes `--keep 90d`.
 
 `--undo` removes the harnesses' set-up, both services and the join, and tells the broker this
 machine's sessions are gone. When the broker can't be reached it says on standard error that they stay
-listed, and still exits 0. A settings file left with nothing in it is removed too. It keeps the
+listed, until [a person ends them](#a-workstation-that-never-comes-back), and still exits 0. A settings file left with nothing in it is removed too. It keeps the
 `broker` folder, which holds the broker's messages and keys, and prints its path when either is there, on standard
 error with `--json`. While `broker.db` is there it also keeps `broker-setup.json`: a broker set up
 again without its `--keep` would prune the history to the default 90 days at once.
