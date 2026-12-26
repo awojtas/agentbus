@@ -4,6 +4,7 @@ package claude
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -30,5 +31,8 @@ func ReceiptPath(dir string) string {
 
 // Vouch does nothing: Claude Code answers a socket file without a key for it.
 func Vouch(dir, socket string) (string, error) { return "", nil }
+
+// PeerToken is for a named pipe, which only Windows has.
+func PeerToken(dir, socket string, pid int) (string, error) { return "", errors.ErrUnsupported }
 
 func pipeServer(string) int { return 0 }

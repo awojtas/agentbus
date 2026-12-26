@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || windows
 
 package newest
 
@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	cc "github.com/awojtas/agentbus/v3/internal/claude"
 	"github.com/awojtas/agentbus/v3/internal/setup"
 	"github.com/awojtas/agentbus/v3/wire"
 )
@@ -19,15 +21,16 @@ import (
 // TestCodex's are.
 func TestClaudeCode(t *testing.T) {
 	if os.Getenv("AGENTBUS_NEWEST") != "claude" {
-		t.Skip("AGENTBUS_NEWEST=claude runs this against the claude on PATH, which needs tmux too")
+		t.Skip("AGENTBUS_NEWEST=claude runs this against the claude on PATH, which on Linux needs tmux too")
 	}
 	w := newWorld(t)
 	if err := os.MkdirAll(w.claudeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// The questions Claude Code asks a person before its first turn, answered.
+	// It names a project's folder with forward slashes, on Windows too.
 	writeFile(t, filepath.Join(w.claudeDir, ".claude.json"), fmt.Sprintf(
-		`{"hasCompletedOnboarding":true,"theme":"dark","projects":{%q:{"hasTrustDialogAccepted":true}}}`, w.project))
+		`{"hasCompletedOnboarding":true,"theme":"dark","projects":{%q:{"hasTrustDialogAccepted":true}}}`, filepath.ToSlash(w.project)))
 	writeFile(t, filepath.Join(w.claudeDir, "settings.json"), `{"skipDangerousModePermissionPrompt":true}`)
 	if _, err := setup.Install(); err != nil {
 		t.Fatalf("agentbus setup: %v", err)
@@ -126,7 +129,7 @@ func (w *world) answer(t *testing.T, ui *tui, label string) {
 		switch screen := ui.screen(); {
 		case !strings.Contains(screen, label):
 			return true
-		case strings.Contains(screen, "❯ "+label):
+		case strings.Contains(screen, "❯ "+label), strings.Contains(screen, "> "+label): // Windows has the second
 			ui.press(t, "Enter")
 		default:
 			ui.press(t, "Down")
@@ -169,7 +172,9 @@ func (w *world) startClaude(t *testing.T, title string, args ...string) (wire.Se
 // it can't read as busy, so its list alone wouldn't show that the record had changed.
 func (w *world) recordShows(t *testing.T, s wire.Session, status string) {
 	t.Helper()
-	path := filepath.Join(w.claudeDir, "sessions", strings.TrimSuffix(filepath.Base(s.ID), ".sock")+".json")
+	// A Claude Code session's ID is its messaging socket.
+	pid := cc.PID(s.ID, func() int { return 0 })
+	path := filepath.Join(w.claudeDir, "sessions", strconv.Itoa(pid)+".json")
 	w.waitFor(t, wait, path+" to say "+status, func() bool {
 		var rec struct {
 			Status string `json:"status"`

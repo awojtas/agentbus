@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,7 +110,13 @@ func TestClaudePipeRefusal(t *testing.T) {
 		want   wire.State
 	}{{"accepted", true, wire.StateDelivered}, {"refused", false, wire.StateFailed}} {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := cc.ReceiptPath("")
+			sock, dir := cc.ReceiptPath(""), t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "sessions"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cc.Vouch(dir, sock); err != nil {
+				t.Fatal(err)
+			}
 			ln, err := cc.Listen(sock)
 			if err != nil {
 				t.Fatal(err)
@@ -128,8 +135,8 @@ func TestClaudePipeRefusal(t *testing.T) {
 				}
 				held <- conn
 			}()
-			c := &claude{log: slog.New(slog.DiscardHandler), waiting: map[string]chan receipt{}, sent: map[string]sentMessage{}}
-			st, reason := c.deliver(context.Background(), wire.Handle{ClaudeSocket: sock, ClaudeToken: "tok"}, wire.Message{ID: "m1"})
+			c := &claude{dir: dir, log: slog.New(slog.DiscardHandler), waiting: map[string]chan receipt{}, sent: map[string]sentMessage{}}
+			st, reason := c.deliver(context.Background(), wire.Handle{ClaudeSocket: sock, ClaudeToken: "tok", PID: os.Getpid()}, wire.Message{ID: "m1"})
 			if st != tc.want {
 				t.Errorf("state = %s (%s), want %s", st, reason, tc.want)
 			}
@@ -154,11 +161,32 @@ func TestReceiptKeyGoesWithTheDaemon(t *testing.T) {
 		k, _ := filepath.Glob(filepath.Join(filepath.Dir(h.claude.record), "*.key"))
 		return k
 	}
-	if k := keys(); len(k) != 1 {
-		t.Errorf("keys while the daemon runs = %q, want one", k)
+	if k := keys(); len(k) != 2 {
+		t.Errorf("keys while the daemon runs = %q, want the session's and the daemon's", k)
 	}
 	h.stop()
-	if k := keys(); len(k) != 0 {
-		t.Errorf("keys after the daemon stopped = %q, want none", k)
+	if k := keys(); len(k) != 1 {
+		t.Errorf("keys after the daemon stopped = %q, want the session's only", k)
+	}
+}
+
+// The session's own token would be accepted, but would skip its person's approval.
+func TestNoKeyFailsAMessageToAPipe(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Claude Code's socket is a named pipe only on Windows")
+	}
+	h := start(t)
+	keys, err := filepath.Glob(filepath.Join(h.claudeDir(), "sessions", "*.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys {
+		if err := os.Remove(k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := h.send("m1", "recv", "hi")
+	if err != nil || m.State != wire.StateFailed || !strings.Contains(m.Reason, "key") {
+		t.Errorf("send = %+v, %v, want it failed for want of the session's key", m, err)
 	}
 }

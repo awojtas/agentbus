@@ -110,9 +110,34 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 	return f
 }
 
+// claudeDir is Claude Code's configuration folder.
+func (h *harness) claudeDir() string { return filepath.Dir(filepath.Dir(h.claude.record)) }
+
 func (f *fakeClaude) setStatus(st string) {
 	data, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "status": st, "messagingSocketPath": f.sock})
 	if err := os.WriteFile(f.record, data, 0o600); err != nil {
+		f.t.Error(err)
+	}
+	f.writeKey()
+}
+
+// writeKey keeps the pipe's key beside the session's record, for the process the record is of. A
+// socket file has none.
+func (f *fakeClaude) writeKey() {
+	key, err := cc.Vouch(filepath.Dir(filepath.Dir(f.record)), f.sock)
+	if err != nil || key == "" {
+		if err != nil {
+			f.t.Error(err)
+		}
+		return
+	}
+	data, err := os.ReadFile(key)
+	if err != nil {
+		f.t.Error(err)
+		return
+	}
+	_, hash, _ := strings.Cut(filepath.Base(key), ".")
+	if err := os.WriteFile(strings.TrimSuffix(f.record, "json")+hash, data, 0o600); err != nil {
 		f.t.Error(err)
 	}
 }
@@ -307,7 +332,14 @@ func TestDeliversToAnIdleClaudeSession(t *testing.T) {
 		t.Fatalf("state = %s (%s), want delivered", m.State, m.Reason)
 	}
 	lines := <-h.claude.got
-	if len(lines) != 2 || lines[0]["type"] != "auth" || lines[0]["token"] != "tok" {
+	token := "tok"
+	if cc.IsPipe(h.claude.sock) {
+		// The session's own token would skip its person's approval.
+		if token, err = cc.PeerToken(h.claudeDir(), h.claude.sock, os.Getpid()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(lines) != 2 || lines[0]["type"] != "auth" || lines[0]["token"] != token {
 		t.Fatalf("lines = %v, want an auth line with the token, then the message", lines)
 	}
 	msg := lines[1]

@@ -97,6 +97,10 @@ func (f *fakeClaude) setStatus(st string) {
 	if err := os.WriteFile(f.record, data, 0o600); err != nil {
 		f.t.Fatal(err)
 	}
+	// A pipe has a key beside the record; a socket file has none, and this makes none.
+	if _, err := claude.Vouch(filepath.Dir(filepath.Dir(f.record)), f.sock); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // serve reads one message, an auth line then the message line, and answers it.

@@ -80,8 +80,7 @@ func Vouch(dir, socket string) (string, error) {
 	if _, err := os.Stat(sessions); err != nil || !IsPipe(socket) {
 		return "", nil
 	}
-	sum := sha256.Sum256([]byte(strings.ToLower(socket)))
-	path := filepath.Join(sessions, fmt.Sprintf("%d.%x.key", os.Getpid(), sum))
+	path := keyFile(dir, socket, os.Getpid())
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	}
@@ -104,6 +103,33 @@ func Vouch(dir, socket string) (string, error) {
 		return "", err
 	}
 	return path, os.WriteFile(path, data, 0o600)
+}
+
+// PeerToken is the token to open a connection to socket with, a session's pipe that process pid
+// serves, from the key file the session keeps for it in dir. The session's own
+// CLAUDE_CODE_MESSAGING_TOKEN is accepted too, but marks a message as from the session itself, which
+// Claude Code then never holds for its person.
+func PeerToken(dir, socket string, pid int) (string, error) {
+	data, err := os.ReadFile(keyFile(dir, socket, pid))
+	if err != nil {
+		return "", err
+	}
+	var key struct {
+		PeerToken string `json:"peerToken"`
+	}
+	if err := json.Unmarshal(data, &key); err != nil {
+		return "", err
+	}
+	if key.PeerToken == "" {
+		return "", errors.New("no peerToken in the session's key file")
+	}
+	return key.PeerToken, nil
+}
+
+// keyFile is where the process serving a pipe keeps its key.
+func keyFile(dir, socket string, pid int) string {
+	sum := sha256.Sum256([]byte(strings.ToLower(socket)))
+	return filepath.Join(dir, "sessions", fmt.Sprintf("%d.%x.key", pid, sum))
 }
 
 // pipeServer is the process serving a named pipe, or 0 when it can't be told.
