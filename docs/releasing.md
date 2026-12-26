@@ -10,6 +10,27 @@ To move a workstation or a host onto a release, see [`upgrading.md`](upgrading.m
 
 In `Publish`, only `test` runs on the homelab runners, to conserve Actions minutes; the repository variable `RUNNER` moves it (see the comment in `publish.yml`). `test-windows`, `release` and `publish-npm` run on GitHub's. `release` does because the homelab runners send artifact uploads to a cache in the lab, so one lab machine being off stopped releases whose tests had passed. `release` still waits for `test`, so with no homelab runner up, a release waits until one is back or `RUNNER` is changed and the run started again.
 
+## Newest harnesses
+
+`Publish` tests against fakes, which only know how a harness used to behave. The `Newest harnesses` workflow runs agentbus against the newest release of the real one, daily and by hand (`gh workflow run newest-harnesses.yml`). It isn't a required check, so it holds up no pull request or release.
+
+For Codex, on Linux, it checks that:
+
+- `codex --no-daemon` starts, and the hooks `agentbus setup` writes register the session with its own title, group and roles;
+- a message queued behind a running turn is rewritten with its age, then delivered once;
+- a message for a session that has ended is taken back off Codex's queue.
+
+It runs on GitHub's runners with no sign-in and no secrets: Codex's model is a stub on localhost (`internal/newest`), so nothing here says how a real model reads a message. Codex on Windows isn't covered.
+
+When a scheduled run fails, it opens an issue, or comments on the one already open, naming the harness, its version and each check that failed. Then:
+
+1. Read the failed run's `Check Codex` step, which ends with Codex's screen and the daemon's log.
+2. Run it on a machine with `tmux`, with that version of Codex installed in a temporary folder and first on `PATH`: `AGENTBUS_NEWEST=codex go test -count=1 -v ./internal/newest`. It uses its own home, broker and daemon, and leaves yours alone. If it passes on the version before, the update caused it.
+3. Fix agentbus, or the README's advice, so it works on both versions where it can. Fix the test instead only where agentbus doesn't rely on what changed, such as the stub model's answers.
+4. Run the workflow by hand on the fix's branch, and close the issue once it passes.
+
+A run that fails before `Check Codex` is npm's or the runner's trouble, not a break in agentbus.
+
 ## Version numbers
 
 `scripts/nextversion` picks the tag. A push is the next **major** (`v1.0.0`, then `v2.0.0`) when either:

@@ -1,0 +1,98 @@
+name: Newest harnesses
+
+# Runs agentbus against the newest release of each harness, daily, since a harness updates without
+# warning and the tests in publish.yml run against fakes. Not a required check: it blocks no pull
+# request or release. What it covers and what to do when it fails: docs/releasing.md.
+on:
+  schedule:
+    - cron: '17 16 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+# The harness jobs run code published minutes ago. So they run on GitHub's runners, never the
+# homelab's, with no secrets, this read-only token, and no Actions cache, which publish.yml's
+# release builds restore from.
+permissions:
+  contents: read
+
+jobs:
+  # Another harness is another job like this one, with the same outputs, named in report's needs.
+  codex:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      harness: Codex
+      version: ${{ steps.version.outputs.version }}
+      failed: ${{ steps.failed.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install tmux
+        run: command -v tmux || { sudo apt-get update -q && sudo apt-get install -qy tmux; }
+      # Before the install, so a version that won't install is still named.
+      - name: Newest version
+        id: version
+        run: |
+          version=$(npm view @openai/codex version)
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+      - name: Install Codex
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/codex" "@openai/codex@$VERSION"
+          echo "$RUNNER_TEMP/codex/node_modules/.bin" >>"$GITHUB_PATH"
+      - name: Check Codex
+        shell: bash # with pipefail
+        env:
+          AGENTBUS_NEWEST: codex
+        run: go test -count=1 -v ./internal/newest 2>&1 | tee "$RUNNER_TEMP/checks.log"
+      - name: Name what failed
+        id: failed
+        if: failure()
+        env:
+          HARNESS: Codex ${{ steps.version.outputs.version }}
+        run: |
+          failed=$(sed -n 's/^ *--- FAIL: Test[A-Za-z]*\/\(.*\) ([0-9.]*s)$/\1/p' "$RUNNER_TEMP/checks.log" 2>/dev/null | tr _ ' ')
+          failed=${failed:-the checks did not run to the end}
+          while read -r check; do echo "::error title=$HARNESS::$check"; done <<<"$failed"
+          { echo 'failed<<END_OF_CHECKS'; echo "$failed"; echo END_OF_CHECKS; } >>"$GITHUB_OUTPUT"
+
+  # Nobody watches a scheduled run, so a red one becomes an issue: one open for each harness,
+  # commented on while the failure lasts. This job runs no harness code, so only it may write.
+  report:
+    needs: [codex]
+    # Not only failure(): a job that ran out of time is cancelled.
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v8
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            for (const [job, { result, outputs }] of Object.entries(JSON.parse(process.env.NEEDS))) {
+              if (result === "success") continue;
+              const harness = outputs.harness || job;
+              const title = `CI: the newest ${harness} fails agentbus's checks`;
+              const body = `${harness} ${outputs.version || "(version unknown)"} failed in ${run}:\n\n` +
+                "```\n" + (outputs.failed || `the job was ${result} before naming a check`) + "\n```\n\n" +
+                "What to do: docs/releasing.md, Newest harnesses.";
+              const open = await github.paginate(github.rest.issues.listForRepo, { ...context.repo, state: "open", labels: "bug" });
+              const existing = open.find((issue) => issue.title === title);
+              if (existing) await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number, body });
+              else await github.rest.issues.create({ ...context.repo, title, body, labels: ["bug"] });
+            }
