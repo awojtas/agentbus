@@ -89,6 +89,18 @@ func (r *registry) get(id string) (session, bool) {
 	return e.session, ok
 }
 
+// speaker finds the session that id, a subagent's, speaks for.
+func (r *registry) speaker(id string) (session, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.m {
+		if slices.Contains(e.Subagents, id) {
+			return e.session, true
+		}
+	}
+	return session{}, false
+}
+
 func (r *registry) all() []session {
 	entries := r.entries()
 	out := make([]session, len(entries))

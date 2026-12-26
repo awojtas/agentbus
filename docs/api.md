@@ -60,7 +60,11 @@ Codex's shared app-server daemon runs its commands in the daemon's environment, 
 variables of whichever session started the daemon, and only `CODEX_THREAD_ID` is the thread's own.
 An OpenCode session's `id` is its session ID (`handle.openCodeSession`, with `handle.pid` the
 OpenCode process's; a message to one registered without it fails), and a host lists `OPENCODE_SESSION_ID` before its own variable for the same
-reason: one OpenCode process holds several sessions, all in one environment.
+reason: one OpenCode process holds several sessions, all in one environment. OpenCode 2 gives a
+subagent's commands the subagent's own ID, so a registration's `subagents` (at most
+`wire.MaxSubagents`) lists the IDs that speak for its session as well as its own. A registration
+replaces the last one's. `GET /v1/sessions` gives them for the host's own sessions, so the CLI knows
+a subagent's caller; the broker never has them.
 
 #### Session IDs
 
@@ -558,10 +562,9 @@ fails with "the session has ended", so it can't surface when the thread is next 
 session's status is read from the end of its rollout: busy after a `task_started` event, idle after
 `task_complete` or `turn_aborted`.
 
-OpenCode: only version 1 works. Version 2 refuses the plugin ("Plugin must export a default
-definition with an id and an effect or setup function", in its log), so its sessions aren't listed and
-can't be messaged, and [setup](#setup) and `opencode install` say so. In version 1, agentbus's plugin,
-installed by `agentbus opencode install`, delivers. OpenCode loads
+OpenCode: agentbus's plugin, installed by `agentbus opencode install`, delivers. One file serves
+OpenCode 1 and, from 2.3.0, OpenCode 2, where [some things differ](#opencode-2). An OpenCode 1 before
+1.3.4 logs an error for the part meant for version 2, and runs the rest. OpenCode loads
 it once per process, and one process holds several sessions, so the plugin learns them from events:
 it registers each top-level session as OpenCode reports it, under `AGENTBUS_TITLE` when it is set
 where OpenCode was started, otherwise the name of the session's folder, and unregisters a deleted
@@ -583,6 +586,33 @@ on the TUI's screen; it logs to `agentbus-plugin.log` in OpenCode's log folder i
 there when the host reads an identity variable before `OPENCODE_SESSION_ID`. It ships in the
 binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its first launch.
 
+#### OpenCode 2
+
+Seen with OpenCode 2.6.7 and 2.3.0 on Linux. The plugin's part for version 2 is its default export's
+`setup`, and it uses nothing OpenCode marks experimental.
+
+- **Identity.** OpenCode sets `OPENCODE_SESSION_ID` on each command itself, after any plugin, to the
+  session running it. A subagent has its own, so the plugin adds it to its top-level session's
+  `subagents` before its first command runs (the `execute.before` tool hook), waiting at most 3
+  seconds for the daemon.
+- **Delivery.** `session.prompt` with `delivery: "queue"`, which waits for a turn that has just begun,
+  and an ID made from the message's. OpenCode takes an ID once, so a message handed out twice runs
+  one turn.
+- **Idle, busy or ended.** The session events, and before each poll `session.get` for every session,
+  since an event is missed while no folder's plugins are loaded.
+- **Instructions.** The `context` session hook, under the same conditions as version 1's.
+- **The background service.** Unless started with `--standalone`, every OpenCode 2 on a workstation
+  shares one, which outlives them and has the environment of whichever launch started it. So there:
+  - The plugin ignores `AGENTBUS_TITLE`, `AGENTBUS_GROUP` and `AGENTBUS_ROLES`; a session is titled by
+    its folder. With `--standalone` they are read as in version 1.
+  - Closing the TUI doesn't end a session. It leaves the list when it is deleted or archived, or after
+    3 days without a turn, and is back with its next turn.
+  - OpenCode unloads a folder's plugins an hour after its last use. The plugin goes on polling, and
+    its prompt loads the folder again.
+  - When the service stops, its sessions are listed as busy for a minute, so messages wait. The
+    plugin keeps their IDs in OpenCode's plugin storage and registers them again once a folder is
+    opened in the new service, as a TUI left open does. Past the minute they have ended, until then.
+
 ## CLI
 
 `agentbus <command>`; every command takes `--json` to print the answer as JSON.
@@ -595,7 +625,7 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 | `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One whose other participant has no session (404 `unknown_recipient`) is refused with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
 | `inbox [--limit N]` | The caller's recent messages, newest first: each one's thread, time, sender and recipient, state (and why, when it failed), and first line, cut short. `thread` shows them in full |
 | `register --harness H [--title T] [--group G] [--role R]... [--purpose P] [handle flags]` | Registers the calling session; hooks run it. The title defaults to `AGENTBUS_TITLE` when it is set and not empty, otherwise the name of the working folder. `--role` repeats for each role |
-| `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode loads it when it next starts. When the `opencode` on `PATH` is version 2 or later, which doesn't load it, it still writes it, exits 0 and warns on standard error; `--json` prints `{path, warning}`, `warning` absent otherwise. Doesn't need the daemon |
+| `opencode install` | Writes the OpenCode plugin to `agentbus.js` in OpenCode's global plugins folder (`$XDG_CONFIG_HOME/opencode/plugins`, or `~/.config/opencode/plugins`, on Windows too) and prints its path; OpenCode 1 loads it when it next starts, and OpenCode 2 at once. When the `opencode` on `PATH` is a version 2 before 2.3.0, which it doesn't work in, it still writes it, exits 0 and warns on standard error; `--json` prints `{path, warning}`, `warning` absent otherwise. Doesn't need the daemon |
 | `mcp` | Serves `list`, `send`, `reply`, `inbox`, `thread` and `threads` as MCP tools over standard input and output ([MCP server](#mcp-server)) |
 | `setup`, `setup broker [--keep 90d] [--url URL]`, `setup workstation <token>`, `setup --undo` | Sets this machine up as the broker or a workstation, doing only what isn't done yet, or with `--undo` removes everything it set up ([Setup](#setup)) |
 | `hook claude\|codex` | What setup's hooks run, reading the hook's input from standard input ([Setup](#setup)). Exits 0 whatever happens |
@@ -733,7 +763,7 @@ already set up, and prints what it did to each item: `added`, `unchanged`, `skip
 |---|---|
 | Claude Code | A `SessionStart` hook, `agentbus hook claude`, in `settings.json` in `$CLAUDE_CONFIG_DIR` or `~/.claude`; the [MCP server](#mcp-server), through `claude mcp add` |
 | Codex | `SessionStart` and `SessionEnd` hooks, `agentbus hook codex`, in `hooks.json` in `$CODEX_HOME` or `~/.codex`; `instructions.CodexRule` in `rules/agentbus.rules` there, replacing the rule an earlier release's setup wrote; a file setup didn't write, or one changed since, is left alone, and `skipped` when it lacks the current rule; the MCP server's table in `config.toml` there |
-| OpenCode 1 | The plugin, as `opencode install` writes it, which also gives agents [the instructions](#daemon) |
+| OpenCode | The plugin, as `opencode install` writes it, which also gives agents [the instructions](#daemon) |
 
 The Claude Code and Codex hooks run plain `agentbus`. When either harness is there and `agentbus`
 isn't on the `PATH` setup itself has, setup warns that their sessions may not register, and gives the
@@ -741,10 +771,9 @@ folder and the command that adds it; `--json` has the same text in `warning`, ab
 only a warning, and exits 0: a harness started elsewhere can have another `PATH`.
 
 Setup asks the `opencode` on `PATH` its version, which `--json` gives as `version` on OpenCode's item.
-When it is version 2 or later, setup still installs the plugin, but warns that OpenCode's sessions
-can't be reached and why, and exits 0; `--json` has the same text in `openCodeWarning`, absent
-otherwise. When it can't read the version it warns of nothing, and says that OpenCode's sessions
-register only in version 1.
+When it is a version 2 before 2.3.0, setup still installs the plugin, but warns that OpenCode's
+sessions can't be messaged reliably and why, and exits 0; `--json` has the same text in
+`openCodeWarning`, absent otherwise. When it can't read the version it warns of nothing.
 
 On Linux, when `loginctl` says lingering is off for the user, setup ends with a warning naming the
 services on this machine that stop when they log out, and the `sudo loginctl enable-linger` command
@@ -763,7 +792,8 @@ agent's context. It does so on a resume, `/clear` or compaction too, which is sa
 - Claude Code runs the hook as its own child, so the session's environment is the hook's. The
   session's title is `AGENTBUS_TITLE`, its group `AGENTBUS_GROUP` and its roles `AGENTBUS_ROLES`,
   separated by commas, when set where Claude Code was started, so a launcher can name the session
-  it starts. The OpenCode plugin reads the same three from OpenCode's environment.
+  it starts. The OpenCode plugin reads the same three from OpenCode's environment, except
+  in [OpenCode 2's background service](#opencode-2).
 - Codex runs it in its shared app-server, whose environment and process are those of whichever
   session started the app-server. So a Codex session's thread is `session_id` and its rollout
   `transcript_path`, and `SessionEnd` unregisters it. Closing Codex's TUI doesn't end the session,

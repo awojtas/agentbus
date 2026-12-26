@@ -22,7 +22,7 @@ import (
 // events and shell.env calls the test writes. Its stand-in records each prompt.
 const pluginDriver = `
 import readline from "node:readline";
-import { AgentbusPlugin } from "./agentbus.mjs";
+import plugin, { AgentbusPlugin } from "./agentbus.mjs";
 
 let fail = false;
 const out = (v) => process.stdout.write(JSON.stringify(v) + "\n");
@@ -36,7 +36,10 @@ const client = { session: {
     return fail ? { error: { name: "BadRequest", data: { message: "nope" } } } : { data: undefined };
   },
 } };
-const hooks = await AgentbusPlugin({ client, directory: "/work/proj" });
+const hooks = await plugin.server({ client, directory: "/work/proj" });
+if (plugin.server !== AgentbusPlugin) throw new Error("OpenCode before 1.3.4 would load another plugin");
+// 1.19.6 calls setup too, with a context that has no sessions.
+await plugin.setup({ options: {}, agent: {}, plugin: {} });
 out({ ready: true });
 for await (const line of readline.createInterface({ input: process.stdin })) {
   const cmd = JSON.parse(line);
@@ -65,6 +68,12 @@ type plugin struct {
 
 func startPlugin(t *testing.T, env ...string) *plugin {
 	t.Helper()
+	return runPlugin(t, pluginDriver, nil, env...)
+}
+
+// runPlugin runs driver, which loads the plugin, in Node with args.
+func runPlugin(t *testing.T, driver string, args []string, env ...string) *plugin {
+	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node is not installed")
 	}
@@ -72,10 +81,10 @@ func startPlugin(t *testing.T, env ...string) *plugin {
 	if err := os.WriteFile(filepath.Join(dir, "agentbus.mjs"), opencode.Plugin, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "driver.mjs"), []byte(pluginDriver), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "driver.mjs"), []byte(driver), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("node", "driver.mjs")
+	cmd := exec.Command("node", append([]string{"driver.mjs"}, args...)...)
 	cmd.Dir = dir
 	// The plugin's log goes under XDG_DATA_HOME; the group and roles are OpenCode's to pass on.
 	cmd.Env = append(os.Environ(), "XDG_DATA_HOME="+t.TempDir(), "AGENTBUS_GROUP=agentbus", "AGENTBUS_ROLES=engineer, sre,")
@@ -239,6 +248,19 @@ func TestOpenCodePlugin(t *testing.T) {
 			t.Fatal("a deleted session is still listed")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Version 1 may call the entry point for version 2 as well, which must leave it alone.
+func TestOpenCodePluginInVersion1Only(t *testing.T) {
+	h := start(t)
+	data := t.TempDir()
+	p := startPlugin(t, "XDG_DATA_HOME="+data)
+	p.do(event("session.created", map[string]any{"info": map[string]any{"id": "ses_1", "directory": "/work/proj"}}))
+	h.waitListed(t, "proj")
+	log, err := os.ReadFile(filepath.Join(data, "opencode", "log", "agentbus-plugin.log"))
+	if err != nil || !strings.Contains(string(log), "loaded in OpenCode 1") || strings.Contains(string(log), "OpenCode 2") {
+		t.Errorf("log = %s, %v; want it loaded in OpenCode 1 alone", log, err)
 	}
 }
 

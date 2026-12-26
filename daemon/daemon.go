@@ -274,14 +274,18 @@ func (d *daemon) retitle() {
 	}
 }
 
-// lookup finds a session by its local ID among the registered, then the discovered.
+// lookup finds a session by its local ID among the registered, then the discovered, then the session
+// a subagent with that ID speaks for.
 func (d *daemon) lookup(id string) (session, bool) {
 	if r, ok := d.reg.get(id); ok {
 		return r, true
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	r, ok := d.discovered[id]
+	d.mu.Unlock()
+	if !ok {
+		return d.reg.speaker(id)
+	}
 	return r, ok
 }
 

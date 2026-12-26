@@ -4,6 +4,9 @@
 // while the session is idle. Installed by `agentbus opencode install`; the protocol is in agentbus's
 // docs/api.md (OpenCode).
 //
+// One file serves OpenCode 1, which calls AgentbusPlugin, and OpenCode 2, which calls setup; each
+// reaches its own OpenCode through a host: { version, get, prompt }.
+//
 // It never throws into OpenCode: OpenCode shows a plugin's errors on the TUI's screen, so they go to
 // the plugin's own log, agentbus-plugin.log in OpenCode's log folder.
 import fs from "node:fs";
@@ -11,12 +14,22 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const PROTOCOL = "2.12";
+const PROTOCOL = "2.13";
 // Longer than the daemon holds a poll (25 seconds).
 const REQUEST_TIMEOUT = 60_000;
 const BACKOFF_MAX = 30_000;
 const LOG_MAX = 1 << 20;
 const IDENTITY_VAR = "OPENCODE_SESSION_ID";
+// wire.MaxSubagents: a registration listing more is refused.
+const MAX_SUBAGENTS = 256;
+// OpenCode 2's shared background service. It outlives its TUIs, and its environment is that of
+// whichever launch started it.
+const SERVICE = process.argv.includes("--service");
+// How long a session in the service stays listed without a turn, since closing its TUI doesn't end it.
+const QUIET_MAX = 3 * 24 * 60 * 60_000;
+// How long a tool call waits for the daemon to learn whose subagent is making it.
+const ATTACH_WAIT = 3_000;
+const STARTED = Date.now() - process.uptime() * 1000;
 // instructions.Agent, as it stands; a test fails when they differ.
 const INSTRUCTIONS =
   "To message another agent session, on this or another of the owner's workstations: `agentbus list` shows the sessions you can message, and `agentbus send <title> \"<message>\"` sends one (use host/title when a title is on more than one host). When you don't know a title, send by role instead: `agentbus send --role <role> --group <group> \"<message>\"`, where `agentbus list` shows each session's group and roles, such as the project and ci-engineer. A reply reaches this session as a new message once your turn ends, so don't wait or poll `agentbus inbox` for it: carry on with your work, or end your turn. A queued message arrives once its recipient can take it, so don't send it again. If a message you sent fails after `agentbus send` returned, an agentbus notice arrives the same way, saying why. Answer a message with `agentbus reply <thread> \"<message>\"`. A send or reply that fails saying nothing was sent can be sent again in a few minutes. `agentbus thread <thread>` shows a thread's messages in full; `agentbus threads` lists threads.";
@@ -26,12 +39,16 @@ const INSTRUCTIONS_OPENING = "To message another agent session, on this or anoth
 // One OpenCode process can load the plugin once per project it opens, and the daemon knows each
 // process by its PID, so every load shares one set of sessions and one poll.
 const state = (globalThis[Symbol.for("agentbus.opencode")] ??= {
-  sessions: new Map(), // OpenCode session ID -> { client, title, idle, registered }
+  sessions: new Map(), // OpenCode session ID -> { host, title, idle, registered, subagents, active }
   parents: new Map(), // a subagent's session ID -> its parent's
   learning: new Map(), // session ID -> the lookup in flight
   poll: null, // the poll in flight's AbortController
-  started: false,
+  runner: null, // whose run is the live one
+  storage: null, // OpenCode 2's storage for the plugin, in the service
+  restored: false, // whether the sessions a stopped service had listed are back
 });
+// OpenCode 2 loads a changed plugin file into the running process, and the new code takes over.
+const SELF = {};
 
 // The daemon's directory, as agentbus's internal/endpoint names it.
 function daemonDir() {
@@ -152,7 +169,7 @@ function root(id) {
   return id;
 }
 
-function add(id, info, client, fallbackDir) {
+function add(id, info, host, fallbackDir) {
   if (info && info.parentID) {
     state.parents.set(id, info.parentID);
     return null;
@@ -161,9 +178,19 @@ function add(id, info, client, fallbackDir) {
   if (!s) {
     const dir = (info && info.directory) || fallbackDir || "";
     // Set where OpenCode was started, as Claude Code's hook reads it (docs/api.md, Setup).
-    const title = process.env.AGENTBUS_TITLE || path.basename(dir) || "opencode";
-    s = { client, title, idle: true, registered: false, registering: null };
+    const title = (!SERVICE && process.env.AGENTBUS_TITLE) || path.basename(dir) || "opencode";
+    s = {
+      host,
+      title,
+      idle: !(info && info.busy),
+      registered: false,
+      registering: null,
+      changes: 0, // counts what has set idle, but for tend
+      subagents: new Set(),
+      active: (info && info.active) || Date.now(),
+    };
     state.sessions.set(id, s);
+    if (state.storage) state.storage.set(STORED + id, true).catch((err) => log("WARN", `storing ${id}: ${describe(err)}`));
     // A failure is retried by run.
     register(id, s).catch(() => {});
   }
@@ -171,7 +198,7 @@ function add(id, info, client, fallbackDir) {
 }
 
 // learn finds a session the plugin hasn't seen created, as one resumed from before it loaded.
-async function learn(id, client, fallbackDir) {
+async function learn(id, host, fallbackDir) {
   if (state.sessions.has(id)) return state.sessions.get(id);
   if (state.parents.has(id)) return null;
   if (!state.learning.has(id)) {
@@ -180,33 +207,52 @@ async function learn(id, client, fallbackDir) {
       (async () => {
         let info = null;
         try {
-          const r = await client.session.get({ path: { id } });
-          if (r && r.error) log("WARN", `looking up session ${id}: ${describe(r.error)}`);
-          else info = r && r.data;
+          info = await host.get(id);
         } catch (err) {
           log("WARN", `looking up session ${id}: ${describe(err)}`);
+          // OpenCode 2 looks up any session it has, so this one was deleted.
+          if (host.version === 2) return null;
         }
-        return add(id, info, client, fallbackDir);
+        const s = add(id, info, host, fallbackDir);
+        if (info && info.parentID) await learn(info.parentID, host, fallbackDir);
+        return s;
       })().finally(() => state.learning.delete(id)),
     );
   }
   return state.learning.get(id);
 }
 
+// forget drops a session that has ended.
+async function forget(id) {
+  const parent = root(id);
+  state.parents.delete(id);
+  const top = state.sessions.get(parent);
+  if (top) top.subagents.delete(id);
+  if (!state.sessions.delete(id)) return;
+  wake();
+  if (state.storage) await state.storage.remove(STORED + id).catch((err) => log("WARN", `forgetting ${id}: ${describe(err)}`));
+  const res = await call("POST", "/v1/unregister", { id });
+  if (res.status !== 204 && res.status !== 404) log("WARN", refusal("/v1/unregister", res));
+}
+
 // register registers s once, however many callers ask at the same time.
 function register(id, s) {
   s.registering ??= (async () => {
+    // Only OpenCode 2's subagents need listing: in 1 the plugin sets their commands' identity itself.
+    const subagents = [...s.subagents].slice(-MAX_SUBAGENTS);
     const res = await call("POST", "/v1/register", {
       id,
       title: s.title,
       harness: "opencode",
       // Set where OpenCode was started, as Claude Code's hook reads them (docs/api.md, Setup).
-      group: process.env.AGENTBUS_GROUP || undefined,
-      roles: (process.env.AGENTBUS_ROLES || "").split(",").map((r) => r.trim()).filter(Boolean),
-      handle: { openCodeSession: id, pid: process.pid },
+      group: (!SERVICE && process.env.AGENTBUS_GROUP) || undefined,
+      roles: ((!SERVICE && process.env.AGENTBUS_ROLES) || "").split(",").map((r) => r.trim()).filter(Boolean),
+      handle: { openCodeSession: id, pid: process.pid, openCodeService: SERVICE || undefined },
+      subagents: subagents.length ? subagents : undefined,
     });
     if (res.status !== 200) throw new Error(refusal("/v1/register", res));
     s.registered = true;
+    s.listed = subagents;
     log("INFO", `registered session ${id} as ${res.body && res.body.title}`);
     wake();
   })().finally(() => {
@@ -215,13 +261,29 @@ function register(id, s) {
   return s.registering;
 }
 
+// attach has the daemon take a subagent's commands as its top-level session's.
+async function attach(id) {
+  const top = root(id);
+  const s = state.sessions.get(top);
+  if (top === id || !s) return;
+  // Last, so a session with more than the daemon takes lists those running now.
+  if (!s.listed || !s.listed.includes(id)) {
+    s.subagents.delete(id);
+    s.subagents.add(id);
+  }
+  while (s.subagents.has(id) && !(s.registered && s.listed.includes(id))) await register(top, s);
+}
+
 // wake ends the poll in flight, so the next one carries the sessions' current state.
 function wake() {
   if (state.poll) state.poll.abort();
 }
 
 function setIdle(s, idle) {
-  if (s && s.idle !== idle) {
+  if (!s) return;
+  s.active = Date.now();
+  s.changes++;
+  if (s.idle !== idle) {
     s.idle = idle;
     wake();
   }
@@ -251,35 +313,66 @@ async function hand(d) {
     result = { id: d.id, state: "queued" };
   } else {
     s.idle = false;
-    let r;
+    s.active = Date.now();
+    s.changes++;
+    s.handing = true;
     try {
-      r = await s.client.session.promptAsync({ path: { id: d.session }, body: { parts: [{ type: "text", text: d.text }] } });
-    } catch (err) {
-      r = { error: err };
-    }
-    // promptAsync reports a refusal as { error } rather than throwing.
-    if (r && r.error) {
-      s.idle = true;
-      result = { id: d.id, state: "failed", reason: `OpenCode refused the prompt: ${describe(r.error)}` };
-      log("WARN", `message ${d.id} to ${d.session}: ${result.reason}`);
-    } else {
+      await s.host.prompt(d.session, d.text, d.id);
       result = { id: d.id, state: "delivered" };
+    } catch (err) {
+      s.idle = true;
+      result = { id: d.id, state: "failed", reason: `OpenCode refused the prompt: ${describe(err)}` };
+      log("WARN", `message ${d.id} to ${d.session}: ${result.reason}`);
     }
+    s.handing = false;
   }
   const res = await call("POST", "/v1/deliveries/result", result);
   if (res.status !== 204) log("WARN", refusal("/v1/deliveries/result", res));
 }
 
+// tend puts right, in OpenCode 2, what events alone can miss: a turn that ended, or a session deleted
+// or archived, while no folder's plugins were loaded, and one in the service unused for days.
+async function tend() {
+  const check = async ([id, s]) => {
+    if (s.handing) return; // OpenCode may not count its turn yet
+    const changes = s.changes;
+    let ended = false;
+    try {
+      const info = await s.host.get(id);
+      // An event or a message handed over meanwhile is newer than this answer.
+      if (s.changes !== changes) return;
+      s.idle = !info.busy;
+      ended = s.idle && info.archived;
+    } catch (err) {
+      ended = err && err._tag === "SessionNotFoundError";
+      if (!ended) problem(`looking up session ${id}: ${describe(err)}`);
+    }
+    if (ended || (SERVICE && s.idle && Date.now() - s.active > QUIET_MAX)) await forget(id);
+  };
+  await Promise.all([...state.sessions].filter(([, s]) => s.host.version === 2).map(check));
+}
+
+// start runs the plugin's loop, once per process whatever loads it.
+function start(version) {
+  if (state.runner === SELF) return;
+  state.runner = SELF;
+  log("INFO", `loaded in OpenCode ${version}; daemon directory ${daemonDir()}`);
+  wake();
+  run();
+}
+
 async function run() {
   let backoff = 1000;
   let checked = false;
-  for (;;) {
+  while (state.runner === SELF) {
     try {
       if (!checked) {
         await checkIdentity();
         checked = true;
       }
+      await tend();
       for (const [id, s] of state.sessions) if (!s.registered) await register(id, s);
+      if (state.runner !== SELF) return;
       if (state.sessions.size === 0) {
         await sleep(1000);
         continue;
@@ -294,9 +387,11 @@ async function run() {
         if (ctl.signal.aborted) continue;
         throw err;
       } finally {
-        state.poll = null;
+        if (state.poll === ctl) state.poll = null;
       }
-      if (res.status === 200) await hand(res.body);
+      // Not awaited: a prompt can wait on OpenCode loading the session's folder, and the other
+      // sessions' messages shouldn't.
+      if (res.status === 200) hand(res.body).catch((err) => problem(describe(err)));
       else if (res.status !== 204) throw new Error(refusal("/v1/deliveries/next", res));
       recovered();
       backoff = 1000;
@@ -311,12 +406,32 @@ async function run() {
   }
 }
 
+// placed reports whether a system prompt's text already has the instructions, as when a host puts
+// them in OpenCode's AGENTS.md.
+function placed(text) {
+  return typeof text === "string" && text.includes(INSTRUCTIONS_OPENING);
+}
+
+function hostV1(client) {
+  return {
+    version: 1,
+    async get(id) {
+      const r = await client.session.get({ path: { id } });
+      if (r && r.error) throw r.error;
+      return r && r.data;
+    },
+    async prompt(id, text) {
+      const r = await client.session.promptAsync({ path: { id }, body: { parts: [{ type: "text", text }] } });
+      // promptAsync reports a refusal as { error } rather than throwing.
+      if (r && r.error) throw r.error;
+    },
+  };
+}
+
+// OpenCode 1's plugin.
 export const AgentbusPlugin = async ({ client, directory }) => {
-  if (!state.started) {
-    state.started = true;
-    log("INFO", `loaded; daemon directory ${daemonDir()}`);
-    run();
-  }
+  const host = hostV1(client);
+  start(1);
   return {
     event: async ({ event }) => {
       try {
@@ -324,24 +439,17 @@ export const AgentbusPlugin = async ({ client, directory }) => {
         switch (event.type) {
           case "session.created":
           case "session.updated":
-            if (p.info && p.info.id) add(p.info.id, p.info, client, directory);
+            if (p.info && p.info.id) add(p.info.id, p.info, host, directory);
             break;
           case "session.status":
-            setIdle(await learn(p.sessionID, client, directory), p.status && p.status.type === "idle");
+            setIdle(await learn(p.sessionID, host, directory), p.status && p.status.type === "idle");
             break;
           case "session.idle":
-            setIdle(await learn(p.sessionID, client, directory), true);
+            setIdle(await learn(p.sessionID, host, directory), true);
             break;
-          case "session.deleted": {
-            const id = p.info && p.info.id;
-            state.parents.delete(id);
-            if (id && state.sessions.delete(id)) {
-              const res = await call("POST", "/v1/unregister", { id });
-              if (res.status !== 204 && res.status !== 404) log("WARN", refusal("/v1/unregister", res));
-              wake();
-            }
+          case "session.deleted":
+            if (p.info && p.info.id) await forget(p.info.id);
             break;
-          }
         }
       } catch (err) {
         log("WARN", `handling ${event && event.type}: ${describe(err)}`);
@@ -361,8 +469,8 @@ export const AgentbusPlugin = async ({ client, directory }) => {
         const id = input && input.sessionID;
         if (!id || !output || !Array.isArray(output.system)) return;
         // A host may place the text itself, as in OpenCode's AGENTS.md, which is in here by now.
-        if (output.system.some((s) => typeof s === "string" && s.includes(INSTRUCTIONS_OPENING))) return;
-        await learn(id, client, directory);
+        if (output.system.some(placed)) return;
+        await learn(id, host, directory);
         // A reply goes to the top-level session, so a subagent would never see it.
         if (state.parents.has(id)) return;
         output.system.push(INSTRUCTIONS);
@@ -372,3 +480,121 @@ export const AgentbusPlugin = async ({ client, directory }) => {
     },
   };
 };
+
+// Where the service keeps the IDs of the sessions it has listed.
+const STORED = "session:";
+
+// OpenCode 2 has loaded plugins once per folder, and unloads a folder's after an hour without a turn.
+// A context's session calls reach every session and go on working then, so any one will do for all.
+function hostV2(ctx) {
+  return {
+    version: 2,
+    async get(id) {
+      const info = await ctx.session.get({ sessionID: id });
+      const { busy = 0, idle = 0, updated, archived } = info.time;
+      return {
+        parentID: info.parentID,
+        directory: info.location.directory,
+        archived: archived !== undefined,
+        // A turn a dead process left unfinished isn't running in this one.
+        busy: busy > idle && busy >= STARTED,
+        active: Math.max(busy, idle, updated),
+      };
+    },
+    // OpenCode takes a prompt's ID once, so a message handed out again, as after the daemon was killed,
+    // doesn't start a second turn. queue waits for a turn that has just begun.
+    prompt: (id, text, message) =>
+      ctx.session.prompt({ sessionID: id, id: `msg_agentbus_${message}`, text, delivery: "queue" }),
+  };
+}
+
+// restore lists again the sessions the service had listed when it last stopped.
+async function restore(host) {
+  let after;
+  do {
+    const page = await state.storage.scan({ prefix: STORED, after, limit: 100 });
+    for (const { key } of page.entries) {
+      const id = key.slice(STORED.length);
+      if (state.sessions.has(id)) continue;
+      const info = await host.get(id).catch(() => null);
+      if (info && !info.archived && Date.now() - info.active < QUIET_MAX) add(id, info, host);
+      else await state.storage.remove(key);
+    }
+    after = page.next;
+  } while (after);
+}
+
+const EVENTS_V2 = [
+  "session.created",
+  "session.forked",
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.archived",
+  "session.deleted",
+];
+
+async function eventV2(event, host) {
+  const id = event.data.sessionID;
+  switch (event.type) {
+    case "session.archived":
+    case "session.deleted":
+      return forget(id);
+    case "session.created":
+    case "session.forked":
+      await learn(id, host);
+      return attach(id);
+    default:
+      setIdle(await learn(id, host), event.type !== "session.execution.started");
+  }
+}
+
+// watch follows this process's sessions until OpenCode unloads the folder's plugins.
+async function watch(ctx, host) {
+  for await (const event of ctx.event.subscribe({ types: EVENTS_V2 })) {
+    // Not awaited: the daemon being away mustn't hold up the next event.
+    eventV2(event, host).catch((err) => log("WARN", `handling ${event.type}: ${describe(err)}`));
+  }
+}
+
+// OpenCode 2's plugin.
+async function setup(ctx) {
+  // 1.19.6 calls this as well as server, with a context that has no sessions.
+  if (!ctx.session) return;
+  try {
+    const host = hostV2(ctx);
+    if (SERVICE) state.storage = ctx.storage;
+    start(2);
+    watch(ctx, host).catch((err) => log("WARN", `following OpenCode's events: ${describe(err)}`));
+    // OpenCode gives a subagent's commands the subagent's own ID, after any plugin's shell hook.
+    await ctx.tool.hook("execute.before", async ({ sessionID }) => {
+      try {
+        await learn(sessionID, host);
+        await Promise.race([attach(sessionID), sleep(ATTACH_WAIT)]);
+      } catch (err) {
+        problem(describe(err));
+      }
+    });
+    await ctx.session.hook("context", async (event) => {
+      try {
+        if (event.system.some((part) => placed(part.text))) return;
+        await learn(event.sessionID, host);
+        // A reply goes to the top-level session, so a subagent would never see it.
+        if (state.parents.has(event.sessionID)) return;
+        event.system.push({ type: "text", text: INSTRUCTIONS });
+      } catch (err) {
+        log("WARN", `context: ${describe(err)}`);
+      }
+    });
+    if (SERVICE && !state.restored) {
+      state.restored = true;
+      restore(host).catch((err) => log("WARN", `listing the service's sessions again: ${describe(err)}`));
+    }
+  } catch (err) {
+    log("WARN", `loading in OpenCode 2: ${describe(err)}`);
+  }
+}
+
+// server is for OpenCode 1, which reads a default export's before a named one.
+export default { id: "agentbus", setup, server: AgentbusPlugin };

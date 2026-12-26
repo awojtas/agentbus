@@ -368,7 +368,7 @@ func TestSetupWarnsOffPath(t *testing.T) {
 }
 
 // Setup promises that sessions register only for the harnesses where they will.
-func TestSetupWarnsOfOpenCode2(t *testing.T) {
+func TestSetupWarnsOfAnOldOpenCode2(t *testing.T) {
 	startHookDaemon(t) // a host runs the daemon, so setup reaches only the harnesses
 	old := uninstallService
 	t.Cleanup(func() { uninstallService = old })
@@ -379,10 +379,11 @@ func TestSetupWarnsOfOpenCode2(t *testing.T) {
 		codex, warns bool
 		says, not    string
 	}{
-		{"version 1", "1.19.6", true, false, "\nSessions started from now on register themselves; restart", "in version"},
-		{"version 2", "opencode v2.6.7", true, true, "\nCodex sessions started from now on register themselves; restart", "\nSessions started"},
-		{"version 2 alone", "opencode v2.6.7", false, true, "OpenCode plugin: added", promise},
-		{"unreadable", "who knows", true, false, "OpenCode's only in version 1", "Warning"},
+		{"version 1", "1.19.6", true, false, "\nSessions started from now on register themselves; restart", "Warning"},
+		{"version 2", "opencode v2.6.7", true, false, "\nSessions started from now on register themselves; restart", "Warning"},
+		{"old version 2", "opencode v2.2.7", true, true, "\nCodex sessions started from now on register themselves; restart", "\nSessions started"},
+		{"old version 2 alone", "opencode v2.2.7", false, true, "OpenCode plugin: added", promise},
+		{"unreadable", "who knows", true, false, "\nSessions started from now on register themselves; restart", "Warning"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -406,15 +407,15 @@ func TestSetupWarnsOfOpenCode2(t *testing.T) {
 			}
 			r := runCLI("", nil, "setup")
 			if r.code != exitOK || !strings.Contains(r.stdout, tc.says) || strings.Contains(r.stdout, tc.not) ||
-				strings.Contains(r.stdout, "only in OpenCode 1") != tc.warns || strings.Contains(r.stdout, "Codex hooks: added") != tc.codex {
+				strings.Contains(r.stdout, "2.3.0 or later") != tc.warns || strings.Contains(r.stdout, "Codex hooks: added") != tc.codex {
 				t.Errorf("setup = %d %q %q", r.code, r.stdout, r.stderr)
 			}
 			r = runCLI("", nil, "setup", "--json")
 			var rep struct{ OpenCodeWarning string }
-			if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil || r.code != exitOK || strings.Contains(rep.OpenCodeWarning, "2.6.7") != tc.warns {
+			if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil || r.code != exitOK || strings.Contains(rep.OpenCodeWarning, "2.2.7") != tc.warns {
 				t.Errorf("setup --json = %d %q: %v", r.code, r.stdout, err)
 			}
-			if r = runCLI("", nil, "setup", "--undo"); r.code != exitOK || strings.Contains(r.stdout+r.stderr, "OpenCode 1") {
+			if r = runCLI("", nil, "setup", "--undo"); r.code != exitOK || strings.Contains(r.stdout+r.stderr, "2.3.0") {
 				t.Errorf("setup --undo = %d %q %q; want no warning", r.code, r.stdout, r.stderr)
 			}
 		})

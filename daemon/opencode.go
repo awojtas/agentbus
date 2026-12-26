@@ -11,10 +11,13 @@ import (
 
 // openCodePollWait bounds how long a plugin's poll waits for a message; the plugin's own request
 // timeout is longer. openCodeResultWait bounds how long a message handed to a plugin waits for its
-// result. Tests shorten both.
+// result. Tests shorten them.
 var (
 	openCodePollWait   = 25 * time.Second
 	openCodeResultWait = 30 * time.Second
+	// openCodeRestartWait is how long OpenCode's background service may be away before its sessions
+	// have ended: long enough to update and restart it.
+	openCodeRestartWait = time.Minute
 )
 
 const (
@@ -40,6 +43,8 @@ type openCode struct {
 	wake chan struct{}
 	// idle is each OpenCode process's idle sessions, from its latest poll.
 	idle map[int]map[string]bool
+	// died is when each background service that sessions are still registered to was first found dead.
+	died map[int]time.Time
 }
 
 type offer struct {
@@ -52,17 +57,30 @@ type offer struct {
 }
 
 func newOpenCode(changed func()) *openCode {
-	return &openCode{changed: changed, offers: map[string]*offer{}, wake: make(chan struct{}), idle: map[int]map[string]bool{}}
+	return &openCode{changed: changed, offers: map[string]*offer{}, wake: make(chan struct{}), idle: map[int]map[string]bool{}, died: map[int]time.Time{}}
 }
 
-// status is idle or busy as the session's process last polled, and idle before its first poll.
+// status is idle or busy as the session's process last polled, and idle before its first poll. A
+// session whose background service has just died is busy, so its messages wait for the service.
 func (o *openCode) status(h wire.Handle) wire.SessionStatus {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if h.PID != 0 && !alive(h.PID) {
 		delete(o.idle, h.PID)
-		return wire.StatusGone
+		if !h.OpenCodeService {
+			return wire.StatusGone
+		}
+		died, ok := o.died[h.PID]
+		if !ok {
+			died = time.Now()
+			o.died[h.PID] = died
+		}
+		if time.Since(died) >= openCodeRestartWait {
+			return wire.StatusGone
+		}
+		return wire.StatusBusy
 	}
+	delete(o.died, h.PID)
 	if idle, ok := o.idle[h.PID]; ok && !idle[h.OpenCodeSession] {
 		return wire.StatusBusy
 	}

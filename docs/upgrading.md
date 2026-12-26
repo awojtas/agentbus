@@ -61,8 +61,8 @@ which every server accepts.
    install the new CLI; within a minute the daemon restarts onto it.
 3. **The CLIs.** Install the CLI built from the same release as the workstation's daemon, then run
    `agentbus opencode install` again where OpenCode runs, unless a standalone daemon runs there,
-   which updates the plugin when it restarts; a running OpenCode loads the new plugin at its next
-   start. Spammy's `spammy-update` installs the listener and CLI together, and holds a release whose
+   which updates the plugin when it restarts; a running OpenCode 1 loads the new plugin at its next
+   start, and OpenCode 2 at once. Spammy's `spammy-update` installs the listener and CLI together, and holds a release whose
    protocol the relay doesn't speak yet; the OpenCode plugin is still yours to reinstall.
    On its own, also run `agentbus setup` again on each workstation with Codex: only setup updates
    Codex's sandbox rule, which lets agents run the commands a release adds, such as `thread` and

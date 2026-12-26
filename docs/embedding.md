@@ -117,9 +117,13 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 - Run `agentbus opencode install` on each host that runs OpenCode, from the CLI at the daemon's
   version, and again after updating agentbus: the plugin speaks the CLI's protocol. A running
-  OpenCode loads it at its next start.
-- Only OpenCode 1 works. With OpenCode 2 on `PATH`, `opencode install` still writes the plugin and
-  exits 0, and warns on standard error that its sessions can't be reached.
+  OpenCode 1 loads it at its next start, and OpenCode 2 at once.
+- The plugin works in OpenCode 1, and in 2 from 2.3.0. With an older 2 on `PATH`, `opencode install`
+  still writes it and exits 0, and warns on standard error.
+- OpenCode 2 runs its sessions in one background service, whose environment is that of whichever
+  launch started it, so a session there is titled by its folder. A launcher that gives its sessions
+  their own title, group and roles, or reads its own variables in their commands, starts them with
+  `opencode --standalone`.
 
 ### A person's view
 
@@ -192,6 +196,10 @@ existing version's.
 
 #### Protocol history
 
+- **2.13**: `subagents` in a registration, the sessions whose commands speak for it, and
+  `openCodeService` in its handle, which marks OpenCode 2's background service; the daemon's own
+  listing gives `subagents` too. Only a workstation's plugin and daemon use them, but a broker before
+  2.13 refuses a 2.13 daemon, so the relay moves first.
 - **2.12**: `GET /v1/threads` takes `text`, `group` and `noReply`, which keep the threads with a
   message containing a text, with a session in a group, or started in a period and without a reply. A
   broker before 2.12 refuses a 2.12 daemon, so the relay moves first; through the daemon a filtered

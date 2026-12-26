@@ -4,6 +4,7 @@ package wire
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,7 +14,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.12"
+const ProtocolVersion = "2.13"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -30,6 +31,9 @@ const MaxName = 200
 
 // MaxRoles bounds how many roles one session has.
 const MaxRoles = 16
+
+// MaxSubagents bounds how many subagents one registration lists.
+const MaxSubagents = 256
 
 // SendWait is how long a send waits for its delivery result before reporting the message as queued.
 const SendWait = 30 * time.Second
@@ -81,7 +85,13 @@ type Session struct {
 	Unheard bool `json:"unheard,omitempty"`
 	// Muted is a session a person has muted: it can't send, and no other session can send to it.
 	Muted bool `json:"muted,omitempty"`
+	// Subagents is Registration.Subagents. Only a daemon gives it, for its own host's sessions.
+	Subagents []string `json:"subagents,omitempty"`
 }
+
+// Speaks reports whether a command whose session identity is id speaks for the session: it is the
+// session's own, or one of its subagents'.
+func (s Session) Speaks(id string) bool { return s.ID == id || slices.Contains(s.Subagents, id) }
 
 // Registration is what a session's hook or plugin sends its host's daemon. Registering again with
 // the same ID replaces the earlier registration, handle included. Roles are what the host or the
@@ -96,6 +106,9 @@ type Registration struct {
 	Purpose string  `json:"purpose,omitempty"`
 	Harness Harness `json:"harness"`
 	Handle  Handle  `json:"handle"`
+	// Subagents are the IDs of the sessions whose commands speak for this one, for a harness that gives
+	// a subagent's commands an ID of their own. The broker never sees them.
+	Subagents []string `json:"subagents,omitempty"`
 }
 
 // Handle is how the daemon reaches a session. It stays on the session's host: the broker never
@@ -109,6 +122,9 @@ type Handle struct {
 	CodexRollout string `json:"codexRollout,omitempty"`
 	// OpenCodeSession is an OpenCode session's ID; PID is then the OpenCode process holding it.
 	OpenCodeSession string `json:"openCodeSession,omitempty"`
+	// OpenCodeService marks PID as OpenCode 2's shared background service, which holds the same
+	// sessions once it has restarted.
+	OpenCodeService bool `json:"openCodeService,omitempty"`
 	// Pane is unread; it stays because it's on the wire.
 	Pane string `json:"pane,omitempty"`
 }
