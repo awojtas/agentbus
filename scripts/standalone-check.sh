@@ -166,6 +166,9 @@ step_machine() {
 	local user
 	say "this machine: $(uname -srm), $(systemctl --version | head -n 1)"
 	command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || sudo apt-get install -y openssh-server
+	# GitHub's image gives every login the runner user's XDG folders; a clean machine doesn't.
+	grep '^XDG_' /etc/environment >&2 || true
+	sudo sed -i '/^XDG_/d' /etc/environment
 	sudo systemctl start ssh
 	(cd "$repo" && go build -o "$state/claude" ./internal/fakeclaude/claude)
 	sudo install -m 755 "$state/claude" /usr/local/bin/claude
