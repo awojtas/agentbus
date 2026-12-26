@@ -4,11 +4,17 @@
 #
 #   scripts/standalone-check.sh <step>
 #
-# It creates users and changes /etc/hosts, so run it only on a machine that is thrown away. Two new
-# users stand for two machines: "hub" runs the broker and "desk" is a workstation. Every command
-# runs in a fresh login of theirs. A command the docs give goes through `follow`, which fails when
-# the doc no longer gives it, so a wrong document fails here as a wrong command does.
+# It creates users and changes /etc, so it runs only on GitHub's own runners, which are thrown away
+# afterwards. Two new users stand for two machines: "hub" runs the broker and "desk" is a
+# workstation. Every command runs in a fresh login of theirs. A command the docs give goes through
+# `follow`, which fails when the doc no longer gives it, so a wrong document fails here as a wrong
+# command does.
 set -euo pipefail
+
+if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+	echo "$0: this changes the machine's users and services, so it runs only on GitHub's own runners" >&2
+	exit 1
+fi
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 state=${STANDALONE_STATE:-/tmp/standalone}
@@ -201,6 +207,8 @@ step_machine() {
 END
 		cp .claude/settings.json .codex/hooks.json
 		printf "model = \"gpt\"\n" >.codex/config.toml'
+	as hub 'cat .bash_profile' >&2
+	as hub 'rm .bash_profile'; as desk 'rm .bash_profile' # TEMPORARY
 	for user in hub desk; do files "$user" >"$state/files-$user"; done
 }
 
@@ -219,7 +227,7 @@ step_install() {
 	cmd=$(sed -n "s/^  \(echo 'export PATH=.*\)/\1/p" "$state/install.out")
 	if [ -n "$cmd" ]; then
 		say "$1: $cmd"
-		as "$1" "ls -A ~; $cmd" >&2
+		as "$1" "$cmd" >&2
 	fi
 	as "$1" 'agentbus version' | tee "$state/version" >&2
 	[ "$(cut -d' ' -f1 "$state/version")" = "${2:-$(latest_release)}" ] || fail "that isn't the release asked for"
