@@ -612,8 +612,8 @@ binary, so it matches the CLI, and OpenCode doesn't fetch it from npm on its fir
 
 #### OpenCode 2
 
-Seen with OpenCode 2.6.7 and 2.3.0 on Linux. The plugin's part for version 2 is its default export's
-`setup`, and it uses nothing OpenCode marks experimental.
+Seen with OpenCode 2.6.7 on Linux and native Windows, and 2.3.0 on Linux. The plugin's part for
+version 2 is its default export's `setup`, and it uses nothing OpenCode marks experimental.
 
 - **Identity.** OpenCode sets `OPENCODE_SESSION_ID` on each command itself, after any plugin, to the
   session running it. A subagent has its own, so the plugin adds it to its top-level session's
@@ -636,6 +636,8 @@ Seen with OpenCode 2.6.7 and 2.3.0 on Linux. The plugin's part for version 2 is 
   - When the service stops, its sessions are listed as busy for a minute, so messages wait. The
     plugin keeps their IDs in OpenCode's plugin storage and registers them again once a folder is
     opened in the new service, as a TUI left open does. Past the minute they have ended, until then.
+  - On Windows, a service first started in an SSH login stops when that login ends, since the SSH
+    server ends what it started.
 
 ## CLI
 
