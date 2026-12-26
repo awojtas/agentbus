@@ -118,7 +118,8 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 - Run `agentbus opencode install` on each host that runs OpenCode, from the CLI at the daemon's
   version, and again after updating agentbus: the plugin speaks the CLI's protocol. A running
   OpenCode loads it at its next start.
-- Only OpenCode V1 is supported.
+- Only OpenCode 1 works. With OpenCode 2 on `PATH`, `opencode install` still writes the plugin and
+  exits 0, and warns on standard error that its sessions can't be reached.
 
 ### A person's view
 

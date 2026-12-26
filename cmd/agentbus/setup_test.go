@@ -367,6 +367,60 @@ func TestSetupWarnsOffPath(t *testing.T) {
 	t.Run("npm's shim on PATH", func(t *testing.T) { harness("Claude Code"); check(t, false) })
 }
 
+// Setup promises that sessions register only for the harnesses where they will.
+func TestSetupWarnsOfOpenCode2(t *testing.T) {
+	startHookDaemon(t) // a host runs the daemon, so setup reaches only the harnesses
+	old := uninstallService
+	t.Cleanup(func() { uninstallService = old })
+	uninstallService = func(string) error { return nil }
+	const promise = "essions started from now on register themselves"
+	for _, tc := range []struct {
+		name, out    string
+		codex, warns bool
+		says, not    string
+	}{
+		{"version 1", "1.19.6", true, false, "\nSessions started from now on register themselves; restart", "in version"},
+		{"version 2", "opencode v2.6.7", true, true, "\nCodex sessions started from now on register themselves; restart", "\nSessions started"},
+		{"version 2 alone", "opencode v2.6.7", false, true, "OpenCode plugin: added", promise},
+		{"unreadable", "who knows", true, false, "OpenCode's only in version 1", "Warning"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("USERPROFILE", dir)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "xdg"))
+			t.Setenv("APPDATA", filepath.Join(dir, "xdg"))
+			t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude"))
+			t.Setenv("CODEX_HOME", filepath.Join(dir, "codex"))
+			fakeOpenCode(t, tc.out)
+			if tc.codex {
+				if err := os.MkdirAll(filepath.Join(dir, "codex"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				// So that there is no warning about PATH.
+				for _, shim := range []string{"agentbus", "agentbus.cmd"} {
+					if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), shim), nil, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			r := runCLI("", nil, "setup")
+			if r.code != exitOK || !strings.Contains(r.stdout, tc.says) || strings.Contains(r.stdout, tc.not) ||
+				strings.Contains(r.stdout, "only in OpenCode 1") != tc.warns || strings.Contains(r.stdout, "Codex hooks: added") != tc.codex {
+				t.Errorf("setup = %d %q %q", r.code, r.stdout, r.stderr)
+			}
+			r = runCLI("", nil, "setup", "--json")
+			var rep struct{ OpenCodeWarning string }
+			if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil || r.code != exitOK || strings.Contains(rep.OpenCodeWarning, "2.6.7") != tc.warns {
+				t.Errorf("setup --json = %d %q: %v", r.code, r.stdout, err)
+			}
+			if r = runCLI("", nil, "setup", "--undo"); r.code != exitOK || strings.Contains(r.stdout+r.stderr, "OpenCode 1") {
+				t.Errorf("setup --undo = %d %q %q; want no warning", r.code, r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
 // A launcher names a session with AGENTBUS_TITLE; empty or unset, the folder's name stays the title.
 func TestHookTitle(t *testing.T) {
 	old := getppid

@@ -2,8 +2,11 @@ package opencode
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -38,5 +41,47 @@ func TestPluginPath(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/cfg")
 	if p, err := PluginPath(); err != nil || p != filepath.Join("/cfg", "opencode", "plugins", "agentbus.js") {
 		t.Fatalf("PluginPath = %q, %v", p, err)
+	}
+}
+
+// Version reads what each major version of OpenCode prints, seen from 1.19.6 and 2.6.7, and answers
+// nothing when OpenCode isn't there, fails, or prints something else.
+func TestVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name, line, want string
+		exit             int
+	}{
+		{"version 1", "1.19.6", "1.19.6", 0},
+		{"version 2", "opencode v2.6.7", "2.6.7", 0},
+		{"prerelease", "opencode v2.0.0-beta.1", "2.0.0-beta.1", 0},
+		{"something else", "needs glibc 2.39.1 or later", "", 0},
+		{"failing", "opencode v2.6.7", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			name, body := "opencode", fmt.Sprintf("#!/bin/sh\necho '%s'\nexit %d\n", tc.line, tc.exit)
+			if runtime.GOOS == "windows" {
+				name, body = "opencode.cmd", fmt.Sprintf("@echo %s\r\n@exit /b %d\r\n", tc.line, tc.exit)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			if got := Version(); got != tc.want {
+				t.Errorf("Version() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	t.Setenv("PATH", "")
+	if got := Version(); got != "" {
+		t.Errorf("Version() with no OpenCode = %q", got)
+	}
+}
+
+func TestVersionWarning(t *testing.T) {
+	for version, warns := range map[string]bool{"": false, "0.0.0-dev-202611170722": false, "1.19.6": false, "2.6.7": true, "2.0.0-beta.1": true, "10.0.0": true} {
+		if got := VersionWarning(version); (got != "") != warns || warns && !strings.Contains(got, version) {
+			t.Errorf("VersionWarning(%q) = %q; want one: %v", version, got, warns)
+		}
 	}
 }

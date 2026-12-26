@@ -254,14 +254,22 @@ func (c *cli) openCode(args []string) int {
 		fmt.Fprintf(c.stderr, "agentbus opencode install: %v\n", err)
 		return exitRefused
 	}
+	warning := opencode.VersionWarning(opencode.Version())
 	if c.json {
-		if err := c.printJSON(map[string]string{"path": path}); err != nil {
+		out := map[string]string{"path": path}
+		if warning != "" {
+			out["warning"] = warning
+		}
+		if err := c.printJSON(out); err != nil {
 			fmt.Fprintf(c.stderr, "agentbus opencode install: %v\n", err)
 			return exitRefused
 		}
 		return exitOK
 	}
 	fmt.Fprintln(c.stdout, path)
+	if warning != "" {
+		fmt.Fprintf(c.stderr, "Warning: %s\n", warning) // standard output is only the path
+	}
 	return exitOK
 }
 

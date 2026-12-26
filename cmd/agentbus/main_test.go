@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -609,6 +610,7 @@ func TestVersion(t *testing.T) {
 func TestOpenCodeInstall(t *testing.T) {
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("PATH", "")
 	want := filepath.Join(cfg, "opencode", "plugins", "agentbus.js")
 	r := runCLI("", nil, "opencode", "install")
 	if r.code != 0 || r.stdout != want+"\n" {
@@ -627,6 +629,46 @@ func TestOpenCodeInstall(t *testing.T) {
 		if r := runCLI("", nil, args...); r.code != 2 {
 			t.Errorf("%v: exit %d", args, r.code)
 		}
+	}
+}
+
+// fakeOpenCode puts on PATH, alone, an opencode that prints out for its version.
+func fakeOpenCode(t *testing.T, out string) {
+	t.Helper()
+	dir := t.TempDir()
+	name, body := "opencode", "#!/bin/sh\necho '"+out+"'\n"
+	if runtime.GOOS == "windows" {
+		name, body = "opencode.cmd", "@echo "+out+"\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+}
+
+// The plugin is installed whatever OpenCode's version, and standard output stays its path; only a
+// version known not to load it is warned about.
+func TestOpenCodeInstallWarnsOfVersion2(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	for _, tc := range []struct {
+		out   string
+		warns bool
+	}{{"1.19.6", false}, {"opencode v2.6.7", true}, {"who knows", false}} {
+		t.Run(tc.out, func(t *testing.T) {
+			fakeOpenCode(t, tc.out)
+			r := runCLI("", nil, "opencode", "install")
+			if r.code != exitOK || !strings.HasSuffix(r.stdout, "agentbus.js\n") || strings.Count(r.stdout, "\n") != 1 {
+				t.Errorf("opencode install = %d %q", r.code, r.stdout)
+			}
+			if warned := strings.Contains(r.stderr, "2.6.7") && strings.Contains(r.stderr, "only in OpenCode 1"); warned != tc.warns || !tc.warns && r.stderr != "" {
+				t.Errorf("stderr = %q; want a warning: %v", r.stderr, tc.warns)
+			}
+			r = runCLI("", nil, "opencode", "install", "--json")
+			var out struct{ Path, Warning string }
+			if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != exitOK || out.Path == "" || (out.Warning != "") != tc.warns {
+				t.Errorf("opencode install --json = %d %q: %v", r.code, r.stdout, err)
+			}
+		})
 	}
 }
 
