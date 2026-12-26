@@ -16,9 +16,11 @@ on:
   workflow_dispatch:
 
 # A pull request's runs are grouped by its number, not github.ref: once it has merged, editing it
-# still starts a run, whose ref is refs/heads/main, and that would cancel main's release run.
+# still starts a run, whose ref is refs/heads/main, and that would cancel main's release run. Such a
+# run uses the workflow in its own merge commit, and the older ones' group is publish-<ref>, so the
+# group here must never be that.
 concurrency:
-  group: publish-${{ github.event.pull_request.number || github.ref }}
+  group: publish-run-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
