@@ -31,6 +31,18 @@ When a scheduled run fails, it opens an issue, or comments on the one already op
 
 A run that fails before `Check Codex` is npm's or the runner's trouble, not a break in agentbus.
 
+## Proving the standalone setup
+
+CI's tests stub the service manager. The `Standalone` workflow doesn't: weekly, and by hand (`gh workflow run standalone.yml`), it follows the README, [`api.md`](api.md#backing-up-and-restoring) and [`upgrading.md`](upgrading.md) with the **latest published release** on GitHub's own clean runners, with real systemd user services. It runs the documents' own commands, and fails when a document no longer gives one. The harness is a stand-in for Claude Code (`internal/fakeclaude/claude`), so it needs no sign-in and no secrets.
+
+- `first-machine` has two new users stand for the broker's machine and a workstation. It installs an older release with `install.sh`, sets both up, sends a message and its reply, upgrades, changes the secret, backs up, restores in place, and runs `agentbus setup --undo`, checking what that leaves.
+- `new-machine` restores that broker onto a second machine, where the workstation joins with the token it already had.
+- `npm` installs the package, then runs `setup broker` and `--undo`.
+
+After each step, every earlier thread must read the same from both machines. It doesn't cover Windows, a second machine over a network, Codex or OpenCode beyond the files setup writes for them, or retention.
+
+It holds up no pull request or release. As it tests what is published, a fix shows only once it is released: run it again after the merge's `Publish` run. When it fails, the failing step names the command or the document; `scripts/standalone-check.sh` is what it runs, only ever on a machine that is thrown away. A failed scheduled run opens an issue, or comments on the one already open.
+
 ## Version numbers
 
 `scripts/nextversion` picks the tag. A push is the next **major** (`v1.0.0`, then `v2.0.0`) when either:

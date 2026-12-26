@@ -161,6 +161,56 @@ func TestInstallScript(t *testing.T) {
 	}
 }
 
+// What the script says to run when its folder isn't on PATH must work for bash, which reads only the
+// first of ~/.bash_profile, ~/.bash_login and ~/.profile that exists.
+func TestInstallScriptPathAdvice(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skip("install.sh is for Linux on amd64 and arm64")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	rel := newFakeRelease(t, "agentbus", runtime.GOARCH)
+	rel.add("v1.0.0", true)
+	rel.latest = "v1.0.0"
+	srv := httptest.NewServer(rel)
+	t.Cleanup(srv.Close)
+
+	for _, profiles := range [][]string{nil, {".profile"}, {".profile", ".bash_login"}, {".profile", ".bash_login", ".bash_profile"}} {
+		t.Run(strings.Join(profiles, " "), func(t *testing.T) {
+			home := t.TempDir()
+			for _, p := range profiles {
+				if err := os.WriteFile(filepath.Join(home, p), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "AGENTBUS_RELEASES_URL=" + srv.URL}
+			install := exec.Command("sh", "install.sh")
+			install.Env = env
+			out, err := install.CombinedOutput()
+			if err != nil {
+				t.Fatalf("install: %v\n%s", err, out)
+			}
+			_, advice, ok := strings.Cut(string(out), "\n  echo ")
+			if !ok {
+				t.Fatalf("no command to put it on PATH:\n%s", out)
+			}
+			add := exec.Command(bash, "-c", "echo "+advice)
+			add.Env = env
+			if out, err := add.CombinedOutput(); err != nil {
+				t.Fatalf("echo %s: %v\n%s", advice, err, out)
+			}
+			login := exec.Command(bash, "-lc", "command -v agentbus")
+			login.Env = env
+			got, _ := login.Output()
+			if want := filepath.Join(home, ".local", "bin", "agentbus"); strings.TrimSpace(string(got)) != want {
+				t.Errorf("a new login finds agentbus at %q, want %s, after:\necho %s", got, want, advice)
+			}
+		})
+	}
+}
+
 // fakeRelease serves what GitHub serves under /releases: /download/<tag>/<asset>, and
 // /latest/download/<asset> for the latest tag.
 type fakeRelease struct {

@@ -371,3 +371,31 @@ func TestInstallRefusesUnreadableSettings(t *testing.T) {
 		t.Errorf("settings.json = %q", got)
 	}
 }
+
+// A file setup created goes with what setup put in it: an undo leaves no empty settings behind.
+func TestUndoRemovesTheFilesInstallCreated(t *testing.T) {
+	h := newHome(t, "claude", "codex", "opencode")
+	files := []string{
+		filepath.Join(h.claude, "settings.json"),
+		filepath.Join(h.codex, "hooks.json"),
+		filepath.Join(h.codex, "config.toml"),
+		filepath.Join(h.codex, "rules", "agentbus.rules"),
+		h.opencode,
+	}
+	if _, err := Install(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !exists(f) {
+			t.Fatalf("Install didn't write %s", f)
+		}
+	}
+	if _, err := Undo(); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if exists(f) {
+			t.Errorf("undo left %s, holding %q", f, read(t, f))
+		}
+	}
+}

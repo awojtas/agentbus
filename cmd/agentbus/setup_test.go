@@ -325,7 +325,13 @@ func TestSetupWarnsOffPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	add := `echo 'export PATH="` + filepath.Dir(exe) + `:$PATH"' >>~/.profile`
+	// bash reads only this one when it is there.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	add := `echo 'export PATH="` + filepath.Dir(exe) + `:$PATH"' >>~/.bash_profile`
 	if runtime.GOOS == "windows" {
 		add = `[Environment]::SetEnvironmentVariable('Path', "` + filepath.Dir(exe) + `;" + `
 	}

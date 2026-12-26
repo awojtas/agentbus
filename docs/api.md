@@ -320,6 +320,9 @@ What each other workstation needs:
 - **`agentbus setup workstation <token>`**, with the token step 5 printed, when either changed: the
   address, or the keys because there was no copy of `keys.pem`. The messages are there either way.
 
+Sessions that were running on a machine that died, with no `--undo` run there, stay listed as live
+(#217). Where that puts a title on two hosts, send to `host/title`.
+
 ##### Moving the broker
 
 1. Install agentbus on the new machine, the same release or a newer one.
@@ -734,8 +737,10 @@ and `--url` in `broker-setup.json` in the configuration folder, so a later setup
 them again; giving `--keep` anew replaces the broker service and restarts it. `--json` prints `{role, broker, joined, host, url, daemon, token, harnesses, warning, openCodeWarning, logout}`.
 Going back to the default retention takes `--keep 90d`.
 
-`--undo` removes the harnesses' set-up, both services and the join. It keeps the `broker` folder,
-which holds the broker's messages and keys, and prints its path when either is there, on standard
+`--undo` removes the harnesses' set-up, both services and the join, and tells the broker this
+machine's sessions are gone. When the broker can't be reached it says on standard error that they stay
+listed, and still exits 0. A settings file left with nothing in it is removed too. It keeps the
+`broker` folder, which holds the broker's messages and keys, and prints its path when either is there, on standard
 error with `--json`. While `broker.db` is there it also keeps `broker-setup.json`: a broker set up
 again without its `--keep` would prune the history to the default 90 days at once.
 
