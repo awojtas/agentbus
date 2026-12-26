@@ -332,11 +332,11 @@ step_restore_here() {
 # move-out: takes the broker off this machine, as "Moving the broker" says, leaving its files in
 # $moved.
 step_move_out() {
-	as hub 'pkill -u "$USER" -x claude'
-	as desk 'pkill -u "$USER" -x claude'
 	for u in hub desk; do sudo rm /home/$u/.local/bin/agentbus; (cd "$repo" && go build -o "$state/ab" ./cmd/agentbus); sudo install -o $u -m 755 "$state/ab" /home/$u/.local/bin/agentbus; done # TEMPORARY
 	follow hub docs/api.md 'agentbus setup --undo' | tee "$state/undo-hub" >&2
 	follow hub docs/api.md 'agentbus broker backup broker-copy.db' >&2
+	as hub 'pkill -u "$USER" -x claude'
+	as desk 'pkill -u "$USER" -x claude'
 	as hub 'cat broker-copy.db' >"$moved/broker-copy.db"
 	as hub 'cat ~/.config/agentbus/broker/keys.pem' >"$moved/keys.pem"
 	as hub 'cat ~/.config/agentbus/broker-setup.json' >"$moved/broker-setup.json"
