@@ -105,11 +105,8 @@ func (c *cli) printSteps(steps []setup.Step, undo bool, pathWarning, openCodeWar
 func registering(steps []setup.Step, notOpenCode bool) string {
 	const promise = "essions started from now on register themselves"
 	var others []string
-	unread := false
 	for _, s := range steps {
-		if s.Harness == "OpenCode" {
-			unread = s.Version == ""
-		} else if !slices.Contains(others, s.Harness) {
+		if s.Harness != "OpenCode" && !slices.Contains(others, s.Harness) {
 			others = append(others, s.Harness)
 		}
 	}
@@ -118,8 +115,6 @@ func registering(steps []setup.Step, notOpenCode bool) string {
 		return ""
 	case notOpenCode:
 		return strings.Join(others, " and ") + " s" + promise
-	case unread:
-		return "S" + promise + ", OpenCode's only in version 1"
 	}
 	return "S" + promise
 }

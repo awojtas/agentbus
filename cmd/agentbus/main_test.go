@@ -647,20 +647,20 @@ func fakeOpenCode(t *testing.T, out string) {
 }
 
 // The plugin is installed whatever OpenCode's version, and standard output stays its path; only a
-// version known not to load it is warned about.
-func TestOpenCodeInstallWarnsOfVersion2(t *testing.T) {
+// version known not to work with it is warned about.
+func TestOpenCodeInstallWarnsOfAnOldVersion2(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, tc := range []struct {
 		out   string
 		warns bool
-	}{{"1.19.6", false}, {"opencode v2.6.7", true}, {"who knows", false}} {
+	}{{"1.19.6", false}, {"opencode v2.2.7", true}, {"opencode v2.6.7", false}, {"who knows", false}} {
 		t.Run(tc.out, func(t *testing.T) {
 			fakeOpenCode(t, tc.out)
 			r := runCLI("", nil, "opencode", "install")
 			if r.code != exitOK || !strings.HasSuffix(r.stdout, "agentbus.js\n") || strings.Count(r.stdout, "\n") != 1 {
 				t.Errorf("opencode install = %d %q", r.code, r.stdout)
 			}
-			if warned := strings.Contains(r.stderr, "2.6.7") && strings.Contains(r.stderr, "only in OpenCode 1"); warned != tc.warns || !tc.warns && r.stderr != "" {
+			if warned := strings.Contains(r.stderr, "2.2.7") && strings.Contains(r.stderr, "2.3.0 or later"); warned != tc.warns || !tc.warns && r.stderr != "" {
 				t.Errorf("stderr = %q; want a warning: %v", r.stderr, tc.warns)
 			}
 			r = runCLI("", nil, "opencode", "install", "--json")

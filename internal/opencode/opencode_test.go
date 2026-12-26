@@ -79,7 +79,7 @@ func TestVersion(t *testing.T) {
 }
 
 func TestVersionWarning(t *testing.T) {
-	for version, warns := range map[string]bool{"": false, "0.0.0-dev-202611170722": false, "1.19.6": false, "2.6.7": true, "2.0.0-beta.1": true, "10.0.0": true} {
+	for version, warns := range map[string]bool{"": false, "0.0.0-dev-202611170722": false, "1.19.6": false, "2.0.0-beta.1": true, "2.2.7": true, "2.3.0": false, "2.6.7": false, "3.0.0": false} {
 		if got := VersionWarning(version); (got != "") != warns || warns && !strings.Contains(got, version) {
 			t.Errorf("VersionWarning(%q) = %q; want one: %v", version, got, warns)
 		}

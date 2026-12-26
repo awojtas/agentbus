@@ -125,7 +125,7 @@ func (c *cli) check(r *statusReport) int {
 			strings.Join(cfg.IdentityVars, ", "))
 	}
 	for _, s := range sessions {
-		if s.Host != cfg.Host || s.ID != me {
+		if s.Host != cfg.Host || !s.Speaks(me) {
 			continue
 		}
 		r.Session = s.Host + "/" + s.Title

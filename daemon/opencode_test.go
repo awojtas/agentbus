@@ -397,3 +397,53 @@ func TestLoopbackServedOnWindows(t *testing.T) {
 		t.Errorf("with a wrong token: %d", st)
 	}
 }
+
+func refusedAs(err error, code wire.ErrorCode) bool {
+	var we *wire.Error
+	return errors.As(err, &we) && we.Code == code
+}
+
+// OpenCode 2 gives a subagent's commands the subagent's own session ID, so a registration lists the
+// subagents that speak for it.
+func TestASubagentSpeaksForItsSession(t *testing.T) {
+	h := start(t)
+	reg := wire.Registration{ID: "ses_a", Title: "oc", Harness: wire.HarnessOpenCode,
+		Handle: wire.Handle{OpenCodeSession: "ses_a", PID: os.Getpid()}, Subagents: []string{"ses_sub"}}
+	h.register(t, reg)
+	h.waitListed(t, "oc")
+	sub := wire.Identity{idVar: "ses_sub"}
+
+	m, err := h.cl.Send(context.Background(), wire.SendRequest{ID: "m1", From: sub, To: "recv", Text: "hello"})
+	if err != nil || m.From != "ses_a" || m.FromTitle != "oc" {
+		t.Fatalf("a subagent's send = %+v, %v; want it from ses_a", m, err)
+	}
+	if _, err := h.cl.Post(context.Background(), m.Thread, wire.PersonPostRequest{From: sub, Text: "hi"}); !refusedAs(err, wire.ErrNotPerson) {
+		t.Errorf("a subagent posting as a person = %v, want %s", err, wire.ErrNotPerson)
+	}
+	sessions, err := h.cl.Sessions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if s.ID == "ses_sub" {
+			t.Error("the subagent is listed")
+		}
+		if s.Speaks("ses_sub") != (s.ID == "ses_a") {
+			t.Errorf("%s speaks for ses_sub: %v", s.ID, s.Speaks("ses_sub"))
+		}
+	}
+
+	// Registering again without it ends that.
+	reg.Subagents = nil
+	h.register(t, reg)
+	if _, err := h.cl.Send(context.Background(), wire.SendRequest{ID: "m2", From: sub, To: "recv", Text: "hello"}); !refusedAs(err, wire.ErrUnknownSender) {
+		t.Errorf("a send from a subagent no longer listed = %v, want %s", err, wire.ErrUnknownSender)
+	}
+
+	for _, bad := range [][]string{{""}, {strings.Repeat("x", wire.MaxName+1)}, make([]string, wire.MaxSubagents+1)} {
+		reg.Subagents = bad
+		if _, err := h.cl.Register(context.Background(), reg); !refusedAs(err, wire.ErrBadRequest) {
+			t.Errorf("registering %d subagents = %v, want %s", len(bad), err, wire.ErrBadRequest)
+		}
+	}
+}

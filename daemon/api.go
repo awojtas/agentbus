@@ -93,6 +93,14 @@ func validRegistration(r wire.Registration) error {
 	if err := wire.ValidPurpose(r.Purpose); err != nil {
 		return bad(err.Error())
 	}
+	if len(r.Subagents) > wire.MaxSubagents {
+		return bad(fmt.Sprintf("a session lists at most %d subagents", wire.MaxSubagents))
+	}
+	for _, id := range r.Subagents {
+		if id == "" || len(id) > wire.MaxName {
+			return bad(fmt.Sprintf("a subagent's id is 1 to %d bytes", wire.MaxName))
+		}
+	}
 	switch r.Harness {
 	case wire.HarnessClaude:
 		if r.Handle.ClaudeSocket == "" || r.Handle.PID <= 0 {
@@ -149,6 +157,11 @@ func (d *daemon) sender(id wire.Identity) (string, error) {
 
 func (d *daemon) handleSessions(w http.ResponseWriter, r *http.Request) {
 	out, err := d.cfg.Broker.Sessions(r.Context())
+	for i, s := range out {
+		if reg, ok := d.reg.get(s.ID); ok && s.Host == d.cfg.Host {
+			out[i].Subagents = reg.Subagents
+		}
+	}
 	d.answer(w, out, err)
 }
 

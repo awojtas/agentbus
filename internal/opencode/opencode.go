@@ -9,8 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
@@ -64,15 +62,14 @@ func Version() string {
 	return string(m[1])
 }
 
-// VersionWarning is what to tell someone whose OpenCode, at version, doesn't load the plugin; it is
-// empty when version does, or is empty. OpenCode 2 refuses a plugin written for version 1.
+// VersionWarning is what to tell someone whose OpenCode, at version, doesn't work with the plugin; it
+// is empty when version does, or is empty. OpenCode 2 says whether a session is busy only from 2.3.0.
 func VersionWarning(version string) string {
-	first, _, _ := strings.Cut(version, ".")
-	major, err := strconv.Atoi(first)
-	if err != nil || major < 2 {
+	var major, minor int
+	if n, _ := fmt.Sscanf(version, "%d.%d.", &major, &minor); n != 2 || major != 2 || minor >= 3 {
 		return ""
 	}
-	return fmt.Sprintf("this workstation has OpenCode %s, and agentbus's plugin loads only in OpenCode 1. Until agentbus supports OpenCode %d, its sessions aren't listed and can't be messaged.", version, major)
+	return fmt.Sprintf("this workstation has OpenCode %s, and agentbus's plugin needs 2.3.0 or later of OpenCode 2. Until OpenCode is updated, its sessions can't be messaged reliably.", version)
 }
 
 // Install writes the plugin where OpenCode loads it and returns that path. OpenCode loads it when

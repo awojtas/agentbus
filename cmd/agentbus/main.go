@@ -305,7 +305,7 @@ func (c *cli) list(args []string) int {
 		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 		for _, s := range sessions {
 			you := ""
-			if s.Host == cfg.Host && s.ID == me {
+			if s.Host == cfg.Host && s.Speaks(me) {
 				you = "\t(you)"
 			}
 			status := string(s.Status)
@@ -585,7 +585,7 @@ func closest(to string, sessions []wire.Session, host, me string) []wire.Session
 	}
 	var found []near
 	for _, s := range sessions {
-		if s.Status == wire.StatusGone || (s.Host == host && s.ID == me) {
+		if s.Status == wire.StatusGone || (s.Host == host && s.Speaks(me)) {
 			continue
 		}
 		name := strings.ToLower(s.Title)

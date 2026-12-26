@@ -61,8 +61,8 @@ type setupReport struct {
 	Token   string       `json:"token,omitempty"`
 	Harness []setup.Step `json:"harnesses"`
 	Warning string       `json:"warning,omitempty"`
-	// OpenCodeWarning is why OpenCode's sessions can't be reached, when its version doesn't load the
-	// plugin.
+	// OpenCodeWarning is why OpenCode's sessions can't be reached, when its version doesn't work with
+	// the plugin.
 	OpenCodeWarning string `json:"openCodeWarning,omitempty"`
 	Logout          string `json:"logout,omitempty"`
 }
