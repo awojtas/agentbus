@@ -15,8 +15,10 @@ import (
 	"testing"
 
 	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/client"
 	"github.com/awojtas/agentbus/v3/internal/setup"
 	"github.com/awojtas/agentbus/v3/internal/standalone"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 // fakeServices stands in for the service manager: installing the broker serves it on ln, and
@@ -265,6 +267,47 @@ func TestSetupUndoKeepsBrokerChoices(t *testing.T) {
 	}
 	if j, err := standalone.ParseJoin(rep.Token); err != nil || j.URL != pub || rep.Token != token {
 		t.Errorf("setup broker after an undo gave the token %+v: %v", j, err)
+	}
+}
+
+// An undo ends the machine's sessions at the broker: nothing else ever would, and a session left
+// live there makes its title ambiguous wherever the broker, or a restored copy of it, runs on.
+func TestSetupUndoEndsItsSessions(t *testing.T) {
+	machineHome(t)
+	j, err := standalone.ParseJoin(setupJSON(t, "", "broker", "--url", fmt.Sprintf("https://127.0.0.1:%d", brokerPort), "--host", "ws1").Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := client.NewBroker(standalone.Client(j.Cert), j.URL, j.Token)
+	for _, host := range []string{"ws1", "ws2"} {
+		r := wire.Report{ID: host + "-id", Title: "alice", Harness: wire.HarnessOther, Status: wire.StatusIdle}
+		if err := cl.Sync(t.Context(), host, []wire.Report{r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := runCLI("", nil, "setup", "--undo"); r.code != exitOK || r.stderr != "" {
+		t.Fatalf("setup --undo = %d %q", r.code, r.stderr)
+	}
+
+	setupJSON(t, "", "broker", "--host", "ws3")
+	sessions, err := cl.Sessions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]wire.SessionStatus{}
+	for _, s := range sessions {
+		got[s.Host] = s.Status
+	}
+	if got["ws1"] != wire.StatusGone || got["ws2"] != wire.StatusIdle {
+		t.Errorf("after ws1's undo the sessions are %v, want ws1's gone and ws2's idle", got)
+	}
+
+	// With the broker out of reach the undo still finishes, saying what it left.
+	if err := uninstallService("broker"); err != nil {
+		t.Fatal(err)
+	}
+	if r := runCLI("", nil, "setup", "--undo"); r.code != exitOK || !strings.Contains(r.stderr, "still lists") {
+		t.Errorf("setup --undo without its broker = %d %q", r.code, r.stderr)
 	}
 }
 

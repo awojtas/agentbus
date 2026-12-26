@@ -1,0 +1,119 @@
+name: Standalone
+
+# Follows the README's standalone setup, and docs/api.md's backup and restore, on clean machines with
+# the latest published release. It tests what is released, not this tree, so it runs on a schedule
+# and by hand, and blocks no pull request or release. What it covers: docs/releasing.md.
+on:
+  schedule:
+    - cron: '17 18 * * 0' # Monday morning in New Zealand
+  workflow_dispatch:
+
+concurrency:
+  group: standalone-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Only GitHub's own runners: the steps create users and services on a machine nothing else uses.
+jobs:
+  first-machine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the release tags, to pick an older one
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Two clean users, with systemd and lingering
+        run: scripts/standalone-check.sh machine
+      - name: Install an older release, set up, send and reply
+        run: scripts/standalone-check.sh setup
+      - name: Upgrade
+        run: scripts/standalone-check.sh upgrade
+      - name: Change the secret
+        run: scripts/standalone-check.sh secret
+      - name: Back up, and restore on the same machine
+        run: scripts/standalone-check.sh restore-here
+      - name: Undo and copy the broker's files, to move it
+        run: scripts/standalone-check.sh move-out
+      # It holds the broker's secret, as the log does, which opens nothing once this machine is gone.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moved-broker
+          path: /tmp/standalone/moved
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+      - name: Undo left only what the README says
+        run: scripts/standalone-check.sh undo
+      - name: Set up again from what undo kept
+        run: scripts/standalone-check.sh put-back
+      - if: failure()
+        run: scripts/standalone-check.sh logs
+
+  new-machine:
+    needs: first-machine
+    if: ${{ !cancelled() }} # the broker is moved out before the first machine's last checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: moved-broker
+          path: /tmp/standalone/moved
+      - name: Two clean users, with systemd and lingering
+        run: scripts/standalone-check.sh machine
+      - name: Install, and restore the broker moved here
+        run: scripts/standalone-check.sh restore-new
+      - if: failure()
+        run: scripts/standalone-check.sh logs
+
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install from npm, set up and undo
+        run: scripts/standalone-check.sh npm
+
+  # Nobody watches a scheduled run, so a red one becomes an issue, commented on while it lasts.
+  report:
+    needs: [first-machine, new-machine, npm]
+    # Not only failure(): a job that ran out of time is cancelled.
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v8
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const jobs = Object.entries(JSON.parse(process.env.NEEDS)).filter(([, { result }]) => result !== "success");
+            const title = "CI: the README's standalone setup fails on clean machines";
+            const body = `${jobs.map(([job, { result }]) => `${job}: ${result}`).join(", ")} in ${run}.\n\n` +
+              "What to do: docs/releasing.md, Proving the standalone setup.";
+            const open = await github.paginate(github.rest.issues.listForRepo, { ...context.repo, state: "open", labels: "bug" });
+            const existing = open.find((issue) => issue.title === title);
+            if (existing) await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number, body });
+            else await github.rest.issues.create({ ...context.repo, title, body, labels: ["bug"] });

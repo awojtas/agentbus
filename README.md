@@ -76,11 +76,12 @@ To back the broker up, bring it back on a new machine, or move it to another, fo
 | `internal/claude/` | What the CLI, client and daemon know about a Claude Code session, and its messaging socket |
 | `internal/mcp/` | The MCP stdio server `agentbus mcp` serves the CLI's commands through |
 | `internal/opencode/` | The OpenCode plugin, which the CLI installs |
+| `internal/fakeclaude/` | A stand-in for a Claude Code session, for tests that run agentbus's own binaries |
 | `internal/setup/` | What `agentbus setup` installs, and undoes, for each harness |
 | `internal/standalone/` | The broker and daemon run without a host: the broker's secret and certificate, the join token, and the services that keep them running |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |
-| `scripts/` | The release build, its npm shim test, and `apicheck`, CI's check of the promised Go API |
+| `scripts/` | The release build, its npm shim test, `apicheck`, CI's check of the promised Go API, and `standalone-check.sh`, which follows this page on a clean machine |
 | `docs/` | The wire and local API contracts, the embedding contract, and releasing |
 
 ## Getting started

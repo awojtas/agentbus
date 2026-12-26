@@ -303,10 +303,15 @@ func saveBrokerChoices(b brokerChoices) error {
 // without its --keep, the broker would prune them to the default retention at once.
 func (c *cli) setupUndo() int {
 	steps, err := undoHarnesses()
-	for _, command := range []string{"daemon", "broker"} {
-		if uerr := uninstallService(command); uerr != nil {
-			err = errors.Join(err, uerr)
-		}
+	if uerr := uninstallService("daemon"); uerr != nil {
+		err = errors.Join(err, uerr)
+	}
+	// After the daemon, which would report them again, and before the broker.
+	if eerr := endSessions(); eerr != nil {
+		fmt.Fprintf(c.stderr, "agentbus setup: the broker still lists this machine's sessions, as it couldn't be told they are gone: %v\n", eerr)
+	}
+	if uerr := uninstallService("broker"); uerr != nil {
+		err = errors.Join(err, uerr)
 	}
 	if lerr := standalone.Leave(); lerr != nil {
 		err = errors.Join(err, lerr)
@@ -347,6 +352,21 @@ func (c *cli) setupUndo() int {
 		return c.refuse("setup", err)
 	}
 	return exitOK
+}
+
+// endSessions tells the broker this machine has joined, if any, that its sessions are gone. The
+// broker marks a host's sessions gone only when the host reports, and this one won't again.
+func endSessions() error {
+	cfg, err := standalone.LoadDaemon()
+	if errors.Is(err, standalone.ErrNotJoined) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), joinCheckWait)
+	defer cancel()
+	return client.NewBroker(standalone.Client(cfg.Cert), cfg.URL, cfg.Token).Sync(ctx, cfg.Host, nil)
 }
 
 // ask asks a person whether this machine is the broker or a workstation, and for a workstation
