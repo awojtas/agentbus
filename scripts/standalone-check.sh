@@ -157,10 +157,11 @@ setup_workstation() {
 	as desk "$cmd --host desk" >&2
 }
 
-# files <user>: every file in the user's home that agentbus could have written, with its SHA-256.
+# files <user>: every file in the user's home that agentbus could have written, with its SHA-256. The
+# installed binary and the PATH line its installer asked for aren't setup's.
 files() {
 	as "$1" "find . -type f ! -path './.cache/*' ! -path './.ssh/*' ! -path './.bash_history' \
-		! -path ./.local/bin/agentbus ! -path './alice/*' ! -path './bob/*' ! -name 'broker-copy*.db' \
+		! -path './.*profile' ! -path ./.local/bin/agentbus ! -path './alice/*' ! -path './bob/*' ! -name 'broker-copy*.db' \
 		-exec sha256sum {} + | sort -k2"
 }
 
@@ -376,6 +377,9 @@ step_put_back() {
 step_restore_new() {
 	local old block f user before
 	old=$(cat "$moved/token")
+	# GitHub's runners can share a name, and a new machine has its own.
+	echo "127.0.1.1 new-machine" | sudo tee -a /etc/hosts >&2
+	sudo hostnamectl set-hostname new-machine
 	for user in hub desk; do step_install "$user"; done
 	block=$(sed 's/^ *//' "$repo/docs/api.md" | sed -n '/^dir="\${XDG_CONFIG_HOME/,/^```$/p' | sed '$d')
 	[ "$(wc -l <<<"$block")" -ge 5 ] || fail "docs/api.md no longer has the commands that put the files in place"
