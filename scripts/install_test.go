@@ -211,6 +211,23 @@ func TestInstallScriptPathAdvice(t *testing.T) {
 	}
 }
 
+// A provisioning script may have no HOME: with a folder given, the install needs none.
+func TestInstallScriptWithoutHome(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skip("install.sh is for Linux on amd64 and arm64")
+	}
+	rel := newFakeRelease(t, "agentbus", runtime.GOARCH)
+	rel.add("v1.0.0", true)
+	rel.latest = "v1.0.0"
+	srv := httptest.NewServer(rel)
+	t.Cleanup(srv.Close)
+	cmd := exec.Command("sh", "install.sh")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "AGENTBUS_RELEASES_URL=" + srv.URL, "AGENTBUS_INSTALL_DIR=" + t.TempDir()}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+}
+
 // fakeRelease serves what GitHub serves under /releases: /download/<tag>/<asset>, and
 // /latest/download/<asset> for the latest tag.
 type fakeRelease struct {

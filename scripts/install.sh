@@ -88,7 +88,7 @@ case ":$PATH:" in
 	# bash reads only the first of these that exists.
 	profile=.profile
 	for f in .bash_login .bash_profile; do
-		[ -e "$HOME/$f" ] && profile=$f
+		[ -e "${HOME:-}/$f" ] && profile=$f
 	done
 	echo "$dir isn't on your PATH. Add it, then open a new shell:"
 	echo "  echo 'export PATH=\"$dir:\$PATH\"' >>~/$profile"
