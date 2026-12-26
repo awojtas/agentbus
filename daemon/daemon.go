@@ -83,6 +83,8 @@ type daemon struct {
 	reg       *registry
 	// followed is the sends of this host's sessions being followed for their outcome.
 	followed *follows
+	// handed is the messages given to a harness whose results the broker hasn't taken.
+	handed   *handed
 	claude   *claude
 	codex    *codex
 	openCode *openCode
@@ -104,6 +106,9 @@ type daemon struct {
 	seen    map[string]time.Time
 	queues  map[string][]wire.Message
 	running map[string]bool
+	// asked is each message being delivered, by ID, with a channel to close when its sender withdraws it,
+	// nil once closed.
+	asked map[string]chan struct{}
 	// reports is each message's results still to reach the broker, oldest first, with an entry while
 	// sendReports runs for it.
 	reports map[string][]wire.StateUpdate
@@ -141,15 +146,19 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	if err != nil {
 		log.Warn("agentbus: followed sends", "err", err)
 	}
+	handed, err := loadHanded(filepath.Join(dir, "handed.json"))
+	if err != nil {
+		log.Warn("agentbus: messages handed over", "err", err)
+	}
 	d := &daemon{
-		cfg: cfg, log: log, reg: reg, followed: followed,
+		cfg: cfg, log: log, reg: reg, followed: followed, handed: handed,
 		syncNow: make(chan struct{}, 1), synced: make(chan struct{}),
 		codex: &codex{log: log, poll: codexPoll},
-		seen:  map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
+		seen:  map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{}, asked: map[string]chan struct{}{},
 		reports: map[string][]wire.StateUpdate{}, early: map[string][]wire.StateUpdate{},
 		reportBackoff: time.Second, reportBackoffMax: time.Minute,
 	}
-	d.openCode = newOpenCode(d.requestSync)
+	d.openCode = newOpenCode(d.requestSync, d.hand, d.unhand)
 	d.claude = &claude{
 		dir: claudeConfigDir, receiptPath: cc.ReceiptPath(dir), log: log,
 		late: d.lateReceipt, waiting: map[string]chan receipt{}, sent: map[string]sentMessage{},
@@ -469,6 +478,10 @@ func (d *daemon) enqueue(ctx context.Context, msgs []wire.Message) {
 		}
 	}
 	for _, m := range msgs {
+		if m.Withdrawing {
+			d.withdrawLocked(ctx, m)
+			continue
+		}
 		if _, ok := d.seen[m.ID]; ok {
 			continue
 		}
@@ -502,19 +515,25 @@ func (d *daemon) deliverAll(ctx context.Context, recipient string) {
 		}
 		m := q[0]
 		d.queues[recipient] = q[1:]
+		asked := make(chan struct{})
+		d.asked[m.ID] = asked
 		d.mu.Unlock()
 
-		st, reason := d.deliver(ctx, m)
+		st, reason := d.deliver(ctx, m, asked)
+		d.mu.Lock()
+		delete(d.asked, m.ID)
+		stopped := ctx.Err() != nil && st == wire.StateQueued && m.Kind != kindNotice
+		if stopped {
+			// Leave it queued at the broker for the next daemon, and let it deliver again.
+			delete(d.seen, m.ID)
+		}
+		d.mu.Unlock()
 		if m.Kind == kindNotice {
 			// A notice isn't the broker's, and one that fails gets no notice of its own.
 			d.noticed(m, st, reason)
 			continue
 		}
-		if ctx.Err() != nil && st == wire.StateQueued {
-			// Stopping: leave it queued at the broker for the next daemon, and let it deliver again.
-			d.mu.Lock()
-			delete(d.seen, m.ID)
-			d.mu.Unlock()
+		if stopped {
 			continue
 		}
 		if st == wire.StateFailed && !d.live(m.To) {
@@ -563,8 +582,9 @@ func (d *daemon) live(id string) bool {
 }
 
 // deliver waits for m's recipient to be idle, then delivers through its harness. It returns
-// StateQueued only when ctx ends first.
-func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, string) {
+// StateQueued only when ctx ends first, and StateWithdrawn only when asked, closed once the sender
+// takes m back, comes before the harness has m for good.
+func (d *daemon) deliver(ctx context.Context, m wire.Message, asked <-chan struct{}) (wire.State, string) {
 	for {
 		r, ok := d.lookupBroker(m.To)
 		if !ok {
@@ -573,14 +593,16 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, strin
 		switch r.Harness {
 		case wire.HarnessClaude:
 		case wire.HarnessCodex:
-			// Codex holds a queued message until the thread's turn ends, so it isn't waited for here.
-			return d.codex.deliver(ctx, r.Handle, m, func() (wire.Handle, bool) {
+			// Codex holds a queued message until the thread's turn ends, so it isn't waited for here. It
+			// outlives this daemon there, so one left behind stays marked as handed over.
+			d.hand(m.ID)
+			return d.codex.deliver(ctx, r.Handle, m, asked, func() (wire.Handle, bool) {
 				now, ok := d.lookupBroker(m.To)
 				return now.Handle, ok && d.status(now) != wire.StatusGone
 			})
 		case wire.HarnessOpenCode:
 			// The plugin polls only with idle sessions, so it isn't waited for here either.
-			return d.openCode.deliver(ctx, r.Handle, m, func() bool {
+			return d.openCode.deliver(ctx, r.Handle, m, asked, func() bool {
 				now, ok := d.lookupBroker(m.To)
 				return ok && d.status(now) != wire.StatusGone
 			})
@@ -591,9 +613,27 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message) (wire.State, strin
 		case wire.StatusGone:
 			return wire.StateFailed, "the session has ended"
 		case wire.StatusIdle:
-			return d.claude.deliver(ctx, r.Handle, m)
+			select {
+			case <-asked:
+				return wire.StateWithdrawn, ""
+			default:
+			}
+			// From here on it is too late to withdraw.
+			d.hand(m.ID)
+			st, reason := d.claude.deliver(ctx, r.Handle, m)
+			if st == wire.StateQueued {
+				d.unhand(m.ID)
+			}
+			return st, reason
 		}
-		if !sleep(ctx, idlePoll) {
+		t := time.NewTimer(idlePoll)
+		select {
+		case <-t.C:
+		case <-asked:
+			t.Stop()
+			return wire.StateWithdrawn, ""
+		case <-ctx.Done():
+			t.Stop()
 			return wire.StateQueued, ""
 		}
 	}
@@ -660,9 +700,11 @@ func (d *daemon) sendReport(id string, u wire.StateUpdate) {
 		err := d.cfg.Broker.SetState(ctx, id, u)
 		cancel()
 		if err == nil {
+			d.unhand(id)
 			return
 		}
 		if refused(err) {
+			d.unhand(id)
 			d.log.Warn("agentbus: broker refused a delivery result", "id", id, "state", u.State, "err", err)
 			return
 		}

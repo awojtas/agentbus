@@ -34,6 +34,9 @@ const (
 type openCode struct {
 	// changed is called when a poll changes a session's status, so the broker lists it.
 	changed func()
+	// hand is called with a message's ID before a poll is given it, and unhand when the plugin hands
+	// it back.
+	hand, unhand func(id string)
 
 	mu sync.Mutex
 	// offers holds the message waiting for each session, by OpenCode session ID. deliverAll delivers
@@ -56,8 +59,8 @@ type offer struct {
 	result  chan wire.DeliveryResult
 }
 
-func newOpenCode(changed func()) *openCode {
-	return &openCode{changed: changed, offers: map[string]*offer{}, wake: make(chan struct{}), idle: map[int]map[string]bool{}, died: map[int]time.Time{}}
+func newOpenCode(changed func(), hand, unhand func(string)) *openCode {
+	return &openCode{changed: changed, hand: hand, unhand: unhand, offers: map[string]*offer{}, wake: make(chan struct{}), idle: map[int]map[string]bool{}, died: map[int]time.Time{}}
 }
 
 // status is idle or busy as the session's process last polled, and idle before its first poll. A
@@ -90,8 +93,9 @@ func (o *openCode) status(h wire.Handle) wire.SessionStatus {
 // deliver offers m to the next poll that lists the session as idle, and waits for the
 // plugin's result. live reports whether the session is still registered and running; while no poll
 // has taken the message, a session that ends fails it. It returns StateQueued only when ctx ends
-// before a poll takes the message, or once the plugin has handed it back.
-func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, live func() bool) (wire.State, string) {
+// before a poll takes the message, or once the plugin has handed it back. asked closes when the
+// sender takes the message back, which works while no poll has it.
+func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, asked <-chan struct{}, live func() bool) (wire.State, string) {
 	if h.OpenCodeSession == "" {
 		// Registrations from before the plugin needn't carry it, so it isn't required.
 		return wire.StateFailed, "the session registered no OpenCode session ID"
@@ -105,11 +109,21 @@ func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, l
 
 	tick := time.NewTicker(min(idlePoll, openCodeResultWait/2))
 	defer tick.Stop()
+	withdrawn := false
 	for {
 		select {
+		case <-asked:
+			asked, withdrawn = nil, true
+			if o.recall(of) {
+				return wire.StateWithdrawn, ""
+			}
 		case r := <-of.result:
 			if r.State != wire.StateQueued {
 				return r.State, r.Reason
+			}
+			o.unhand(m.ID)
+			if withdrawn {
+				return wire.StateWithdrawn, ""
 			}
 			o.mu.Lock()
 			of.claimed = time.Time{}
@@ -149,6 +163,17 @@ func (o *openCode) withdraw(of *offer) (taken bool) {
 	return !of.claimed.IsZero()
 }
 
+// recall takes of back unless a poll has it, whose result then settles it, and reports whether it did.
+func (o *openCode) recall(of *offer) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !of.claimed.IsZero() {
+		return false
+	}
+	delete(o.offers, of.d.Session)
+	return true
+}
+
 func (o *openCode) wakeLocked() {
 	close(o.wake)
 	o.wake = make(chan struct{})
@@ -184,6 +209,7 @@ func (o *openCode) next(ctx context.Context, p wire.DeliveryPoll) (wire.Delivery
 				of.d.Text = frame(of.m, sentAt(of.m.Sent, of.claimed))
 				d := of.d
 				o.mu.Unlock()
+				o.hand(d.ID)
 				return d, true
 			}
 		}

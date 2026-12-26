@@ -24,6 +24,7 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc("POST /v1/unregister", d.handleUnregister)
 	mux.HandleFunc("GET /v1/sessions", d.handleSessions)
 	mux.HandleFunc("POST /v1/send", d.handleSend)
+	mux.HandleFunc("POST /v1/withdraw", d.handleWithdraw)
 	mux.HandleFunc("POST /v1/inbox", d.handleInbox)
 	mux.HandleFunc("POST /v1/deliveries/next", d.handleNext)
 	mux.HandleFunc("POST /v1/deliveries/result", d.handleResult)
@@ -260,6 +261,22 @@ func unreached(err error) bool {
 	var oe *net.OpError
 	var we *wire.Error
 	return (errors.As(err, &oe) && oe.Op == "dial") || (errors.As(err, &we) && we.Code == "")
+}
+
+// handleWithdraw takes back a message the caller sent. It isn't retried as a send is: asking again is
+// safe, so the caller can.
+func (d *daemon) handleWithdraw(w http.ResponseWriter, r *http.Request) {
+	var req wire.WithdrawRequest
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
+	from, err := d.sender(req.From)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	out, err := d.cfg.Broker.Withdraw(r.Context(), req.ID, wire.Withdrawal{From: from})
+	d.answer(w, out, err)
 }
 
 func (d *daemon) handleInbox(w http.ResponseWriter, r *http.Request) {

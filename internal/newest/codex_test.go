@@ -90,6 +90,73 @@ trust_level = "trusted"
 		}
 	})
 
+	t.Run("a withdrawn message never reaches the model", func(t *testing.T) {
+		t.Parallel()
+		s, _ := w.startCodex(t, "withdrawn")
+		const text = "no longer true"
+		sent := w.send(t, s.Title, text)
+		w.waitFor(t, wait, "the message to be on the thread's queue", func() bool {
+			return strings.Contains(w.queue(t, s.ID), text)
+		})
+		inbox, err := w.cl.Inbox(t.Context(), wire.InboxRequest{From: wire.Identity{senderVar: "sender"}})
+		i := slices.IndexFunc(inbox, func(m wire.Message) bool { return m.Text == text })
+		if err != nil || i < 0 {
+			t.Fatalf("inbox = %+v, %v", inbox, err)
+		}
+		w.withdrawn(t, inbox[i].ID)
+		<-sent
+		w.model.release(s.Title)
+		const next = "after the withdrawal"
+		if m := w.settled(t, <-w.send(t, s.Title, next)); m.State != wire.StateDelivered {
+			t.Fatalf("the next message is %s (%s), want delivered", m.State, m.Reason)
+		}
+		var got []string
+		w.waitFor(t, wait, "a turn with the next message", func() bool {
+			got = w.model.conversation(next)
+			return got != nil
+		})
+		if count(got, text) != 0 {
+			t.Errorf("Codex gave its model a withdrawn message: %q", got)
+		}
+	})
+
+	t.Run("a withdrawal that races a turn is told the truth", func(t *testing.T) {
+		t.Parallel()
+		s, _ := w.startCodex(t, "racing")
+		w.model.release(s.Title)
+		// How long Codex leaves a message queued, so the withdrawals land around the moment it takes one.
+		began := time.Now()
+		if m := w.settled(t, <-w.send(t, s.Title, "no race")); m.State != wire.StateDelivered {
+			t.Fatalf("the message is %s (%s), want delivered", m.State, m.Reason)
+		}
+		took := time.Since(began)
+		outcomes := map[wire.State]int{}
+		for i := range 6 {
+			text := fmt.Sprintf("race %d.", i)
+			sent := w.send(t, s.Title, text)
+			var id string
+			w.waitFor(t, wait, "the message to be at the broker", func() bool {
+				inbox, err := w.cl.Inbox(t.Context(), wire.InboxRequest{From: wire.Identity{senderVar: "sender"}})
+				i := slices.IndexFunc(inbox, func(m wire.Message) bool { return m.Text == text })
+				if err != nil || i < 0 {
+					return false
+				}
+				id = inbox[i].ID
+				return true
+			})
+			time.Sleep(took * time.Duration(i+1) / 6)
+			w.cl.Withdraw(t.Context(), wire.WithdrawRequest{ID: id, From: wire.Identity{senderVar: "sender"}})
+			m := w.settled(t, <-sent)
+			outcomes[m.State]++
+			// Long enough for a turn Codex had started to reach the model.
+			time.Sleep(2 * time.Second)
+			if arrived := w.model.conversation(text) != nil; arrived != (m.State == wire.StateDelivered) {
+				t.Errorf("%q is %s (%s), and reached the model = %t", text, m.State, m.Reason, arrived)
+			}
+		}
+		t.Log(took, outcomes)
+	})
+
 	t.Run("a message for an ended session is taken back off the queue", func(t *testing.T) {
 		t.Parallel()
 		ended, tui := w.startCodex(t, "ended")

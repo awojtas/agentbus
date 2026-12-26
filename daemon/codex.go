@@ -34,7 +34,13 @@ const (
 var (
 	codexBin  = "codex"
 	codexPoll = time.Second
+	// codexSettle is how long the rollout is watched for a turn started with a message that has left
+	// the queue: Codex starts the turn first, and records it a moment later.
+	codexSettle = 10 * time.Second
 )
+
+// codexRetry is the wait after a withdrawal Codex's app-server didn't answer: each starts one.
+const codexRetry = 15 * time.Second
 
 // codexAppServer is how the daemon starts its app-server: its own process, embedded, so it needs
 // no shared daemon, with hooks and notify off since it only edits a thread's queue. A thread a
@@ -125,8 +131,9 @@ func codexTurn(b []byte) (busy, seen bool) {
 // it. current gives the session's handle as registered now, and false once the session has gone;
 // its message is then taken back off the queue, so it can't surface when the thread is next
 // resumed. It returns StateQueued only when ctx ends first, leaving the message queued at Codex for
-// the next daemon to find.
-func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, current func() (wire.Handle, bool)) (wire.State, string) {
+// the next daemon to find. asked closes when the sender takes the message back, which works until a
+// turn has taken it off the queue.
+func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, asked <-chan struct{}, current func() (wire.Handle, bool)) (wire.State, string) {
 	if h.CodexThread == "" {
 		return wire.StateFailed, "the session registered no Codex thread"
 	}
@@ -146,8 +153,17 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 		return wire.StateFailed, err.Error()
 	}
 	next := nextRewrite(m.Sent, written)
+	// recall is when to try to take the message back; zero is never.
+	var recall time.Time
 	for {
-		if !sleep(ctx, c.poll) {
+		t := time.NewTimer(c.poll)
+		select {
+		case <-t.C:
+		case <-asked:
+			t.Stop()
+			asked, recall = nil, time.Now()
+		case <-ctx.Done():
+			t.Stop()
 			return wire.StateQueued, ""
 		}
 		now, ok := current()
@@ -156,6 +172,22 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 		}
 		if w.landed(h.CodexRollout) {
 			return wire.StateDelivered, ""
+		}
+		if !recall.IsZero() && !time.Now().Before(recall) {
+			recall = time.Time{}
+			deleted, err := c.withdraw(ctx, h.CodexThread, item)
+			switch {
+			case err != nil:
+				c.log.Warn("agentbus: withdrawing a message from a Codex thread's queue", "thread", h.CodexThread, "err", err)
+				recall = time.Now().Add(codexRetry)
+			case deleted:
+				st, reason, err := c.settle(ctx, w, h.CodexRollout)
+				if err != nil {
+					return wire.StateQueued, ""
+				}
+				return st, reason
+			}
+			// Otherwise a turn has taken it, and the rollout will show it.
 		}
 		if ok && now.CodexThread == h.CodexThread {
 			if written := time.Now(); m.Kind != kindNotice && !written.Before(next) {
@@ -167,7 +199,7 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, curr
 			}
 			continue
 		}
-		if err := c.withdraw(ctx, h.CodexThread, item); err != nil {
+		if _, err := c.withdraw(ctx, h.CodexThread, item); err != nil {
 			c.log.Warn("agentbus: taking a message back off an ended Codex thread's queue", "thread", h.CodexThread, "err", err)
 		}
 		// It may have started a turn between the last look and the withdrawal.
@@ -191,6 +223,9 @@ type rolloutWatch struct {
 	want   []byte
 	path   string
 	offset int64
+	// open is whether the rollout ends in a turn that hasn't recorded its message yet, as while hooks
+	// or a compaction run ahead of it.
+	open bool
 }
 
 // landed reports whether the rollout records a user message carrying w.want. Without a rollout the
@@ -200,7 +235,7 @@ func (w *rolloutWatch) landed(path string) bool {
 		return false
 	}
 	if path != w.path {
-		w.path, w.offset = path, 0
+		w.path, w.offset, w.open = path, 0, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -218,8 +253,17 @@ func (w *rolloutWatch) landed(path string) bool {
 			return false
 		}
 		w.offset += int64(len(line))
-		if bytes.Contains(line, w.want) && bytes.Contains(line, []byte(`"UserMessage"`)) {
-			return true
+		// Quotes inside a line's own strings are escaped, so these match only its structure.
+		switch {
+		case bytes.Contains(line, []byte(`"UserMessage"`)):
+			w.open = false
+			if bytes.Contains(line, w.want) {
+				return true
+			}
+		case bytes.Contains(line, []byte(`"task_started"`)):
+			w.open = true
+		case bytes.Contains(line, []byte(`"task_complete"`)), bytes.Contains(line, []byte(`"turn_aborted"`)):
+			w.open = false
 		}
 	}
 }
@@ -234,13 +278,11 @@ type queuedSubmission struct {
 func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (string, error) {
 	var item string
 	err := c.rpc(ctx, func(call rpcCall) error {
-		var listed struct {
-			Data []queuedSubmission `json:"data"`
-		}
-		if err := call("thread/queue/list", map[string]any{"threadId": thread}, &listed); err != nil {
+		queued, err := listQueue(call, thread)
+		if err != nil {
 			return err
 		}
-		for _, q := range listed.Data {
+		for _, q := range queued {
 			if q.ClientID == clientID {
 				item = q.ID
 				if err := update(call, thread, item, text); err != nil {
@@ -252,7 +294,7 @@ func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (str
 		var added struct {
 			Queued queuedSubmission `json:"queuedSubmission"`
 		}
-		err := call("thread/queue/add", map[string]any{
+		err = call("thread/queue/add", map[string]any{
 			"threadId":            thread,
 			"clientUserMessageId": clientID,
 			"input":               textInput(text),
@@ -281,10 +323,83 @@ func textInput(text string) []map[string]any {
 	return []map[string]any{{"type": "text", "text": text}}
 }
 
-func (c *codex) withdraw(ctx context.Context, thread, item string) error {
-	return c.rpc(ctx, func(call rpcCall) error {
-		return call("thread/queue/delete", map[string]any{"threadId": thread, "queuedSubmissionId": item}, nil)
+// settle says what became of the message w looks for, once it has left the queue. Codex
+// reads an item, starts its turn and only then deletes it, so a delete from here can find an item a
+// turn already has. The rollout tells: such a turn shows there as started, then with its message.
+func (c *codex) settle(ctx context.Context, w *rolloutWatch, rollout string) (wire.State, string, error) {
+	if rollout == "" {
+		return wire.StateUnconfirmed, "the session registered no Codex rollout, so whether a turn had it isn't known", nil
+	}
+	for deadline := time.Now().Add(codexSettle); ; {
+		if w.landed(rollout) {
+			return wire.StateDelivered, "", nil
+		}
+		if time.Now().After(deadline) && !w.open {
+			return wire.StateWithdrawn, "", nil
+		}
+		if !sleep(ctx, c.poll) {
+			return "", "", ctx.Err()
+		}
+	}
+}
+
+// withdraw takes an item off a thread's queue, and reports whether it was still there. That alone
+// doesn't say no turn has it: see settle.
+func (c *codex) withdraw(ctx context.Context, thread, item string) (deleted bool, err error) {
+	err = c.rpc(ctx, func(call rpcCall) error {
+		deleted, err = remove(call, thread, item)
+		return err
 	})
+	return deleted, err
+}
+
+func remove(call rpcCall, thread, item string) (bool, error) {
+	var out struct {
+		Deleted bool `json:"deleted"`
+	}
+	err := call("thread/queue/delete", map[string]any{"threadId": thread, "queuedSubmissionId": item}, &out)
+	return out.Deleted, err
+}
+
+// recall takes back message msgID, which an earlier daemon may have queued on the session's thread,
+// and says what became of it. handed is whether one is known to have.
+func (c *codex) recall(ctx context.Context, h wire.Handle, msgID string, handed bool) (wire.State, string, error) {
+	id := messageUUID(msgID)
+	w := &rolloutWatch{want: []byte(id)}
+	deleted := false
+	err := c.rpc(ctx, func(call rpcCall) error {
+		q, err := listQueue(call, h.CodexThread)
+		if err != nil {
+			return err
+		}
+		for _, item := range q {
+			if item.ClientID == id {
+				handed = true
+				deleted, err = remove(call, h.CodexThread, item.ID)
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", "", err
+	}
+	if !handed {
+		return wire.StateWithdrawn, "", nil
+	}
+	st, reason, err := c.settle(ctx, w, h.CodexRollout)
+	if st == wire.StateWithdrawn && !deleted {
+		return wire.StateUnconfirmed, handedReason, nil
+	}
+	return st, reason, err
+}
+
+func listQueue(call rpcCall, thread string) ([]queuedSubmission, error) {
+	var listed struct {
+		Data []queuedSubmission `json:"data"`
+	}
+	err := call("thread/queue/list", map[string]any{"threadId": thread}, &listed)
+	return listed.Data, err
 }
 
 // rpcCall makes one JSON-RPC request and decodes its result into out, when out isn't nil.

@@ -1,0 +1,12 @@
+{
+  "id": "string",
+  "title": "string",
+  "group": "string",
+  "roles": [
+    "string"
+  ],
+  "purpose": "string",
+  "harness": "harness",
+  "status": "sessionstatus",
+  "waiting": true
+}

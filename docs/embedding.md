@@ -200,6 +200,11 @@ existing version's.
 
 #### Protocol history
 
+- **2.14**: the daemon's `POST /v1/withdraw` and the broker's `POST /v1/messages/{id}/withdraw`, which
+  take back a queued message; its state `withdrawn`, which a daemon reports; and the refusal 409
+  `too_late`. A message's `withdrawing` and `withdrawn` in `wire.Stats` are new in answers. A daemon
+  before 2.14 ignores the request in `pending` and delivers the message, so its sender is never told it
+  was withdrawn. A broker before 2.14 refuses a 2.14 daemon, so the relay moves first.
 - **2.13**: `subagents` in a registration, the sessions whose commands speak for it, and
   `openCodeService` in its handle, which marks OpenCode 2's background service; the daemon's own
   listing gives `subagents` too. Only a workstation's plugin and daemon use them, but a broker before

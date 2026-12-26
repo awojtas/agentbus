@@ -41,7 +41,7 @@ func TestClaudeCode(t *testing.T) {
 	}
 
 	t.Run("the session's record shows it busy in a turn", func(t *testing.T) { w.recordShows(t, busy, "busy") })
-	const first, second = "the first message", "the second message"
+	const first, second, withdrawn = "the first message", "the second message", "the withdrawn message"
 	var waiting wire.Message
 	t.Run("a message waits for a busy session", func(t *testing.T) {
 		// The send answers once the broker stops waiting for a delivery.
@@ -50,6 +50,10 @@ func TestClaudeCode(t *testing.T) {
 			t.Fatalf("the message is %s (%s), want queued until the turn ends", waiting.State, waiting.Reason)
 		}
 	})
+	t.Run("a message withdrawn while it waits is taken back", func(t *testing.T) {
+		m := <-w.send(t, busy.Title, withdrawn)
+		w.withdrawn(t, m.ID)
+	})
 	w.model.release(busy.Title)
 	t.Run("a message that waited is delivered once the turn ends", func(t *testing.T) {
 		w.delivered(t, w.settled(t, waiting), first)
@@ -57,6 +61,12 @@ func TestClaudeCode(t *testing.T) {
 	t.Run("the session's record shows it idle after a turn", func(t *testing.T) { w.recordShows(t, busy, "idle") })
 	t.Run("a message is delivered to an idle session", func(t *testing.T) {
 		w.delivered(t, w.settled(t, <-w.send(t, busy.Title, second)), second)
+	})
+
+	t.Run("a withdrawn message never reaches the model", func(t *testing.T) {
+		if w.model.conversation(withdrawn) != nil {
+			t.Error("Claude Code gave its model a message that was withdrawn")
+		}
 	})
 
 	t.Run("a held message shows held then delivered once approved", func(t *testing.T) {

@@ -136,6 +136,15 @@ func (w *world) send(t *testing.T, to, text string) <-chan wire.Message {
 	return got
 }
 
+// withdrawn takes a sent message back, and fails unless it was in time.
+func (w *world) withdrawn(t *testing.T, id string) {
+	t.Helper()
+	m, err := w.cl.Withdraw(t.Context(), wire.WithdrawRequest{ID: id, From: wire.Identity{senderVar: "sender"}})
+	if err != nil || m.State != wire.StateWithdrawn {
+		t.Fatalf("withdrawing it answered %+v, %v, want withdrawn", m, err)
+	}
+}
+
 // settled waits for a sent message's outcome.
 func (w *world) settled(t *testing.T, m wire.Message) wire.Message {
 	t.Helper()

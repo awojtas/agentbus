@@ -158,14 +158,14 @@ func TestDeliversToAnIdleOpenCodeSession(t *testing.T) {
 
 // The age is the one when a poll takes the message, not when it was first offered.
 func TestOpenCodeMessageAgesWhileItWaits(t *testing.T) {
-	o := newOpenCode(func() {})
+	o := newOpenCode(func() {}, func(string) {}, func(string) {})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	const wait = 100 * time.Millisecond
 	go func() {
 		defer close(done)
 		o.deliver(ctx, wire.Handle{OpenCodeSession: "ses_a"}, wire.Message{ID: "m1", Thread: "t1", Text: "hold",
-			Sent: time.Now().Add(-10*time.Minute + wait)}, func() bool { return true })
+			Sent: time.Now().Add(-10*time.Minute + wait)}, nil, func() bool { return true })
 	}()
 	defer func() { cancel(); <-done }()
 	time.Sleep(2 * wait)
@@ -294,7 +294,7 @@ func TestRestartAfterAPollTookAMessageDeliversOnce(t *testing.T) {
 // A message left queued for the next daemon was handed to no poll, even one asking as this one stops.
 func TestStoppingOpenCodeDeliveryIsHandedOutOrQueued(t *testing.T) {
 	for range 3000 {
-		o := newOpenCode(func() {})
+		o := newOpenCode(func() {}, func(string) {}, func(string) {})
 		ctx, stop := context.WithCancel(context.Background())
 		pollCtx, endPoll := context.WithCancel(context.Background())
 		handed := make(chan bool, 1)
@@ -303,7 +303,7 @@ func TestStoppingOpenCodeDeliveryIsHandedOutOrQueued(t *testing.T) {
 			handed <- ok
 		}()
 		go stop()
-		st, _ := o.deliver(ctx, wire.Handle{OpenCodeSession: "ses"}, wire.Message{ID: "m1"}, func() bool { return true })
+		st, _ := o.deliver(ctx, wire.Handle{OpenCodeSession: "ses"}, wire.Message{ID: "m1"}, nil, func() bool { return true })
 		endPoll()
 		if ok := <-handed; ok != (st == wire.StateUnconfirmed) {
 			t.Fatalf("handed out = %t, but the delivery ended %s", ok, st)

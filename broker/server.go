@@ -44,6 +44,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/send", s.handleSend)
 	mux.HandleFunc("POST /v1/inbox", s.handleInbox)
 	mux.HandleFunc("PUT /v1/messages/{id}/state", s.handleState)
+	mux.HandleFunc("POST /v1/messages/{id}/withdraw", s.handleWithdraw)
 	mux.HandleFunc("GET /v1/threads", s.handleThreads)
 	mux.HandleFunc("GET /v1/threads/{id}", s.handleThread)
 	mux.HandleFunc("POST /v1/threads/{id}/post", s.handlePost)
@@ -166,27 +167,65 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	s.changes.bump()
 	// Only the answer to the send carries Picked; a re-read stored copy doesn't, so put it back.
 	picked := m.Picked
+	if m, err = s.settle(r.Context(), m); err != nil {
+		if r.Context().Err() == nil {
+			httpx.Error(w, err)
+		}
+		return
+	}
+	m.Picked = picked
+	httpx.JSON(w, http.StatusOK, m)
+}
+
+// settle waits up to sendWait for m to leave the queue and returns it as it is then.
+func (s *Server) settle(ctx context.Context, m wire.Message) (wire.Message, error) {
 	t := time.NewTimer(s.sendWait)
 	defer t.Stop()
 	for m.State == wire.StateQueued {
 		// Take the channel before reading, so a change between the two isn't missed.
 		_, changed := s.changes.current()
-		if m, err = s.store.message(r.Context(), m.ID); err != nil {
-			httpx.Error(w, err)
-			return
-		}
-		m.Picked = picked
-		if m.State != wire.StateQueued {
-			break
+		var err error
+		if m, err = s.store.message(ctx, m.ID); err != nil || m.State != wire.StateQueued {
+			return m, err
 		}
 		select {
 		case <-changed:
 		case <-t.C:
-			httpx.JSON(w, http.StatusOK, m)
-			return
-		case <-r.Context().Done():
-			return
+			return m, nil
+		case <-ctx.Done():
+			return m, ctx.Err()
 		}
+	}
+	return m, nil
+}
+
+// handleWithdraw takes back a queued message for its sender. The recipient's daemon settles it, and
+// the answer waits up to sendWait for that. A message still queued then, or whose recipient's host
+// isn't reporting, is answered as queued and withdrawing: the request stands until the daemon sees it.
+func (s *Server) handleWithdraw(w http.ResponseWriter, r *http.Request) {
+	var req wire.Withdrawal
+	if !httpx.Decode(w, r, &req) {
+		return
+	}
+	m, away, err := s.store.withdraw(r.Context(), r.PathValue("id"), req.From)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	if m.State == wire.StateQueued {
+		s.changes.bump()
+		if !away {
+			if m, err = s.settle(r.Context(), m); err != nil {
+				if r.Context().Err() == nil {
+					httpx.Error(w, err)
+				}
+				return
+			}
+		}
+	}
+	if m.State != wire.StateQueued && m.State != wire.StateWithdrawn {
+		httpx.Error(w, tooLate(m))
+		return
 	}
 	httpx.JSON(w, http.StatusOK, m)
 }

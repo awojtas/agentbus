@@ -578,6 +578,7 @@ func reportTo(t *testing.T, answer func(attempt int, w http.ResponseWriter)) (d 
 		seen:          map[string]time.Time{},
 		reports:       map[string][]wire.StateUpdate{},
 		early:         map[string][]wire.StateUpdate{},
+		handed:        &handed{m: map[string]time.Time{}},
 		reportBackoff: time.Millisecond, reportBackoffMax: 5 * time.Millisecond,
 	}
 	return d, stop, giveUp, attempts

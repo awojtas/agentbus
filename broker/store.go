@@ -339,13 +339,14 @@ func (s *Store) one(ctx context.Context, q querier, what, narrow, where string, 
 	return wire.Session{}, e
 }
 
-const messageCols = `id, thread, from_id, from_host, from_title, to_id, to_host, to_title, kind, text, state, reason, sent, updated, person`
+const messageCols = `id, thread, from_id, from_host, from_title, to_id, to_host, to_title, kind, text, state, reason, sent, updated, person, withdrawing`
 
 func scanMessage(r scanner) (wire.Message, error) {
 	var m wire.Message
 	var sent, updated int64
 	err := r.Scan(&m.ID, &m.Thread, &m.From, &m.FromHost, &m.FromTitle, &m.To, &m.ToHost, &m.ToTitle,
-		&m.Kind, &m.Text, &m.State, &m.Reason, &sent, &updated, &m.Person)
+		&m.Kind, &m.Text, &m.State, &m.Reason, &sent, &updated, &m.Person, &m.Withdrawing)
+	m.Withdrawing = m.Withdrawing && m.State == wire.StateQueued
 	m.Sent, m.Updated = fromNanos(sent), fromNanos(updated)
 	return m, err
 }
@@ -580,9 +581,9 @@ func checkQueue(ctx context.Context, tx *sql.Tx, recipient wire.Session) error {
 
 // insert stores m, sent at t, and makes it its thread's newest.
 func insert(ctx context.Context, tx *sql.Tx, m wire.Message, t int64) error {
-	res, err := tx.ExecContext(ctx, `INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	res, err := tx.ExecContext(ctx, `INSERT INTO messages (`+messageCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.Thread, m.From, m.FromHost, m.FromTitle, m.To, m.ToHost, m.ToTitle,
-		string(m.Kind), m.Text, string(m.State), m.Reason, t, t, m.Person)
+		string(m.Kind), m.Text, string(m.State), m.Reason, t, t, m.Person, m.Withdrawing)
 	if err != nil {
 		return err
 	}
@@ -666,10 +667,11 @@ func newThread(ctx context.Context, tx *sql.Tx, a, b string, t int64) (string, e
 // setState records a message's delivery state and the reason for it. A daemon can report a state
 // again, as when the broker's answer was lost, so updated stays when the message first reached it:
 // Stats counts a delivered message's wait to then. One reported held after its recipient ended, as
-// when the report was retried, is stored as settleHeld leaves it.
+// when the report was retried, is stored as settleHeld leaves it. A withdrawal changes only a message
+// still queued: one a mute has failed meanwhile stays failed.
 func (s *Store) setState(ctx context.Context, id string, st wire.State, reason string) error {
 	switch st {
-	case wire.StateQueued, wire.StateDelivered, wire.StateHeld, wire.StateFailed, wire.StateUnconfirmed:
+	case wire.StateQueued, wire.StateDelivered, wire.StateHeld, wire.StateFailed, wire.StateUnconfirmed, wire.StateWithdrawn:
 	default:
 		return refuse(wire.ErrBadRequest, "unknown state %q", st)
 	}
@@ -685,16 +687,58 @@ func (s *Store) setState(ctx context.Context, id string, st wire.State, reason s
 		}
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE messages SET state = ?1, reason = ?2,
-		updated = CASE WHEN state = ?1 THEN updated ELSE ?3 END WHERE id = ?4`, string(st), reason, now(), id)
+		updated = CASE WHEN state = ?1 THEN updated ELSE ?3 END
+		WHERE id = ?4 AND (?1 != ?5 OR state = ?6)`,
+		string(st), reason, now(), id, string(wire.StateWithdrawn), string(wire.StateQueued))
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil {
 		return err
 	} else if n == 0 {
-		return refuse(wire.ErrNotFound, "no message %q", id)
+		_, err := s.message(ctx, id)
+		return err
 	}
 	return nil
+}
+
+// withdraw asks for from's message id to be taken back, if it is still queued, and returns the
+// message. The request is kept until the recipient's daemon settles it: the daemon may already be
+// handing the message over, so the broker can't tell whether it was in time. away reports that the
+// recipient's host has stopped reporting, so an answer isn't expected soon.
+func (s *Store) withdraw(ctx context.Context, id, from string) (m wire.Message, away bool, err error) {
+	if from == "" {
+		// A person's posts have no sender.
+		return m, false, refuse(wire.ErrBadRequest, "a withdrawal needs a session")
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE messages SET withdrawing = 1 WHERE id = ? AND from_id = ? AND state = ?`,
+		id, from, string(wire.StateQueued)); err != nil {
+		return m, false, err
+	}
+	m, err = scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE id = ? AND from_id = ?`, id, from))
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, false, refuse(wire.ErrNotFound, "no message %q of yours", id)
+	} else if err != nil {
+		return m, false, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ? AND status != ? AND last_seen < ?)`,
+		m.To, string(wire.StatusGone), now()-int64(unheardAfter)).Scan(&away)
+	return m, away, err
+}
+
+// tooLate refuses to withdraw m, which is no longer queued, saying what became of it.
+func tooLate(m wire.Message) *wire.Error {
+	to := m.ToHost + "/" + m.ToTitle
+	what := "it has been delivered to " + to
+	switch m.State {
+	case wire.StateHeld:
+		what = "it has reached " + to + ", where it is held for its owner's approval"
+	case wire.StateFailed:
+		what = "it had already failed: " + m.Reason
+	case wire.StateUnconfirmed:
+		what = "it may have reached " + to + ": " + m.Reason
+	}
+	return refuse(wire.ErrTooLate, "too late to withdraw %s: %s", m.ID, what)
 }
 
 // heldEndedReason is why a held message whose recipient ended is unconfirmed.

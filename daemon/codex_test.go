@@ -108,15 +108,15 @@ func fakeAppServer(dir string) error {
 			}
 			result = map[string]any{"queuedSubmission": q[i]}
 		case "thread/queue/delete":
-			var kept []fakeItem
-			for _, it := range load() {
-				if it.ID != req.Params.Item {
-					kept = append(kept, it)
-				}
-			}
-			if err := save(kept); err != nil {
+			unlock := lockQueue(dir)
+			q := load()
+			kept := slices.DeleteFunc(slices.Clone(q), func(it fakeItem) bool { return it.ID == req.Params.Item })
+			err := save(kept)
+			unlock()
+			if err != nil {
 				return err
 			}
+			result = map[string]any{"deleted": len(kept) < len(q)}
 		}
 		if refusal != "" {
 			enc.Encode(map[string]any{"id": *req.ID, "error": map[string]any{"code": -32600, "message": refusal}})
@@ -125,6 +125,16 @@ func fakeAppServer(dir string) error {
 		enc.Encode(map[string]any{"id": *req.ID, "result": result})
 	}
 	return nil
+}
+
+// lockQueue keeps the app-server's delete and a turn's start, in two processes, from both taking an
+// item, as Codex's own store does.
+func lockQueue(dir string) (unlock func()) {
+	lock := filepath.Join(dir, "queue.lock")
+	for os.Mkdir(lock, 0o700) != nil {
+		time.Sleep(time.Millisecond)
+	}
+	return func() { os.Remove(lock) }
 }
 
 // fakeCodex is a Codex session: its thread's queue, kept by the fake app-server, and its rollout,
@@ -224,11 +234,15 @@ func (f *fakeCodex) startTurn(it fakeItem) {
 	if err := os.WriteFile(filepath.Join(f.dir, "queue.json"), data, 0o600); err != nil {
 		f.t.Fatal(err)
 	}
+	f.write(taskStarted, it.userMessage())
+}
+
+const taskStarted = `{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"queue"}}}`
+
+// userMessage is the rollout's record of a turn's input.
+func (it fakeItem) userMessage() string {
 	text, _ := json.Marshal(it.Text)
-	f.write(
-		`{"type":"event_msg","payload":{"type":"task_started","turn_attribution":{"turn_trigger":"queue"}}}`,
-		fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","client_id":%q,"content":[{"type":"text","text":%s}]}}}`, it.ClientID, text),
-	)
+	return fmt.Sprintf(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","client_id":%q,"content":[{"type":"text","text":%s}]}}}`, it.ClientID, text)
 }
 
 func (f *fakeCodex) startCodex(t *testing.T) *harness {
@@ -280,7 +294,7 @@ func (f *fakeCodex) deliverAged(age time.Duration) (result <-chan wire.State) {
 	ch := make(chan wire.State, 1)
 	go func() {
 		defer close(done)
-		st, _ := cx.deliver(ctx, h, m, func() (wire.Handle, bool) { return h, true })
+		st, _ := cx.deliver(ctx, h, m, nil, func() (wire.Handle, bool) { return h, true })
 		ch <- st
 	}()
 	f.t.Cleanup(func() {

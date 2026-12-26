@@ -72,6 +72,14 @@ func (c *Client) Send(ctx context.Context, r wire.SendRequest) (wire.Message, er
 	return out, err
 }
 
+// Withdraw takes back a message the caller sent, answering as Broker.Withdraw does. Asking again is
+// safe.
+func (c *Client) Withdraw(ctx context.Context, r wire.WithdrawRequest) (wire.Message, error) {
+	var out wire.Message
+	err := c.do(ctx, http.MethodPost, "/v1/withdraw", r, &out)
+	return out, err
+}
+
 func (c *Client) Inbox(ctx context.Context, r wire.InboxRequest) ([]wire.Message, error) {
 	var out []wire.Message
 	err := c.do(ctx, http.MethodPost, "/v1/inbox", r, &out)

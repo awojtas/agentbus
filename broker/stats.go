@@ -52,6 +52,8 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (wire.Stats, error) 
 			m.Held += n
 		case wire.StateUnconfirmed:
 			m.Unconfirmed += n
+		case wire.StateWithdrawn:
+			m.Withdrawn += n
 		case wire.StateFailed:
 			if muted {
 				m.Muted += n

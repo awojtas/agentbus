@@ -55,7 +55,7 @@ func TestStats(t *testing.T) {
 		"threads:     3 started, 2 got a reply, 1 with no reply\n" +
 		"reply time:  median 20s, 90th percentile 1m30s\n" +
 		"delivery:    median 3s, 90th percentile 2m13s, longest 12m12s\n" +
-		"messages:    5 sent: 4 delivered, 1 queued, 0 held, 0 unconfirmed, 0 failed, 0 muted\n" +
+		"messages:    5 sent: 4 delivered, 1 queued, 0 held, 0 unconfirmed, 0 failed, 0 muted, 0 withdrawn\n" +
 		"unreached:   4 sends reached no one: 2 unknown title, 1 ambiguous title, 0 unknown role, 1 ambiguous role\n" +
 		"a person:    0 messages posted\n" +
 		"no reply:    agentbus threads --no-reply lists them\n"

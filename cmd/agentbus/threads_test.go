@@ -528,7 +528,7 @@ func TestThreadFollow(t *testing.T) {
 	d.add(msg("t1", "m2", bob, alice, "second", time.Minute))
 	f := startFollow(t, d, "thread", "t1", "--follow", "--limit", "1")
 	later := sent.Add(time.Minute).Local().Format("2006-01-02 15:04")
-	f.wait(f.stdout, "thread t1 · host1/alice ↔ host2/bob · 2 messages\n\n"+later+"  host2/bob → host1/alice  queued\n  second\n", 1)
+	f.wait(f.stdout, "thread t1 · host1/alice ↔ host2/bob · 2 messages\n\n"+later+"  host2/bob → host1/alice  queued, message m2\n  second\n", 1)
 	d.add(msg("t1", "m3", alice, bob, "third\nline two", 2*time.Minute))
 	f.wait(f.stdout, "  third\n  line two\n", 1)
 	d.set("t1", "m2", wire.StateFailed, "the session has ended")

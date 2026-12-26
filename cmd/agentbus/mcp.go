@@ -20,7 +20,8 @@ const mcpInstructions = "These tools message the other agent sessions, on this o
 	"list shows the sessions you can message; send starts a thread with one by its title (host/title when a title " +
 	"is on more than one host) or, when you don't know a title, by its role and group. A reply reaches this session " +
 	"as a new message once your turn ends, so don't wait or poll inbox for it: carry on with your work, or end your " +
-	"turn. A queued message arrives once its recipient can take it, so don't send it again. " +
+	"turn. A queued message arrives once its recipient can take it, so don't send it again; if it stops being true first, " +
+	"withdraw takes it back. " +
 	"If a message you sent fails after send returned, an agentbus notice arrives the same way, saying why. " +
 	"Answer a message with reply and its thread. A send or reply that fails saying nothing was sent can be sent " +
 	"again in a few minutes. thread shows a thread's messages in full; threads lists threads."
@@ -31,7 +32,7 @@ var runCommand func(args, env []string, stdin io.Reader, stdout, stderr io.Write
 
 func init() { runCommand = run }
 
-// mcp serves list, send, reply, inbox, thread and threads as MCP tools over standard input and output, for an agent
+// mcp serves list, send, reply, withdraw, inbox, thread and threads as MCP tools over standard input and output, for an agent
 // that can't run the CLI. Each tool runs the CLI's own command and answers with what it prints.
 func (c *cli) mcp(args []string) int {
 	fs := c.flags("mcp", "")
@@ -106,6 +107,17 @@ func (c *cli) mcp(args []string) int {
 				return nil, "", errors.New("thread is required")
 			}
 			return []string{"reply", "--", a.Thread, "-"}, a.Text, nil
+		}),
+	}, {
+		Name: "withdraw",
+		Description: "Take back a message you sent that is still queued, as when it is no longer true. A message already delivered, or " +
+			"being delivered, is refused as too late; one whose recipient's workstation doesn't answer is an error saying the request stands.",
+		InputSchema: object(map[string]any{"message": str("The message's ID, as send answered it, or inbox or thread shows it")}, "message"),
+		Call: tool(c, func(a struct{ Message string }) ([]string, string, error) {
+			if a.Message == "" {
+				return nil, "", errors.New("message is required")
+			}
+			return []string{"withdraw", "--", a.Message}, "", nil
 		}),
 	}, {
 		Name:        "inbox",
