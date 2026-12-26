@@ -76,7 +76,8 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(403, wire.Error{Code: wire.ErrUnknownSender, Message: "this session isn't registered"})
 		case req.To == "bob":
 			reply(409, wire.Error{Code: wire.ErrAmbiguous, Message: `more than one session is titled "bob"`,
-				Candidates: []wire.Session{{Host: "host1", Title: "bob"}, {Host: "host2", Title: "bob"}}})
+				Candidates: []wire.Session{{Host: "host1", Title: "bob"},
+					{Host: "host2", Title: "bob", Unheard: true, LastSeen: brokerStart}}})
 		case req.To != "" && !slices.ContainsFunc(d.live(), func(s wire.Session) bool { return s.Title == req.To || s.Host+"/"+s.Title == req.To }):
 			reply(404, wire.Error{Code: wire.ErrUnknownTo, Message: fmt.Sprintf("no session is %q", req.To)})
 		case req.Thread == "orphan":
@@ -425,7 +426,8 @@ func TestReply(t *testing.T) {
 func TestRefusals(t *testing.T) {
 	start(t)
 	r := runCLI("", env, "send", "bob", "hi")
-	want := "the matching live sessions:\n  host1/bob\n  host2/bob\nnot sent: more than one session is titled \"bob\"\n"
+	want := "the matching live sessions:\n  host1/bob\n  host2/bob, not heard from since " +
+		brokerStart.Local().Format("2006-01-02 15:04") + "\nnot sent: more than one session is titled \"bob\"\n"
 	if r.code != 1 || r.stderr != want || r.stdout != "" {
 		t.Fatalf("ambiguous = %d %q, want %q", r.code, r.stderr, want)
 	}

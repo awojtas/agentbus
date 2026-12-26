@@ -31,7 +31,7 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
 
 | Package | Promised |
 |---|---|
-| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Backup`, `Store.Close`, `Store.Sessions`, `Store.SetLimits`, `Store.SetRetention`, `Store.Stats`, `Limits` |
+| `broker` | `Open`, `NewServer`, `Server.Handler`, `Store.Backup`, `Store.Close`, `Store.EndHost`, `Store.Sessions`, `Store.SetLimits`, `Store.SetRetention`, `Store.Stats`, `Limits` |
 | `daemon` | `Run`, `Config` |
 | `client` | `New`, `Client` and its methods, `NewBroker`, `Broker`, `Identity`, `ClaudeHandle`, `ErrNotRunning` |
 | `local` | `Dir`, `Client`, `Listen`, `ErrNotRunning`, `ErrBlocked`, `ErrLocked` |
@@ -67,6 +67,10 @@ as `client.Broker`'s methods, is agentbus's own and may change in any release.
   copy to a new, user-only file while the broker serves, and returns how many threads the copy holds. Copying
   the file itself can miss what is still in its `-wal` file. Restore by closing the store, putting the
   copy in place of the file (and removing any `-wal` and `-shm` beside it), and opening it again.
+- Give a person a way to call `Store.EndHost(ctx, host)` for a workstation that is never coming back,
+  as `agentbus broker end-host` does standalone
+  ([A workstation that never comes back](api.md#a-workstation-that-never-comes-back)). Never call it on
+  a timeout: the broker can't tell a lost workstation from one that is asleep.
 - Deploy a new broker before, or with, the daemons that talk to it (see
   [Versions running together](#versions-running-together)).
 

@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,8 @@ import (
 	"time"
 
 	"github.com/awojtas/agentbus/v3/broker"
+	"github.com/awojtas/agentbus/v3/client"
+	"github.com/awojtas/agentbus/v3/wire"
 )
 
 func runStandalone(args ...string) (int, string, string) {
@@ -146,5 +150,58 @@ func TestBrokerBackup(t *testing.T) {
 	}
 	if code, _, _ := runStandalone("broker", "backup"); code != exitUsage {
 		t.Fatalf("backup with no file: exit %d", code)
+	}
+}
+
+func TestBrokerEndHost(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("APPDATA", home)
+	if code, _, stderr := runStandalone("broker", "end-host", "lost"); code != exitRefused || !strings.Contains(stderr, "no broker database") {
+		t.Fatalf("end-host with no broker: exit %d, %q", code, stderr)
+	}
+	dir := filepath.Join(home, "agentbus", "broker")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := broker.Open(filepath.Join(dir, "broker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Left open, as a running broker has it.
+	defer s.Close()
+	srv := httptest.NewServer(broker.NewServer(s).Handler())
+	defer srv.Close()
+	b := client.NewBroker(srv.Client(), srv.URL, "")
+	report := func(host, id string) {
+		t.Helper()
+		if err := b.Sync(context.Background(), host, []wire.Report{{ID: id, Title: "bob", Harness: wire.HarnessClaude, Status: wire.StatusIdle}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report("lost", "b1")
+	if code, _, stderr := runStandalone("broker", "end-host", "lost"); code != exitRefused || !strings.Contains(stderr, "still reporting") {
+		t.Fatalf("end-host on a machine still reporting: exit %d, %q", code, stderr)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "broker.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE sessions SET last_seen = ?`, time.Now().Add(-time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := runStandalone("broker", "end-host", "lost"); code != exitOK || !strings.Contains(stdout, "ended 1 sessions on lost") {
+		t.Fatalf("end-host: exit %d, %q, %q", code, stdout, stderr)
+	}
+	list, err := b.Sessions(context.Background())
+	if err != nil || len(list) != 1 || list[0].Status != wire.StatusGone {
+		t.Fatalf("the running broker lists %+v, %v", list, err)
+	}
+	if code, _, stderr := runStandalone("broker", "end-host", "lost"); code != exitRefused || !strings.Contains(stderr, "no live sessions") {
+		t.Fatalf("end-host again: exit %d, %q", code, stderr)
+	}
+	if code, _, _ := runStandalone("broker", "end-host"); code != exitUsage {
+		t.Fatalf("end-host with no host: exit %d", code)
 	}
 }

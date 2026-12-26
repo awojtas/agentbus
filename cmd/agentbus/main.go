@@ -72,6 +72,8 @@ Commands:
                            reply, and how fast
   broker [--keep 90d]      run the broker in the foreground (setup keeps it running)
   broker backup <file>     copy the broker's database to a new file while it runs
+  broker end-host <host>   on the broker's machine, end the sessions of a workstation
+                           that is never coming back, and fail the messages waiting for it
   daemon                   run the daemon in the foreground (setup keeps it running)
   version                  this build's version and protocol
 
@@ -312,9 +314,7 @@ func (c *cli) list(args []string) int {
 			if s.Muted {
 				status += ", muted"
 			}
-			if s.Unheard {
-				status += ", not heard from since " + s.LastSeen.Local().Format("2006-01-02 15:04")
-			}
+			status += unheard(s)
 			line := fmt.Sprintf("%s/%s\t%s\t%s", s.Host, s.Title, s.Harness, status)
 			if s.Group != "" || len(s.Roles) > 0 || you != "" || s.Purpose != "" {
 				line += "\t" + s.Group + "\t" + strings.Join(s.Roles, ",")
@@ -330,6 +330,14 @@ func (c *cli) list(args []string) int {
 		}
 		return tw.Flush()
 	})
+}
+
+// unheard is what to add to a session whose workstation has stopped reporting, or nothing.
+func unheard(s wire.Session) string {
+	if !s.Unheard {
+		return ""
+	}
+	return ", not heard from since " + s.LastSeen.Local().Format("2006-01-02 15:04")
 }
 
 // caller is the session ID the daemon reads from env: the first identity variable that is set.
@@ -445,7 +453,7 @@ func (c *cli) notSent(err error) {
 
 func (c *cli) printCandidates(we *wire.Error) {
 	for _, s := range we.Candidates {
-		fmt.Fprintf(c.stderr, "  %s/%s\n", s.Host, s.Title)
+		fmt.Fprintf(c.stderr, "  %s/%s%s\n", s.Host, s.Title, unheard(s))
 	}
 }
 

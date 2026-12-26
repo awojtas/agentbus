@@ -336,26 +336,46 @@ func exists(path string) (bool, error) {
 // while the broker runs, and returns the copy's path, how many threads it holds, and the path of the
 // broker's keys, which the copy leaves out.
 func BackupBroker(ctx context.Context, path string) (copied, keysPath string, threads int, err error) {
-	base, err := Dir()
-	if err != nil {
-		return "", "", 0, err
-	}
-	db := filepath.Join(base, brokerDir, dbFile)
-	if _, err := os.Stat(db); err != nil {
-		return "", "", 0, fmt.Errorf("no broker database at %s: is this the machine that runs the broker?", db)
-	}
 	if path, err = filepath.Abs(path); err != nil {
 		return "", "", 0, err
 	}
-	// Open migrates forward as the broker does when it starts; the standalone broker restarts onto
-	// an upgraded binary by itself, so a newer CLI doesn't leave it on a schema it doesn't know for long.
-	store, err := broker.Open(db)
+	store, dir, err := openKept()
 	if err != nil {
 		return "", "", 0, err
 	}
 	defer store.Close()
 	threads, err = store.Backup(ctx, path)
-	return path, filepath.Join(base, brokerDir, keysFile), threads, err
+	return path, filepath.Join(dir, keysFile), threads, err
+}
+
+// EndHost ends the sessions of host, a workstation that won't report again, in the standalone
+// broker's database, and fails the messages queued for it (broker.Store.EndHost). The broker can be
+// running: it reads the database for every answer.
+func EndHost(ctx context.Context, host string) (sessions, failed int, err error) {
+	store, _, err := openKept()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer store.Close()
+	return store.EndHost(ctx, host)
+}
+
+// openKept opens the standalone broker's database, which must be there already, whether or not the
+// broker is running, and returns its folder too.
+func openKept() (*broker.Store, string, error) {
+	base, err := Dir()
+	if err != nil {
+		return nil, "", err
+	}
+	dir := filepath.Join(base, brokerDir)
+	db := filepath.Join(dir, dbFile)
+	if _, err := os.Stat(db); err != nil {
+		return nil, "", fmt.Errorf("no broker database at %s: is this the machine that runs the broker?", db)
+	}
+	// Open migrates forward as the broker does when it starts; the standalone broker restarts onto
+	// an upgraded binary by itself, so a newer CLI doesn't leave it on a schema it doesn't know for long.
+	store, err := broker.Open(db)
+	return store, dir, err
 }
 
 // ServeBroker serves the Broker API on ln over TLS, refusing a request without the broker's secret,

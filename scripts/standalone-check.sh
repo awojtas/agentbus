@@ -307,6 +307,14 @@ broker_unchanged() {
 		fail "the broker lost its --keep"
 }
 
+# restore_copy <file>: puts a copy in hub's home in place of the broker's database.
+restore_copy() {
+	follow hub docs/api.md 'systemctl --user stop agentbus-broker'
+	documented docs/api.md 'delete any `broker.db-wal` and `broker.db-shm`, and put the copy in place' >/dev/null
+	as hub "cd ~/.config/agentbus/broker && rm -f broker.db-wal broker.db-shm && cp ~/$1 broker.db"
+	follow hub docs/api.md 'systemctl --user start agentbus-broker'
+}
+
 step_restore_here() {
 	local lost
 	follow hub docs/api.md 'agentbus broker backup <file>' file=broker-copy-1.db >&2
@@ -315,10 +323,7 @@ step_restore_here() {
 	rm "$lost"
 	lost=$(basename "$lost" .json)
 
-	follow hub docs/api.md 'systemctl --user stop agentbus-broker'
-	documented docs/api.md 'delete any `broker.db-wal` and `broker.db-shm`, and put the copy in place' >/dev/null
-	as hub 'cd ~/.config/agentbus/broker && rm -f broker.db-wal broker.db-shm && cp ~/broker-copy-1.db broker.db'
-	follow hub docs/api.md 'systemctl --user start agentbus-broker'
+	restore_copy broker-copy-1.db
 	wait_for 60 "alice reaches the broker" agent alice 'agentbus status'
 	wait_for 60 "bob reaches the broker" agent bob 'agentbus status'
 	if as hub "agentbus thread ${lost#thread-}"; then fail "the broker isn't running from the copy"; fi
@@ -330,6 +335,11 @@ step_restore_here() {
 # move-out: takes the broker off this machine, as "Moving the broker" says, leaving its files in
 # $moved.
 step_move_out() {
+	# As if this machine died now, with alice and bob running: lost-machine restores it.
+	follow hub docs/api.md 'agentbus broker backup <file>' file=broker-copy-died.db >&2
+	as hub 'cat broker-copy-died.db' >"$moved/broker-copy-died.db"
+	as hub 'agentbus list --json' | jq -er '.[] | select(.title == "alice") | .host' >"$moved/died-host"
+
 	follow hub docs/api.md 'agentbus setup --undo' | tee "$state/undo-hub" >&2
 	follow hub docs/api.md 'agentbus broker backup broker-copy.db' >&2
 	as hub 'pkill -u "$USER" -x claude'
@@ -407,6 +417,47 @@ step_restore_new() {
 	history_kept
 }
 
+# lost-machine: the new machine's broker, restored from one that died with sessions running, lists
+# the dead machine's alice beside its own until a person ends them.
+step_lost_machine() {
+	local died out f
+	died=$(cat "$moved/died-host")
+	# The threads made on this machine since aren't in the copy.
+	for f in "$moved"/thread-*.json; do
+		if grep -qF -e 'Sent after moving to a new machine' -e 'Sent to a title the old machine had too' "$f"; then rm "$f"; fi
+	done
+	sudo install -m 600 -o hub -g hub "$moved/broker-copy-died.db" /home/hub/broker-copy-died.db
+	restore_copy broker-copy-died.db
+	wait_for 90 "both machines report to the restored broker" reporting new-machine/alice desk/bob
+	history_kept
+
+	if out=$(agent bob 'agentbus send alice "Which alice?"' 2>&1); then fail "alice is on two machines, and a send to alice went"; fi
+	echo "$out" >&2
+	grep -qF "$died/alice, not heard from since 20" <<<"$out" || fail "the refusal doesn't say which machine is lost"
+	agent bob "agentbus send $died/alice 'To the dead machine'" >&2
+
+	as desk 'systemctl --user stop agentbus-daemon'
+	agent alice 'agentbus send bob "To a machine that is off"' >&2
+
+	if as hub 'agentbus broker end-host new-machine'; then fail "end-host took a machine that is reporting"; fi
+	follow hub docs/api.md 'agentbus broker end-host <host>' host="$died" >&2
+	as desk 'systemctl --user start agentbus-daemon'
+	wait_for 90 "bob got what waited for its machine" got bob "To a machine that is off"
+	wait_for 90 "bob is told why its message failed" got bob "a person has ended the sessions there"
+	wait_for 60 "bob is registered again" agent bob 'agentbus status'
+	exchange bob alice "Sent by title once the dead machine's sessions ended"
+	history_kept
+}
+
+# reporting <host/title>...: the broker has each, from a machine it hears from.
+reporting() {
+	local s
+	for s in "$@"; do
+		as hub 'agentbus list --json' |
+			jq -e --arg s "$s" 'any(.[]; .host + "/" + .title == $s and (.unheard | not))' || return
+	done
+}
+
 # npm: the package, as far as setup, run by the user whose Node.js it is.
 step_npm() {
 	local cmd
@@ -437,7 +488,7 @@ step_logs() {
 step=${1:-}
 shift || true
 case $step in
-machine | setup | upgrade | secret | restore-here | move-out | undo | put-back | restore-new | npm | logs)
+machine | setup | upgrade | secret | restore-here | move-out | undo | put-back | restore-new | lost-machine | npm | logs)
 	"step_${step//-/_}"
 	;;
 *) fail "usage: $0 <step>, one of those above" ;;
