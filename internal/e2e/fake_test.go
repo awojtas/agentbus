@@ -74,10 +74,6 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	// A pipe has a key file, as this makes, and a socket file none.
-	if _, err := claude.Vouch(claudeDir, f.sock); err != nil {
-		t.Fatal(err)
-	}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -99,6 +95,10 @@ func (f *fakeClaude) setStatus(st string) {
 	// Written in place: the daemon reads half a record as busy, and looks again. A rename over it
 	// could fail on Windows while the daemon has it open.
 	if err := os.WriteFile(f.record, data, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	// A pipe has a key beside the record; a socket file has none, and this makes none.
+	if _, err := claude.Vouch(filepath.Dir(filepath.Dir(f.record)), f.sock); err != nil {
 		f.t.Fatal(err)
 	}
 }

@@ -98,10 +98,6 @@ func newFakeClaude(t *testing.T, claudeDir string) *fakeClaude {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	// A pipe has a key file, as this makes, and a socket file none.
-	if _, err := cc.Vouch(claudeDir, f.sock); err != nil {
-		t.Fatal(err)
-	}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -120,6 +116,28 @@ func (h *harness) claudeDir() string { return filepath.Dir(filepath.Dir(h.claude
 func (f *fakeClaude) setStatus(st string) {
 	data, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "status": st, "messagingSocketPath": f.sock})
 	if err := os.WriteFile(f.record, data, 0o600); err != nil {
+		f.t.Error(err)
+	}
+	f.writeKey()
+}
+
+// writeKey keeps the pipe's key beside the session's record, for the process the record is of. A
+// socket file has none.
+func (f *fakeClaude) writeKey() {
+	key, err := cc.Vouch(filepath.Dir(filepath.Dir(f.record)), f.sock)
+	if err != nil || key == "" {
+		if err != nil {
+			f.t.Error(err)
+		}
+		return
+	}
+	data, err := os.ReadFile(key)
+	if err != nil {
+		f.t.Error(err)
+		return
+	}
+	_, hash, _ := strings.Cut(filepath.Base(key), ".")
+	if err := os.WriteFile(strings.TrimSuffix(f.record, "json")+hash, data, 0o600); err != nil {
 		f.t.Error(err)
 	}
 }
