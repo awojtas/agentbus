@@ -223,6 +223,15 @@ func writeFile(path string, data []byte) error {
 	return endpoint.WriteAtomic(path, data)
 }
 
+// removeEmptied removes a settings file that held only what setup wrote. Setup may have created it,
+// and a harness reads a missing file as it does an empty one.
+func removeEmptied(path string) (Result, string, error) {
+	if err := os.Remove(path); err != nil {
+		return "", "", err
+	}
+	return Removed, "", nil
+}
+
 // hook is one command hook for an event.
 type hook struct {
 	command string
@@ -291,6 +300,9 @@ func editHooks(path string, install bool, hooks map[string]hook) (Result, string
 		delete(doc, "hooks")
 	} else {
 		doc["hooks"] = all
+	}
+	if len(doc) == 0 && !install {
+		return removeEmptied(path)
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -465,7 +477,11 @@ func codexConfig(path string, install bool) (Result, string, error) {
 	if end == len(lines) && start > 0 && strings.TrimSpace(lines[start-1]) == "" {
 		start--
 	}
-	if err := writeFile(path, []byte(strings.Join(append(lines[:start:start], lines[end:]...), ""))); err != nil {
+	left := strings.Join(append(lines[:start:start], lines[end:]...), "")
+	if strings.TrimSpace(left) == "" {
+		return removeEmptied(path)
+	}
+	if err := writeFile(path, []byte(left)); err != nil {
 		return "", "", err
 	}
 	return Removed, "", nil

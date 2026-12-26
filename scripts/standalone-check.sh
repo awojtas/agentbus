@@ -211,9 +211,15 @@ step_install() {
 		cmd="${install% sh} $(documented docs/upgrading.md 'AGENTBUS_VERSION=<version>' version="$2") sh"
 		documented README.md "$install" >/dev/null
 		say "$1: $cmd"
-		as "$1" "$cmd" >&2
+		as "$1" "$cmd" | tee "$state/install.out" >&2
 	else
-		follow "$1" README.md "$install" >&2
+		follow "$1" README.md "$install" | tee "$state/install.out" >&2
+	fi
+	# What it says to do when its folder isn't on PATH.
+	cmd=$(sed -n "s/^  \(echo 'export PATH=.*\)/\1/p" "$state/install.out")
+	if [ -n "$cmd" ]; then
+		say "$1: $cmd"
+		as "$1" "ls -A ~; $cmd" >&2
 	fi
 	as "$1" 'agentbus version' | tee "$state/version" >&2
 	[ "$(cut -d' ' -f1 "$state/version")" = "${2:-$(latest_release)}" ] || fail "that isn't the release asked for"
