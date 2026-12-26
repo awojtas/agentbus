@@ -15,8 +15,12 @@ on:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
+# A pull request's runs are grouped by its number, not github.ref: once it has merged, editing it
+# still starts a run, whose ref is refs/heads/main, and that would cancel main's release run. Such a
+# run uses the workflow in its own merge commit, and the older ones' group is publish-<ref>, so the
+# group here must never be that.
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-run-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -115,6 +119,7 @@ jobs:
       contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Before the version step, which runs scripts/nextversion.
@@ -128,15 +133,21 @@ jobs:
 
       # Each push to main is the next release, tagged once its package is built: the next major when
       # it is breaking, else the next minor (scripts/nextversion). A re-run keeps the tag the commit
-      # already has. Other refs build as v0.0.0, which is never published.
+      # already has. Any other run builds as v0.0.0, which is never published. The ref alone doesn't
+      # tell them apart: editing a merged pull request starts a run whose ref is refs/heads/main.
+      # Everything below that tags or publishes goes by this step's outputs.
       - id: version
         run: |
           set -eu
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "version=v0.0.0" >>"$GITHUB_OUTPUT"
-            echo "new=false" >>"$GITHUB_OUTPUT"
-            exit 0
-          fi
+          case "$GITHUB_EVENT_NAME $GITHUB_REF" in
+            'push refs/heads/main' | 'workflow_dispatch refs/heads/main') ;;
+            *)
+              echo "version=v0.0.0" >>"$GITHUB_OUTPUT"
+              echo "new=false" >>"$GITHUB_OUTPUT"
+              echo "publish=false" >>"$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           tags=$(git ls-remote --refs --tags origin 'refs/tags/v*' | sed 's|refs/tags/||' |
             grep -E '\sv[0-9]+\.[0-9]+\.[0-9]+$' || true)
           v=$(echo "$tags" | awk -v sha="$GITHUB_SHA" '$1 == sha {print $2}' | sort -V | tail -n 1)
@@ -152,6 +163,7 @@ jobs:
           fi
           echo "version=$v" >>"$GITHUB_OUTPUT"
           echo "new=$new" >>"$GITHUB_OUTPUT"
+          echo "publish=true" >>"$GITHUB_OUTPUT"
           echo "$v"
 
       # For npm pack.
@@ -163,7 +175,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts/build-release.sh "$VERSION"
 
-      - if: github.ref == 'refs/heads/main'
+      - if: steps.version.outputs.publish == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: npm-package
@@ -186,7 +198,7 @@ jobs:
       # npm (docs/releasing.md). A re-run uploads only what is missing, then checks the Release's
       # checksums.txt against this build's.
       - name: GitHub Release
-        if: github.ref == 'refs/heads/main'
+        if: steps.version.outputs.publish == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
@@ -222,14 +234,14 @@ jobs:
           sums=$(jq -r '.assets[] | select(.name == "checksums.txt") | .url' "$rel")
           gh_api -f -H 'Accept: application/octet-stream' "$sums" | diff - release-dist/checksums.txt
 
-      - if: github.ref == 'refs/heads/main' && vars.NPM_PUBLISH != 'true'
+      - if: steps.version.outputs.publish == 'true' && vars.NPM_PUBLISH != 'true'
         run: echo "::warning::npm publishing is off until the repository variable NPM_PUBLISH is true. The package is in this run's npm-package artifact. See docs/releasing.md."
 
   # Off until the owner's first publish by hand, as npm trusts this workflow only for a package
   # that already exists (docs/releasing.md).
   publish-npm:
     needs: release
-    if: github.ref == 'refs/heads/main' && vars.NPM_PUBLISH == 'true'
+    if: needs.release.outputs.publish == 'true' && vars.NPM_PUBLISH == 'true'
     # npm requires a hosted runner for trusted publishing.
     runs-on: ubuntu-latest
     permissions:
