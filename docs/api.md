@@ -547,8 +547,8 @@ the broker has the result, in `handed.json` beside `registry.json`, never a mess
 that starts reports the results kept there before it delivers anything. While the broker can't take
 them it goes on retrying, and doesn't deliver their messages again. A message kept without a result was
 being handed over when a daemon was killed, so it is reported `unconfirmed`, withdrawn or not, rather
-than delivered again; for Codex, its queue and rollout are looked at first, and a message in neither is
-queued again unless it is being withdrawn. An entry is kept for 7 days, and at most 1000 are, the oldest
+than delivered again. For a Codex session that is still running, its queue and rollout are looked at
+first, and a message in neither is queued again unless it is being withdrawn. An entry is kept for 7 days, and at most 1000 are, the oldest
 dropped first. A file the daemon can't read is logged, and it starts with an empty list, so those
 messages can be delivered twice.
 
