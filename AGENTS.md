@@ -33,6 +33,7 @@ Keep documentation concise and focused.
 - **Minimal parameters.** A value that can come from config comes from config, not a parameter.
 - Validate at system boundaries (the local API, the broker's routes, harness output). Trust internal code.
 - Don't create new GitHub issue labels; surface the gap instead.
+- **Never edit the title or description of a pull request merged before #223; comment on it instead.** The edit runs the old workflow from its merge commit, which for #135, #138, #139, #143, #179 and #180 would publish that old code as the newest release ([`docs/releasing.md`](docs/releasing.md)).
 
 ## Adding Third-Party Packages
 
