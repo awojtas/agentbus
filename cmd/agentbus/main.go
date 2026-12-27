@@ -402,7 +402,7 @@ func (c *cli) send(args []string, reply bool) int {
 		default:
 			req.To = pos[0]
 		}
-		m, cl, err := sendOnce(ctx, cl, func(cl *client.Client) (wire.Message, error) { return cl.Send(ctx, req) })
+		m, cl, err := sendOnce(ctx, cl, req.ID, func(cl *client.Client) (wire.Message, error) { return cl.Send(ctx, req) })
 		if we := (*wire.Error)(nil); req.To != "" && errors.As(err, &we) && we.Code == wire.ErrUnknownTo {
 			we.Candidates = suggest(ctx, cl, c.env, req.To)
 		}
@@ -465,8 +465,8 @@ const resendGap = 250 * time.Millisecond
 // sendOnce makes send's request, a send, a reply or a person's post, and when the daemon goes away
 // without answering, as it does when it restarts, makes it again until a daemon answers or ctx ends.
 // send uses the same ID each time, which the broker takes as the same message, so it goes once.
-// sendOnce returns the client for the daemon that answered.
-func sendOnce[T any](ctx context.Context, cl *client.Client, send func(*client.Client) (T, error)) (T, *client.Client, error) {
+// sendOnce returns the client for the daemon that answered. id is for unsure.
+func sendOnce[T any](ctx context.Context, cl *client.Client, id string, send func(*client.Client) (T, error)) (T, *client.Client, error) {
 	m, err := send(cl)
 	if err == nil || neverPosted(err) {
 		return m, cl, err
@@ -476,7 +476,7 @@ func sendOnce[T any](ctx context.Context, cl *client.Client, send func(*client.C
 	for {
 		select {
 		case <-ctx.Done():
-			return m, cl, unsure("the agentbus daemon didn't answer in time")
+			return m, cl, unsure(id, "the agentbus daemon didn't answer in time")
 		case <-time.After(resendGap):
 		}
 		// Dialed anew: on Windows a restarted daemon's loopback endpoint has another port and token.
@@ -498,9 +498,9 @@ func sendOnce[T any](ctx context.Context, cl *client.Client, send func(*client.C
 			// A daemon listens before its first report tells it which sessions its host lists.
 		case wire.ErrInternal:
 			// Its message can say nothing was sent, which is true only of this daemon's attempts.
-			return m, cl, unsure("the agentbus daemon restarted, and then couldn't get the broker's answer")
+			return m, cl, unsure(id, "the agentbus daemon restarted, and then couldn't get the broker's answer")
 		case wire.ErrProtocol, wire.ErrUnsupported, wire.ErrUnauthorized, wire.ErrNotPerson, "":
-			return m, cl, unsure("the agentbus daemon restarted, and then refused: " + we.Message)
+			return m, cl, unsure(id, "the agentbus daemon restarted, and then refused: "+we.Message)
 		default:
 			return m, cl, err
 		}
@@ -517,8 +517,13 @@ func neverPosted(err error) bool {
 
 // unsure is the error for a send whose outcome can't be told. It wraps nothing, so report can't take
 // it for a refusal or for no daemon running, which both mean the message didn't go.
-func unsure(why string) error {
-	return fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
+// id is empty for a person's post, which can't be withdrawn.
+func unsure(id, why string) error {
+	if id == "" {
+		return fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
+	}
+	return fmt.Errorf("%s, so message %s may have been sent: check `agentbus threads` before sending it again, "+
+		"or take it back while it's queued with `agentbus withdraw %s`", why, id, id)
 }
 
 const (

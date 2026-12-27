@@ -297,6 +297,9 @@ type Error struct {
 	Code       ErrorCode `json:"code"`
 	Message    string    `json:"message"`
 	Candidates []Session `json:"candidates,omitempty"`
+	// Status is the HTTP status the client read the error from, 0 for one it didn't read. It isn't
+	// sent: a proxy's answer has no Code, and only its status tells what became of the request.
+	Status int `json:"-"`
 }
 
 func (e *Error) Error() string { return e.Message }

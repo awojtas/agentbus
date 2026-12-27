@@ -68,7 +68,7 @@ func (d *daemon) handlePost(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := d.cfg.Broker.Post(r.Context(), r.PathValue("id"), wire.PersonPost{ID: req.ID, To: d.ids().out(req.To), Text: req.Text})
 	if err != nil && !refused(err) && !unreached(err) {
-		err = unsure(err.Error())
+		err = unsure("", err.Error())
 	}
 	d.answer(w, out, err)
 }

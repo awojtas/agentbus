@@ -146,27 +146,31 @@ func TestFailedFromABrokerTooOld(t *testing.T) {
 
 // A post isn't retried, so a broker that drops one leaves the person to check whether it went.
 func TestAPostTheBrokerMayHaveTakenSaysSo(t *testing.T) {
-	var gone atomic.Bool
+	var status atomic.Int32
 	h := startFronted(t, nil, func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case !strings.HasSuffix(r.URL.Path, "/post"):
 				next.ServeHTTP(w, r)
-			case gone.Load():
-				http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
+			case status.Load() != 0:
+				http.Error(w, "<html>a proxy's error</html>", int(status.Load()))
 			default:
 				io.Copy(io.Discard, r.Body)
 				hangUp(t, w)
 			}
 		})
 	})
-	_, err := h.cl.Post(context.Background(), "t1", wire.PersonPostRequest{ID: "p1", Text: "hi"})
-	var we *wire.Error
-	if !errors.As(err, &we) || we.Code != wire.ErrInternal || !strings.Contains(we.Message, "may have been sent: check `agentbus threads`") {
-		t.Errorf("a dropped post: %v, want one saying it may have been sent", err)
+	// 0 drops the connection.
+	for _, st := range []int32{0, http.StatusBadGateway} {
+		status.Store(st)
+		_, err := h.cl.Post(context.Background(), "t1", wire.PersonPostRequest{ID: "p1", Text: "hi"})
+		var we *wire.Error
+		if !errors.As(err, &we) || we.Code != wire.ErrInternal || !strings.Contains(we.Message, "may have been sent: check `agentbus threads`") {
+			t.Errorf("a post answered %d: %v, want one saying it may have been sent", st, err)
+		}
 	}
-	// Something in front of the broker answered for it, so the post didn't go.
-	gone.Store(true)
+	// The proxy had no upstream to pass it to, so the post didn't go.
+	status.Store(http.StatusServiceUnavailable)
 	if _, err := h.cl.Post(context.Background(), "t1", wire.PersonPostRequest{ID: "p2", Text: "hi"}); err == nil || strings.Contains(err.Error(), "may have been sent") {
 		t.Errorf("a post that didn't reach the broker: %v", err)
 	}

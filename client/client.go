@@ -298,6 +298,7 @@ func (c *Client) exchange(ctx context.Context, method, path string, in, out any)
 				e = &wire.Error{Code: wire.ErrUnsupported, Message: method + " " + path + " isn't served there: " + msg}
 			}
 		}
+		e.Status = resp.StatusCode
 		return resp.Header, e
 	}
 	if out == nil || resp.StatusCode == http.StatusNoContent {

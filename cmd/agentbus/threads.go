@@ -502,7 +502,7 @@ func (c *cli) post(args []string) int {
 			return err
 		}
 		req := wire.PersonPostRequest{ID: newID(), From: from, To: *to, Text: text}
-		msgs, _, err := sendOnce(ctx, cl, func(cl *client.Client) ([]wire.Message, error) { return cl.Post(ctx, pos[0], req) })
+		msgs, _, err := sendOnce(ctx, cl, "", func(cl *client.Client) ([]wire.Message, error) { return cl.Post(ctx, pos[0], req) })
 		if err != nil {
 			return err
 		}

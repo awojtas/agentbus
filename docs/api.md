@@ -162,8 +162,10 @@ from before `unheard` leaves it out.
   the daemon sends again with the same `id`, backing off, for 20 seconds, so a send made while the
   broker restarts goes through once it's back, once. A refusal is answered at once. Past 20
   seconds it is 502 `internal`: when no attempt can have reached the broker (each connection failed,
-  or something in front of it answered), saying nothing was sent and to send it again in a few
-  minutes; otherwise saying it may have been sent and to check `threads` before sending it again.
+  or something in front of it turned the send away with a 4xx or a 503), saying nothing was sent and
+  to send it again in a few minutes; otherwise saying the message, by its `id`, may have been sent, to
+  check `threads` before sending it again, and how to withdraw it. A proxy's 502 or 504 counts as
+  otherwise: it gives those too when the broker took the send and stopped before answering.
   The daemon answers within `wire.SendWait` plus 10 seconds in all, before the CLI stops waiting; a
   send still unanswered then is 502 `internal` too, worded the same way by whether an attempt can
   have reached the broker.
@@ -171,7 +173,8 @@ from before `unheard` leaves it out.
   (and the MCP tools) post again with the same `id` until a daemon answers, so the message goes through once.
   `unknown_sender` is retried then too, since a daemon listens before it knows the sessions its host
   lists. If no answer settles it within the CLI's 45 seconds in all, the command exits 1, never 3,
-  saying the message may have been sent and to check `agentbus threads` before sending it again. A
+  saying the message may have been sent and to check `agentbus threads` before sending it again, with
+  a send's or reply's `id` and how to withdraw it. A
   send whose first attempt finds no daemon wasn't sent, and exits 3 at once. `client.Send` and
   `client.Post` don't retry: a host that wants this repeats the call with the same `id`.
 - A send on a thread a person has muted, or from or to a session they have muted, is 409 `muted`.

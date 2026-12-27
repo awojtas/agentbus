@@ -122,7 +122,7 @@ func TestSendToABrokerThatStaysDownFailsInTime(t *testing.T) {
 	var count atomic.Int32
 	h := startFronted(t, nil, sends(&count, func(_ int32, w http.ResponseWriter, _ *http.Request, _ http.Handler) {
 		// Something in front of the broker answering for it while it's away.
-		http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
+		http.Error(w, "<html>503 Service Unavailable</html>", http.StatusServiceUnavailable)
 	}))
 
 	began := time.Now()
@@ -141,6 +141,28 @@ func TestSendToABrokerThatStaysDownFailsInTime(t *testing.T) {
 	}
 	if took > 2*time.Second {
 		t.Errorf("send took %s, want it to give up after about 300ms", took)
+	}
+}
+
+// A proxy whose upstream stops after taking the request answers 502, as it does when it can't connect.
+func TestSendAProxyPassedOnButAnswered502SaysItMayHaveGone(t *testing.T) {
+	shortSendRetry(t, 300*time.Millisecond, 5*time.Second)
+	var count atomic.Int32
+	h := startFronted(t, nil, sends(&count, func(_ int32, w http.ResponseWriter, r *http.Request, next http.Handler) {
+		next.ServeHTTP(httptest.NewRecorder(), r)
+		http.Error(w, "Bad Gateway", http.StatusBadGateway)
+	}))
+
+	// No ID: the sender can learn the one the daemon gave it only from the error.
+	_, err := h.cl.Send(context.Background(), wire.SendRequest{From: wire.Identity{idVar: "s1"}, To: "recv", Text: "hi"})
+	page, terr := h.bus.Threads(context.Background(), "", "", 0)
+	if terr != nil || len(page.Threads) != 1 || page.Threads[0].Messages != 1 {
+		t.Fatalf("the broker holds %+v, %v; want the one message", page.Threads, terr)
+	}
+	id := page.Threads[0].Last.ID
+	if err == nil || strings.Contains(err.Error(), "nothing was sent") || !strings.Contains(err.Error(), "message "+id+" may have been sent") ||
+		!strings.Contains(err.Error(), "`agentbus withdraw "+id+"`") {
+		t.Fatalf("send = %v, want one saying message %s may have been sent and how to withdraw it", err, id)
 	}
 }
 
@@ -169,7 +191,7 @@ func TestSendCutOffBeforeReachingTheBrokerSaysNothingWasSent(t *testing.T) {
 	sendBackoff = time.Second
 	var count atomic.Int32
 	h := startFronted(t, nil, sends(&count, func(_ int32, w http.ResponseWriter, _ *http.Request, _ http.Handler) {
-		http.Error(w, "<html>502 Bad Gateway</html>", http.StatusBadGateway)
+		http.Error(w, "<html>503 Service Unavailable</html>", http.StatusServiceUnavailable)
 	}))
 
 	_, err := h.send("m1", "recv", "hi")
@@ -222,7 +244,15 @@ func TestUnreachedTellsANeverMadeConnection(t *testing.T) {
 	if unreached(&wire.Error{Code: wire.ErrInternal, Message: "internal error"}) {
 		t.Error("unreached is true for the broker's own internal error")
 	}
-	if !unreached(&wire.Error{Message: "502 Bad Gateway"}) {
-		t.Error("unreached is false for a proxy's answer")
+	for status, want := range map[int]bool{
+		http.StatusRequestEntityTooLarge: true,
+		http.StatusServiceUnavailable:    true,
+		http.StatusInternalServerError:   false,
+		http.StatusBadGateway:            false,
+		http.StatusGatewayTimeout:        false,
+	} {
+		if got := unreached(&wire.Error{Status: status, Message: http.StatusText(status)}); got != want {
+			t.Errorf("unreached is %v for a proxy's %d, want %v", got, status, want)
+		}
 	}
 }
