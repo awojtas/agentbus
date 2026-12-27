@@ -142,8 +142,9 @@ func TestSendMayHaveBeenSent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, args := range [][]string{{"send", "host2/bob", "hi"}, {"reply", "t9", "ok", "--json"}} {
 				setCallTimeout(t, 2*time.Second)
-				restart(t, tc.away, tc.after)
-				wantUnsure(t, runCLI("", env, args...))
+				before := restart(t, tc.away, tc.after)
+				r := runCLI("", env, args...)
+				wantUnsure(t, r, before.posted()[0].ID)
 			}
 		})
 	}
@@ -163,12 +164,20 @@ func TestSendTimesOut(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
-	wantUnsure(t, runCLI("", env, "send", "host2/bob", "hi"))
+	r := runCLI("", env, "send", "host2/bob", "hi")
+	wantUnsure(t, r, d.posted()[0].ID)
 }
 
-func wantUnsure(t *testing.T, r result) {
+// wantUnsure checks that r says the message may have been sent, naming a send's id. id is empty for a
+// person's post, which can't be withdrawn.
+func wantUnsure(t *testing.T, r result, id string) {
 	t.Helper()
-	if r.code != exitRefused || r.stdout != "" || !strings.Contains(r.stderr, "may have been sent") || !strings.Contains(r.stderr, "agentbus threads") ||
+	want := "so the message may have been sent"
+	if id != "" {
+		want = "so message " + id + " may have been sent"
+	}
+	if r.code != exitRefused || r.stdout != "" || !strings.Contains(r.stderr, want) || !strings.Contains(r.stderr, "agentbus threads") ||
+		strings.Contains(r.stderr, "`agentbus withdraw "+id+"`") != (id != "") ||
 		strings.Contains(r.stderr, "EOF") || strings.Contains(r.stderr, "nothing was sent") {
 		t.Errorf("= %d %q %q", r.code, r.stdout, r.stderr)
 	}
@@ -285,7 +294,7 @@ func TestPostMayHaveBeenSent(t *testing.T) {
 			for _, args := range [][]string{{"post", "t1", "hi"}, {"post", "--json", "t1", "hi"}} {
 				setCallTimeout(t, 2*time.Second)
 				restartOn(t, path, tc.away, &threadsDaemon{}, tc.after)
-				wantUnsure(t, runCLI("", personEnv, args...))
+				wantUnsure(t, runCLI("", personEnv, args...), "")
 			}
 		})
 	}

@@ -243,24 +243,31 @@ func (d *daemon) sendRetrying(ctx context.Context, p wire.Post) (wire.Message, e
 			why = fmt.Sprintf("not within %s", sendDeadline)
 		}
 		if maybeSent {
-			return m, unsure(why)
+			return m, unsure(p.ID, why)
 		}
 		return m, fmt.Errorf("%s; nothing was sent: send it again in a few minutes", why)
 	}
 }
 
 // unsure is the error for a message that can have reached the broker without its answer reaching us.
-func unsure(why string) error {
-	return fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
+// id is empty for a person's post, which can't be withdrawn.
+func unsure(id, why string) error {
+	if id == "" {
+		return fmt.Errorf("%s, so the message may have been sent: check `agentbus threads` before sending it again", why)
+	}
+	return fmt.Errorf("%s, so message %s may have been sent: check `agentbus threads` before sending it again, "+
+		"or take it back while it's queued with `agentbus withdraw %s`", why, id, id)
 }
 
 // unreached reports whether a failed send can't have reached the broker: the connection was never
-// made, or something in front of the broker, such as a proxy whose upstream is down, answered for
-// it. The broker's own internal error can come after it stored the message.
+// made, or something in front of the broker turned the request away. A proxy's 503 means it had no
+// upstream to pass the request to, but its 502 or 504 can come after the broker took the message, as
+// can the broker's own internal error.
 func unreached(err error) bool {
 	var oe *net.OpError
 	var we *wire.Error
-	return (errors.As(err, &oe) && oe.Op == "dial") || (errors.As(err, &we) && we.Code == "")
+	return (errors.As(err, &oe) && oe.Op == "dial") || (errors.As(err, &we) && we.Code == "" &&
+		(we.Status < http.StatusInternalServerError || we.Status == http.StatusServiceUnavailable))
 }
 
 // handleWithdraw takes back a message the caller sent. It isn't retried as a send is: asking again is
