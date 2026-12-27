@@ -170,6 +170,85 @@ func TestMessageAKilledDaemonHandedOverIsUnconfirmed(t *testing.T) {
 	}
 }
 
+// Codex takes a message off its queue once the turn has started, and records it only after hooks or a
+// compaction have run, so a daemon that starts in between finds it in neither place.
+func TestMessageACodexTurnIsStartingWithIsntQueuedAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		started bool
+		shows   bool
+		want    wire.State
+	}{
+		"recorded later": {started: true, shows: true, want: wire.StateDelivered},
+		"no turn":        {want: wire.StateUnconfirmed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortSettle(t)
+			f := newFakeCodex(t)
+			h := f.startCodex(t)
+			h.queue(t, "m1", "cx")
+			it := f.waitQueued()
+			h.stop()
+			f.setQueue()
+			if c.started {
+				f.write(taskStarted)
+			}
+			looked := f.called("thread/queue/list")
+			h.restart()
+			f.waitFor("the next daemon never looked at the queue", func() bool { return f.called("thread/queue/list") > looked })
+			if c.shows {
+				time.Sleep(3 * codexSettle)
+				if st, reason := h.state(t, "m1"); st != wire.StateQueued {
+					t.Fatalf("state = %s (%s) before the turn showed its message", st, reason)
+				}
+				f.write(it.userMessage())
+			}
+			if m := h.waitState(t, "m1", c.want); c.want == wire.StateUnconfirmed && m.Reason != handedReason {
+				t.Errorf("reason = %q", m.Reason)
+			}
+			if n := f.called("thread/queue/add"); n != 1 || len(f.queue()) != 0 {
+				t.Errorf("queued %d times, queue = %+v, want once and empty", n, f.queue())
+			}
+		})
+	}
+}
+
+func TestMessageLeftInCodexsQueueIsDeliveredOnceByTheNextDaemon(t *testing.T) {
+	f := newFakeCodex(t)
+	h := f.startCodex(t)
+	h.queue(t, "m1", "cx")
+	it := f.waitQueued()
+	h.stop()
+	looked := f.called("thread/queue/list")
+	h.restart()
+	f.waitFor("the next daemon never looked at the queue", func() bool { return f.called("thread/queue/list") > looked })
+	f.startTurn(it)
+	h.waitState(t, "m1", wire.StateDelivered)
+	if n := f.called("thread/queue/add"); n != 1 {
+		t.Errorf("queued %d times, want once", n)
+	}
+}
+
+// Codex's app-server can take many seconds to start, and a message is certainly not with Codex until
+// it has.
+func TestStoppingBeforeCodexIsGivenAMessageLeavesItForTheNextDaemon(t *testing.T) {
+	shortSettle(t)
+	f := newFakeCodex(t)
+	hold := filepath.Join(f.dir, "hold")
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := f.startCodex(t)
+	h.queue(t, "m1", "cx")
+	f.waitFor("never looked at the queue", func() bool { return f.called("thread/queue/list") > 0 })
+	h.stop()
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
+	}
+	h.restart()
+	f.startTurn(f.waitQueued())
+	h.waitState(t, "m1", wire.StateDelivered)
+}
+
 func TestUnreadableHandedFileStillDelivers(t *testing.T) {
 	h := start(t)
 	h.stop()

@@ -258,7 +258,7 @@ func TestWithdrawRacesACodexTurn(t *testing.T) {
 		id := "m" + strconv.Itoa(i)
 		asked, got := make(chan struct{}), make(chan wire.State, 1)
 		go func() {
-			st, _ := cx.deliver(context.Background(), h, wire.Message{ID: id, Text: "hi", Sent: time.Now()}, asked,
+			st, _ := cx.deliver(context.Background(), h, wire.Message{ID: id, Text: "hi", Sent: time.Now()}, false, func() {}, asked,
 				func() (wire.Handle, bool) { return h, true })
 			got <- st
 		}()
@@ -374,7 +374,7 @@ func (f *fakeCodex) deliverToEnding(ctx context.Context, h, then wire.Handle, li
 	ended := make(chan struct{})
 	got := make(chan wire.State, 1)
 	go func() {
-		st, _ := cx.deliver(ctx, h, wire.Message{ID: "m1", Text: "hi", Sent: time.Now()}, nil, func() (wire.Handle, bool) {
+		st, _ := cx.deliver(ctx, h, wire.Message{ID: "m1", Text: "hi", Sent: time.Now()}, false, func() {}, nil, func() (wire.Handle, bool) {
 			select {
 			case <-ended:
 				return then, live

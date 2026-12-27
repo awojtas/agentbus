@@ -603,8 +603,7 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message, asked <-chan struc
 			// Codex holds a queued message until the thread's turn ends, so it isn't waited for here. It
 			// outlives this daemon there, so one left behind stays marked as handed over, and the next
 			// daemon finds it there.
-			d.hand(m.ID)
-			return d.codex.deliver(ctx, r.Handle, m, asked, func() (wire.Handle, bool) {
+			return d.codex.deliver(ctx, r.Handle, m, was, func() { d.hand(m.ID) }, asked, func() (wire.Handle, bool) {
 				now, ok := d.lookupBroker(m.To)
 				return now.Handle, ok && d.status(now) != wire.StatusGone
 			})
