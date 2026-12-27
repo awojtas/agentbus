@@ -17,22 +17,43 @@ import (
 
 // A sender can take back a message only while it certainly hasn't reached its recipient, and only
 // this daemon can tell. So each delivery decides between handing its message over and giving it up in
-// one place, and handed remembers across a crash what was handed over (docs/api.md, Daemon).
+// one place, and handed remembers across a restart what was handed over (docs/api.md, Daemon).
 
-// handedReason is why a message withdrawn after a daemon was killed handing it over is unconfirmed.
+// handedReason is why a message an earlier daemon was killed handing over is unconfirmed.
 const handedReason = "an agentbus daemon stopped while handing it over, so whether it arrived isn't known"
 
-// handed is the messages given to a harness whose results the broker hasn't taken, with when each
-// was given, kept in a file in the daemon's user-only directory. A daemon killed in between leaves its
-// message there, so the next one doesn't call it withdrawn.
+// maxHanded bounds the messages handed keeps; past it the oldest are forgotten.
+const maxHanded = 1000
+
+// handed is the messages given to a harness, and the results of deliveries, that the broker hasn't
+// taken a result for, kept in a file in the daemon's user-only directory. The next daemon reports the
+// results, and neither delivers a message left without one again nor calls it withdrawn.
 type handed struct {
 	path string
 	mu   sync.Mutex
-	m    map[string]time.Time
+	m    map[string]handover
+}
+
+type handover struct {
+	// At is when the message was given to its harness, or its result came.
+	At time.Time `json:"at"`
+	// State is the latest result, empty until there is one. The broker keeps the last it is given, so
+	// an earlier one needn't be kept.
+	State  wire.State `json:"state,omitempty"`
+	Reason string     `json:"reason,omitempty"`
+}
+
+// UnmarshalJSON also reads the bare time that releases before results were kept wrote.
+func (o *handover) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		return json.Unmarshal(data, &o.At)
+	}
+	type plain handover
+	return json.Unmarshal(data, (*plain)(o))
 }
 
 func loadHanded(path string) (*handed, error) {
-	h := &handed{path: path, m: map[string]time.Time{}}
+	h := &handed{path: path, m: map[string]handover{}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return h, nil
@@ -40,11 +61,11 @@ func loadHanded(path string) (*handed, error) {
 		return h, fmt.Errorf("%s: %w; starting empty", path, err)
 	}
 	if err := json.Unmarshal(data, &h.m); err != nil || h.m == nil {
-		h.m = map[string]time.Time{}
+		h.m = map[string]handover{}
 		return h, fmt.Errorf("%s: %w; starting empty", path, err)
 	}
 	// One the broker settled itself, as when a person muted its thread, never gets a result here.
-	maps.DeleteFunc(h.m, func(_ string, at time.Time) bool { return time.Since(at) > followFor })
+	maps.DeleteFunc(h.m, func(_ string, o handover) bool { return time.Since(o.At) > followFor })
 	return h, nil
 }
 
@@ -53,10 +74,41 @@ func (h *handed) add(id string) error {
 	if isNotice(id) {
 		return nil
 	}
+	return h.put(id, handover{At: time.Now()})
+}
+
+// keep records id's latest result until remove, once the broker has it.
+func (h *handed) keep(id string, u wire.StateUpdate) error {
+	return h.put(id, handover{At: time.Now(), State: u.State, Reason: u.Reason[:min(len(u.Reason), maxReason)]})
+}
+
+func (h *handed) put(id string, o handover) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.m[id] = time.Now()
+	h.m[id] = o
+	for len(h.m) > maxHanded {
+		oldest := id
+		for k, v := range h.m {
+			if v.At.Before(h.m[oldest].At) {
+				oldest = k
+			}
+		}
+		delete(h.m, oldest)
+	}
 	return h.saveLocked()
+}
+
+// results is each message's kept result.
+func (h *handed) results() map[string]wire.StateUpdate {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := map[string]wire.StateUpdate{}
+	for id, o := range h.m {
+		if o.State != "" {
+			out[id] = wire.StateUpdate{State: o.State, Reason: o.Reason}
+		}
+	}
+	return out
 }
 
 // remove forgets id: the broker has its result, or its harness never had it after all.

@@ -527,8 +527,8 @@ one at a time, each only once the recipient is idle. It reports each result with
 until the broker takes or refuses it, or the daemon has stopped; an `internal` error or a non-JSON answer
 from something in front of the broker is retried, not taken as a refusal. A message's results go one
 at a time, in the order they came, so a `held` that had to be retried never replaces the outcome after
-it. A message is remembered for an hour so a poll answered before its result landed doesn't deliver
-it twice.
+it. A message is remembered until the broker has its result, and for at least an hour, so a poll
+answered before the result landed doesn't deliver it twice.
 
 Withdrawing: a message `pending` marks `withdrawing` is taken off its recipient's queue at once, whatever
 is ahead of it there, and reported `withdrawn`. One whose delivery has started is withdrawn only up to
@@ -542,9 +542,15 @@ the point its harness has it for good; after that the delivery's own result stan
   `unconfirmed`, since a Codex that died there never records it.
 - OpenCode: until a poll is given it, or again once the plugin hands it back.
 
-The daemon keeps the IDs of the messages it has given a harness, until the broker has their results, in
-`handed.json` beside `registry.json`. If it is killed in between, the next daemon reports a withdrawal of
-one as `unconfirmed`, unless Codex's queue or rollout says what became of it.
+The daemon keeps the IDs of the messages it has given a harness, and each delivery's latest result, until
+the broker has the result, in `handed.json` beside `registry.json`, never a message's text. A daemon
+that starts reports the results kept there before it delivers anything. While the broker can't take
+them it goes on retrying, and doesn't deliver their messages again. A message kept without a result was
+being handed over when a daemon was killed, so it is reported `unconfirmed`, withdrawn or not, rather
+than delivered again; for Codex, its queue and rollout are looked at first, and a message in neither is
+queued again unless it is being withdrawn. An entry is kept for 7 days, and at most 1000 are, the oldest
+dropped first. A file the daemon can't read is logged, and it starts with an empty list, so those
+messages can be delivered twice.
 
 The recipient reads a message as one header line, then its text. From an agent, and from a person:
 
@@ -567,8 +573,8 @@ local API's open requests and report the results it has. A message already writt
 taken by an OpenCode poll, and not yet answered for is reported `unconfirmed`, so the next daemon
 doesn't deliver it again and a sender being followed gets a notice. One not handed over yet stays
 `queued` for the next daemon, as does one waiting in Codex's queue, which the next daemon finds there.
-A message can still be delivered twice when the daemon is killed rather than stopped, or when the
-broker can't be reached for those 5 seconds.
+The next daemon reports, from `handed.json` (above), the results the broker didn't take in those 5
+seconds, as when it can't be reached. That file covers a daemon that is killed too.
 
 Follow-up: a send by one of the host's sessions that answers `queued` or `held` is followed, so its
 sender hears if it then fails. The daemon reads each followed send's thread from the broker every 15

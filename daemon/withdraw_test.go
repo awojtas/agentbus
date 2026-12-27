@@ -111,7 +111,7 @@ func TestHandedOverIsRecordedBeforeAndForgottenAfter(t *testing.T) {
 	path := filepath.Join(h.dir, "handed.json")
 	marked := func() bool {
 		data, _ := os.ReadFile(path)
-		var m map[string]time.Time
+		var m map[string]json.RawMessage
 		json.Unmarshal(data, &m)
 		_, ok := m["m1"]
 		return ok
