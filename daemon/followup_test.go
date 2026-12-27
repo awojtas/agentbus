@@ -237,7 +237,7 @@ func bareDaemon(t *testing.T) (*daemon, *records) {
 		claude: &claude{dir: t.TempDir(), log: log, waiting: map[string]chan receipt{}},
 		seen:   map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{},
 		reports: map[string][]wire.StateUpdate{}, early: map[string][]wire.StateUpdate{},
-		asked: map[string]chan struct{}{}, handed: &handed{path: filepath.Join(t.TempDir(), "handed.json"), m: map[string]time.Time{}},
+		asked: map[string]chan struct{}{}, handed: &handed{path: filepath.Join(t.TempDir(), "handed.json"), m: map[string]handover{}},
 	}, logs
 }
 

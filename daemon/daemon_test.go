@@ -610,7 +610,7 @@ func reportTo(t *testing.T, answer func(attempt int, w http.ResponseWriter)) (d 
 		seen:          map[string]time.Time{},
 		reports:       map[string][]wire.StateUpdate{},
 		early:         map[string][]wire.StateUpdate{},
-		handed:        &handed{m: map[string]time.Time{}},
+		handed:        &handed{path: filepath.Join(t.TempDir(), "handed.json"), m: map[string]handover{}},
 		reportBackoff: time.Millisecond, reportBackoffMax: 5 * time.Millisecond,
 	}
 	return d, stop, giveUp, attempts
@@ -891,11 +891,12 @@ func (h *harness) waitStateOf(t *testing.T, from, id string, want wire.State) wi
 
 func TestMessageBeingDeliveredIsntQueuedAgain(t *testing.T) {
 	d := &daemon{
-		seen:   map[string]time.Time{"busy": {}, "old": time.Now().Add(-2 * seenFor)},
-		queues: map[string][]wire.Message{}, running: map[string]bool{"r": true},
+		seen:    map[string]time.Time{"busy": {}, "old": time.Now().Add(-2 * seenFor), "unreported": time.Now().Add(-2 * seenFor)},
+		reports: map[string][]wire.StateUpdate{"unreported": {}},
+		queues:  map[string][]wire.Message{}, running: map[string]bool{"r": true},
 	}
 	// The recipient's delivery is running, so enqueue only adds to its queue.
-	d.enqueue(context.Background(), []wire.Message{{ID: "busy", To: "r"}, {ID: "old", To: "r"}})
+	d.enqueue(context.Background(), []wire.Message{{ID: "busy", To: "r"}, {ID: "unreported", To: "r"}, {ID: "old", To: "r"}})
 	if q := d.queues["r"]; len(q) != 1 || q[0].ID != "old" {
 		t.Fatalf("queue = %+v, want only the message whose result is long past", q)
 	}
