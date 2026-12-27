@@ -459,6 +459,7 @@ func TestCodexMessageAlreadyDeliveredIsntQueued(t *testing.T) {
 }
 
 func TestEndedCodexSessionTakesItsMessageBack(t *testing.T) {
+	shortSettle(t)
 	old := syncEvery
 	syncEvery = 50 * time.Millisecond
 	t.Cleanup(func() { syncEvery = old })
