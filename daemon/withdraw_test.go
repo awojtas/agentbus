@@ -367,3 +367,71 @@ func TestWithdrawWaitsForACodexTurnToShowItsMessage(t *testing.T) {
 		t.Errorf("with no rollout to look in, settled as %s, want unconfirmed", st)
 	}
 }
+
+// deliverToEnding queues m1 on the thread and ends its session, by what current answers from then on.
+func (f *fakeCodex) deliverToEnding(ctx context.Context, h, then wire.Handle, live bool) (end func(), result <-chan wire.State) {
+	cx := &codex{log: slog.New(slog.DiscardHandler), poll: codexPoll}
+	ended := make(chan struct{})
+	got := make(chan wire.State, 1)
+	go func() {
+		st, _ := cx.deliver(ctx, h, wire.Message{ID: "m1", Text: "hi", Sent: time.Now()}, nil, func() (wire.Handle, bool) {
+			select {
+			case <-ended:
+				return then, live
+			default:
+				return h, true
+			}
+		})
+		got <- st
+	}()
+	f.waitQueued()
+	return func() { close(ended) }, got
+}
+
+// Codex deletes an item only after starting its turn, so taking a message back from an ended session
+// can find one that a turn already has.
+func TestCodexTurnStartingAsItsSessionEndsIsDelivered(t *testing.T) {
+	for name, live := range map[string]bool{"ended": false, "moved to another thread": true} {
+		t.Run(name, func(t *testing.T) {
+			shortSettle(t)
+			f := newFakeCodex(t)
+			end, got := f.deliverToEnding(t.Context(), f.registration().Handle, wire.Handle{CodexThread: "thread-2"}, live)
+			it := f.waitQueued()
+			f.write(taskStarted)
+			end()
+			f.waitFor("never took the message back", func() bool { return len(f.queue()) == 0 })
+			select {
+			case st := <-got:
+				t.Fatalf("answered %s before the turn showed its message", st)
+			case <-time.After(3 * codexSettle):
+			}
+			f.write(it.userMessage())
+			f.wantState(got, wire.StateDelivered)
+		})
+	}
+}
+
+// Codex can die between a turn's start and its message, and then the rollout never says.
+func TestCodexTurnThatNeverShowsItsMessageIsUnconfirmed(t *testing.T) {
+	shortSettle(t)
+	old := codexOpenWait
+	codexOpenWait = 2 * codexSettle
+	t.Cleanup(func() { codexOpenWait = old })
+	f := newFakeCodex(t)
+	end, got := f.deliverToEnding(t.Context(), f.registration().Handle, wire.Handle{}, false)
+	f.write(taskStarted)
+	end()
+	f.wantState(got, wire.StateUnconfirmed)
+}
+
+// The message is off Codex's queue by then, so the next daemon couldn't find what became of it.
+func TestStoppingWhileAnEndedCodexSessionSettlesIsUnconfirmed(t *testing.T) {
+	f := newFakeCodex(t)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	end, got := f.deliverToEnding(ctx, f.registration().Handle, wire.Handle{}, false)
+	end()
+	f.waitFor("never took the message back", func() bool { return len(f.queue()) == 0 })
+	stop()
+	f.wantState(got, wire.StateUnconfirmed)
+}

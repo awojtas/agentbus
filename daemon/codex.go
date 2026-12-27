@@ -37,6 +37,9 @@ var (
 	// codexSettle is how long the rollout is watched for a turn started with a message that has left
 	// the queue: Codex starts the turn first, and records it a moment later.
 	codexSettle = 10 * time.Second
+	// codexOpenWait bounds that for a turn that has started and not recorded its message. Hooks and a
+	// compaction can hold it up for minutes, but a Codex that dies there never records it.
+	codexOpenWait = 10 * time.Minute
 )
 
 // codexRetry is the wait after a withdrawal Codex's app-server didn't answer: each starts one.
@@ -130,9 +133,9 @@ func codexTurn(b []byte) (busy, seen bool) {
 // deliver queues m on the session's thread and waits until the rollout shows a turn started with
 // it. current gives the session's handle as registered now, and false once the session has gone;
 // its message is then taken back off the queue, so it can't surface when the thread is next
-// resumed. It returns StateQueued only when ctx ends first, leaving the message queued at Codex for
-// the next daemon to find. asked closes when the sender takes the message back, which works until a
-// turn has taken it off the queue.
+// resumed, unless a turn already has it. It returns StateQueued only when ctx ends first, leaving the
+// message queued at Codex for the next daemon to find. asked closes when the sender takes the message
+// back, which works until a turn has taken it off the queue.
 func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, asked <-chan struct{}, current func() (wire.Handle, bool)) (wire.State, string) {
 	if h.CodexThread == "" {
 		return wire.StateFailed, "the session registered no Codex thread"
@@ -167,6 +170,8 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, aske
 			return wire.StateQueued, ""
 		}
 		now, ok := current()
+		// The message is on the queue of the thread it was given to, whichever the session has now.
+		ok = ok && now.CodexThread == h.CodexThread
 		if ok {
 			h = now
 		}
@@ -189,7 +194,7 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, aske
 			}
 			// Otherwise a turn has taken it, and the rollout will show it.
 		}
-		if ok && now.CodexThread == h.CodexThread {
+		if ok {
 			if written := time.Now(); m.Kind != kindNotice && !written.Before(next) {
 				// Refused once the turn has taken the message, and otherwise its older bound still holds.
 				if err := c.rewrite(ctx, h.CodexThread, item, frame(m, sentOver(m.Sent, written))); err != nil {
@@ -202,11 +207,15 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, aske
 		if _, err := c.withdraw(ctx, h.CodexThread, item); err != nil {
 			c.log.Warn("agentbus: taking a message back off an ended Codex thread's queue", "thread", h.CodexThread, "err", err)
 		}
-		// It may have started a turn between the last look and the withdrawal.
-		if w.landed(h.CodexRollout) {
-			return wire.StateDelivered, ""
+		st, reason, err := c.settle(ctx, w, h.CodexRollout)
+		switch {
+		case err != nil:
+			// Off the queue, it can't be left there for the next daemon.
+			return wire.StateUnconfirmed, "the agentbus daemon stopped as the session ended, so whether a turn had it isn't known"
+		case st == wire.StateWithdrawn:
+			return wire.StateFailed, "the session has ended"
 		}
-		return wire.StateFailed, "the session has ended"
+		return st, reason
 	}
 }
 
@@ -330,12 +339,16 @@ func (c *codex) settle(ctx context.Context, w *rolloutWatch, rollout string) (wi
 	if rollout == "" {
 		return wire.StateUnconfirmed, "the session registered no Codex rollout, so whether a turn had it isn't known", nil
 	}
-	for deadline := time.Now().Add(codexSettle); ; {
+	for began := time.Now(); ; {
 		if w.landed(rollout) {
 			return wire.StateDelivered, "", nil
 		}
-		if time.Now().After(deadline) && !w.open {
+		waited := time.Since(began)
+		if waited > codexSettle && !w.open {
 			return wire.StateWithdrawn, "", nil
+		}
+		if waited > codexOpenWait {
+			return wire.StateUnconfirmed, "a Codex turn started and never recorded its message, so whether it had this one isn't known", nil
 		}
 		if !sleep(ctx, c.poll) {
 			return "", "", ctx.Err()

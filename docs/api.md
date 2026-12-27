@@ -538,7 +538,8 @@ the point its harness has it for good; after that the delivery's own result stan
 - Codex: until a turn starts with it. The daemon removes it with `thread/queue/delete`, but Codex takes
   an item off its queue only after starting its turn, so `deleted` alone doesn't mean it was in time.
   The daemon then watches the rollout for ten seconds, and for as long as it ends in a turn that hasn't
-  recorded its message, before it reports `withdrawn`.
+  recorded its message, before it reports `withdrawn`. After ten minutes of such a turn it reports
+  `unconfirmed`, since a Codex that died there never records it.
 - OpenCode: until a poll is given it, or again once the plugin hands it back.
 
 The daemon keeps the IDs of the messages it has given a harness, until the broker has their results, in
@@ -628,8 +629,11 @@ queued isn't queued twice. While it waits, the daemon rewrites its text with its
 (`thread/queue/update`) a minute after it was sent, then each time that age doubles, at most an hour
 apart. A rewrite keeps the ID and the place in the queue. Codex refuses one that comes after the
 turn has taken the message, which then reads with its last bound. A session that stops being listed,
-or whose process ends, has its waiting message taken back off the queue (`thread/queue/delete`) and
-fails with "the session has ended", so it can't surface when the thread is next resumed. The
+whose process ends or whose Codex moves to another thread, has its waiting message taken back off the
+queue (`thread/queue/delete`), so it can't surface when the thread is next resumed. A turn may already
+have it, so the daemon watches the rollout as it does for a withdrawal ([Daemon](#daemon)): the message
+is `delivered` if it shows there, and otherwise fails with "the session has ended". It is `unconfirmed`
+when that can't be told, as when the session registered no rollout or the daemon stops meanwhile. The
 session's status is read from the end of its rollout: busy after a `task_started` event, idle after
 `task_complete` or `turn_aborted`.
 
