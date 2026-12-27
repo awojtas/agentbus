@@ -87,6 +87,9 @@ func fakeAppServer(dir string) error {
 		refusal := ""
 		switch req.Method {
 		case "thread/queue/list":
+			for held(dir) {
+				time.Sleep(10 * time.Millisecond)
+			}
 			result = map[string]any{"data": load()}
 		case "thread/queue/add":
 			q := load()
@@ -125,6 +128,12 @@ func fakeAppServer(dir string) error {
 		enc.Encode(map[string]any{"id": *req.ID, "result": result})
 	}
 	return nil
+}
+
+// held reports whether the test has the app-server hold its answers back, as one slow to start does.
+func held(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "hold"))
+	return err == nil
 }
 
 // lockQueue keeps the app-server's delete and a turn's start, in two processes, from both taking an
@@ -200,6 +209,14 @@ func (f *fakeCodex) queue() []fakeItem {
 	data, _ := os.ReadFile(filepath.Join(f.dir, "queue.json"))
 	json.Unmarshal(data, &q)
 	return q
+}
+
+// setQueue replaces what is on the thread's queue.
+func (f *fakeCodex) setQueue(q ...fakeItem) {
+	data, _ := json.Marshal(q)
+	if err := os.WriteFile(filepath.Join(f.dir, "queue.json"), data, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *fakeCodex) calls() []string {
@@ -294,7 +311,7 @@ func (f *fakeCodex) deliverAged(age time.Duration) (result <-chan wire.State) {
 	ch := make(chan wire.State, 1)
 	go func() {
 		defer close(done)
-		st, _ := cx.deliver(ctx, h, m, nil, func() (wire.Handle, bool) { return h, true })
+		st, _ := cx.deliver(ctx, h, m, false, func() {}, nil, func() (wire.Handle, bool) { return h, true })
 		ch <- st
 	}()
 	f.t.Cleanup(func() {

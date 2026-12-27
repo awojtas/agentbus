@@ -134,9 +134,11 @@ func codexTurn(b []byte) (busy, seen bool) {
 // it. current gives the session's handle as registered now, and false once the session has gone;
 // its message is then taken back off the queue, so it can't surface when the thread is next
 // resumed, unless a turn already has it. It returns StateQueued only when ctx ends first, leaving the
-// message queued at Codex for the next daemon to find. asked closes when the sender takes the message
-// back, which works until a turn has taken it off the queue.
-func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, asked <-chan struct{}, current func() (wire.Handle, bool)) (wire.State, string) {
+// message for the next daemon to find at Codex, or to queue if hand wasn't called. handed is whether an
+// earlier daemon is known to have queued the message, which then isn't queued again, and hand records
+// that this one does. asked closes when the sender takes the message back, which works until a turn has
+// taken it off the queue.
+func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, handed bool, hand func(), asked <-chan struct{}, current func() (wire.Handle, bool)) (wire.State, string) {
 	if h.CodexThread == "" {
 		return wire.StateFailed, "the session registered no Codex thread"
 	}
@@ -148,12 +150,20 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, aske
 	// Codex keeps the text as it is queued, and when the turn ahead of it ends isn't known, so its age
 	// is a bound, raised while it waits.
 	written := time.Now()
-	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m, sentOver(m.Sent, written)))
+	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m, sentOver(m.Sent, written)), handed, hand)
 	if err != nil {
 		if ctx.Err() != nil {
 			return wire.StateQueued, ""
 		}
 		return wire.StateFailed, err.Error()
+	}
+	if item == "" {
+		// A turn may be starting with it, which the rollout shows only once hooks or a compaction have run.
+		st, reason, err := c.settleHanded(ctx, w, h.CodexRollout)
+		if err != nil {
+			return wire.StateQueued, ""
+		}
+		return st, reason
 	}
 	next := nextRewrite(m.Sent, written)
 	// recall is when to try to take the message back; zero is never.
@@ -283,8 +293,9 @@ type queuedSubmission struct {
 }
 
 // enqueue queues text on thread as clientID and returns the queue item's ID. One an earlier daemon
-// queued gets the new text instead.
-func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (string, error) {
+// queued gets the new text instead, or, if it is handed and no longer on the queue, is left alone, and
+// the ID is empty. hand is called just before Codex is given the message.
+func (c *codex) enqueue(ctx context.Context, thread, clientID, text string, handed bool, hand func()) (string, error) {
 	var item string
 	err := c.rpc(ctx, func(call rpcCall) error {
 		queued, err := listQueue(call, thread)
@@ -294,12 +305,17 @@ func (c *codex) enqueue(ctx context.Context, thread, clientID, text string) (str
 		for _, q := range queued {
 			if q.ClientID == clientID {
 				item = q.ID
+				hand()
 				if err := update(call, thread, item, text); err != nil {
 					c.log.Debug("agentbus: rewriting a message an earlier daemon queued at Codex", "thread", thread, "err", err)
 				}
 				return nil
 			}
 		}
+		if handed {
+			return nil
+		}
+		hand()
 		var added struct {
 			Queued queuedSubmission `json:"queuedSubmission"`
 		}
@@ -400,8 +416,17 @@ func (c *codex) recall(ctx context.Context, h wire.Handle, msgID string, handed 
 	if !handed {
 		return wire.StateWithdrawn, "", nil
 	}
-	st, reason, err := c.settle(ctx, w, h.CodexRollout)
-	if st == wire.StateWithdrawn && !deleted {
+	if deleted {
+		return c.settle(ctx, w, h.CodexRollout)
+	}
+	return c.settleHanded(ctx, w, h.CodexRollout)
+}
+
+// settleHanded is settle for a message an earlier daemon handed over and this one didn't find on the
+// queue. One no turn shows isn't certainly withdrawn: that daemon may never have queued it.
+func (c *codex) settleHanded(ctx context.Context, w *rolloutWatch, rollout string) (wire.State, string, error) {
+	st, reason, err := c.settle(ctx, w, rollout)
+	if st == wire.StateWithdrawn {
 		return wire.StateUnconfirmed, handedReason, nil
 	}
 	return st, reason, err

@@ -548,9 +548,10 @@ that starts reports the results kept there before it delivers anything. While th
 them it goes on retrying, and doesn't deliver their messages again. A message kept without a result was
 being handed over when a daemon was killed, so it is reported `unconfirmed`, withdrawn or not, rather
 than delivered again. For a Codex session that is still running, its queue and rollout are looked at
-first, and a message in neither is queued again unless it is being withdrawn. An entry is kept for 7 days, and at most 1000 are, the oldest
-dropped first. A file the daemon can't read is logged, and it starts with an empty list, so those
-messages can be delivered twice.
+first. A message in neither may be one a turn is starting with, so it isn't queued again: the daemon
+watches the rollout as for a withdrawal, and reports it `delivered` if it shows there and otherwise
+`unconfirmed`. An entry is kept for 7 days, and at most 1000 are, the oldest dropped first. A file the
+daemon can't read is logged, and it starts with an empty list, so those messages can be delivered twice.
 
 The recipient reads a message as one header line, then its text. From an agent, and from a person:
 
@@ -631,10 +632,11 @@ thread's current turn ends, never during one, whether the thread runs in its TUI
 shared daemon. The message's `clientUserMessageId` is a UUID derived from its ID, and delivered
 means the thread's rollout records a user message carrying it. Before queueing, the daemon looks for
 that ID in the rollout and in the queue (`thread/queue/list`), so a message a stopped daemon left
-queued isn't queued twice. While it waits, the daemon rewrites its text with its age
-(`thread/queue/update`) a minute after it was sent, then each time that age doubles, at most an hour
-apart. A rewrite keeps the ID and the place in the queue. Codex refuses one that comes after the
-turn has taken the message, which then reads with its last bound. A session that stops being listed,
+queued isn't queued twice, and one a turn was starting with isn't queued again ([Daemon](#daemon)).
+While it waits, the daemon rewrites its text with its age (`thread/queue/update`) a minute after it was
+sent, then each time that age doubles, at most an hour apart. A rewrite keeps the ID and the place in
+the queue. Codex refuses one that comes after the turn has taken the message, which then reads with its
+last bound. A session that stops being listed,
 whose process ends or whose Codex moves to another thread, has its waiting message taken back off the
 queue (`thread/queue/delete`), so it can't surface when the thread is next resumed. A turn may already
 have it, so the daemon watches the rollout as it does for a withdrawal ([Daemon](#daemon)): the message
