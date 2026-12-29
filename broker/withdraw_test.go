@@ -22,7 +22,8 @@ func sendQueued(t *testing.T, b *client.Broker) wire.Message {
 func TestWithdrawWaitsForTheRecipientsDaemon(t *testing.T) {
 	s, b := newServer(t)
 	m := sendQueued(t, b)
-	s.sendWait = 5 * time.Second
+	// The poll outlasts the withdrawal, however slowly that is stored.
+	s.sendWait, s.pollWait = 5*time.Second, time.Minute
 	ctx := context.Background()
 	_, since, err := b.Pending(ctx, "h2", "")
 	if err != nil {
