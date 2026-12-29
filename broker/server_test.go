@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/awojtas/agentbus/v3/client"
@@ -14,11 +16,29 @@ import (
 
 func newServer(t *testing.T) (*Server, *client.Broker) {
 	t.Helper()
+	return newServerOver(t, func(h http.Handler) (*http.Client, string) {
+		hs := httptest.NewServer(h)
+		t.Cleanup(hs.Close)
+		return hs.Client(), hs.URL
+	})
+}
+
+// direct is a transport that calls a handler without a network: a goroutine waiting on a socket
+// keeps a synctest bubble's clock from moving.
+type direct struct{ h http.Handler }
+
+func (d direct) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	d.h.ServeHTTP(rec, r)
+	return rec.Result(), nil
+}
+
+func newServerOver(t *testing.T, serve func(http.Handler) (*http.Client, string)) (*Server, *client.Broker) {
+	t.Helper()
 	s := NewServer(open(t))
 	s.sendWait, s.pollWait = 200*time.Millisecond, 300*time.Millisecond
-	hs := httptest.NewServer(s.Handler())
-	t.Cleanup(hs.Close)
-	b := client.NewBroker(hs.Client(), hs.URL, "")
+	hc, url := serve(s.Handler())
+	b := client.NewBroker(hc, url, "")
 	ctx := context.Background()
 	if err := b.Sync(ctx, "h1", []wire.Report{{ID: "a", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle}}); err != nil {
 		t.Fatal(err)
@@ -109,41 +129,67 @@ func TestSendByRoleAnswersHowManyItPickedFrom(t *testing.T) {
 	}
 }
 
+// In a synctest bubble, whose clock stands still while the broker works, so a slow disk can't use up
+// the hold before the send is stored. SQLite's retries do sleep on that clock, so the hold is far
+// longer than they are.
 func TestPendingHoldsUntilAChange(t *testing.T) {
-	_, b := newServer(t)
-	ctx := context.Background()
-	msgs, ver, err := b.Pending(ctx, "h2", "")
-	if err != nil || len(msgs) != 0 || ver == "" {
-		t.Fatalf("first poll = %v, %q, %v; want none, a version, no error", msgs, ver, err)
-	}
-
-	start := time.Now()
-	if _, _, err := b.Pending(ctx, "h2", ver); err != nil {
-		t.Fatal(err)
-	}
-	if time.Since(start) < 250*time.Millisecond {
-		t.Errorf("a poll with nothing new answered after %v, want it held", time.Since(start))
-	}
-
-	got := make(chan []wire.Message, 1)
-	go func() {
-		msgs, _, err := b.Pending(ctx, "h2", ver)
-		if err != nil {
-			t.Error(err)
+	synctest.Test(t, func(t *testing.T) {
+		s, b := newServerOver(t, func(h http.Handler) (*http.Client, string) {
+			return &http.Client{Transport: direct{h}}, "http://broker"
+		})
+		s.pollWait = time.Minute
+		ctx := context.Background()
+		msgs, ver, err := b.Pending(ctx, "h2", "")
+		if err != nil || len(msgs) != 0 || ver == "" {
+			t.Fatalf("first poll = %v, %q, %v; want none, a version, no error", msgs, ver, err)
 		}
-		got <- msgs
-	}()
-	time.Sleep(50 * time.Millisecond)
-	if _, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"}); err != nil {
-		t.Fatal(err)
-	}
-	if msgs := <-got; len(msgs) != 1 || msgs[0].ID != "m1" {
-		t.Fatalf("held poll answered %v, want m1", msgs)
-	}
 
-	if _, _, err := b.Pending(ctx, "h2", "1"); err != nil {
-		t.Fatal(err)
-	}
+		start := time.Now()
+		if _, _, err := b.Pending(ctx, "h2", ver); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d < s.pollWait {
+			t.Errorf("a poll with nothing new answered after %v, want it held for %v", d, s.pollWait)
+		}
+
+		type answer struct {
+			msgs []wire.Message
+			held time.Duration
+		}
+		got := make(chan answer, 1)
+		go func() {
+			start := time.Now()
+			msgs, _, err := b.Pending(ctx, "h2", ver)
+			if err != nil {
+				t.Error(err)
+			}
+			got <- answer{msgs, time.Since(start)}
+		}()
+		synctest.Wait() // until the poll is held
+		select {
+		case a := <-got:
+			t.Fatalf("a poll with nothing new answered %v at once, want it held", a.msgs)
+		default:
+		}
+		if _, err := b.Send(ctx, wire.Post{ID: "m1", From: "a", To: "bob", Text: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		a := <-got
+		if len(a.msgs) != 1 || a.msgs[0].ID != "m1" {
+			t.Fatalf("held poll answered %v, want m1", a.msgs)
+		}
+		if a.held >= s.pollWait {
+			t.Errorf("held poll answered only when its hold of %v ended, want the send to wake it", s.pollWait)
+		}
+
+		start = time.Now()
+		if _, _, err := b.Pending(ctx, "h2", "1"); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d >= s.pollWait {
+			t.Errorf("a poll with a since from before a restart was held for %v, want it answered at once", d)
+		}
+	})
 }
 
 func TestSyncMarksUnreportedSessionsGone(t *testing.T) {
