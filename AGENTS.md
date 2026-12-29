@@ -27,6 +27,10 @@ Keep documentation concise and focused.
 2. **Verify assumptions before building solutions.** Prove it with a simple command first.
 3. **Reset when stuck.** After 2–3 failed attempts, list assumptions, verify each one, start fresh.
 
+## The Live Spammy Page
+
+Look at the owner's Spammy yourself; don't ask them for a screenshot or a setting. From any session, read-only: `spammy page get /settings/agentbus` for agentbus's state on each workstation, and `spammy page shot connections` for a picture. `spammy page --help` lists the rest. What it shows is private: never put it on an issue or pull request.
+
 ## Agent Guidelines
 
 - Don't add features, refactor, or introduce abstractions beyond what the task requires.
