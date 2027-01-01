@@ -99,6 +99,9 @@ func fakeAppServer(dir string) error {
 				refusal = "thread not found"
 				break
 			}
+			if flagged(dir, "lose") {
+				return errors.New("out of memory")
+			}
 			q := load()
 			item := fakeItem{ID: fmt.Sprintf("q%d", len(q)+1), ClientID: req.Params.ClientID, Text: req.Params.Input[0].Text}
 			if err := save(append(q, item)); err != nil {
@@ -142,7 +145,8 @@ func fakeAppServer(dir string) error {
 
 // flagged reports whether the test has set flag, which changes what the app-server does: "hold" has it
 // hold its answers back, as one slow to start does; "down" has it stop before it answers anything;
-// "refuse" has it refuse to queue a message; and "die" has it stop once it has queued one, unanswered.
+// "refuse" has it refuse to queue a message; "lose" has it stop before it has queued one; and "die" has
+// it stop once it has, unanswered.
 func flagged(dir, flag string) bool {
 	_, err := os.Stat(filepath.Join(dir, flag))
 	return err == nil
