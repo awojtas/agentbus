@@ -557,7 +557,9 @@ the point its harness has it for good; after that the delivery's own result stan
   an item off its queue only after starting its turn, so `deleted` alone doesn't mean it was in time.
   The daemon then watches the rollout for ten seconds, and for as long as it ends in a turn that hasn't
   recorded its message, before it reports `withdrawn`. After ten minutes of such a turn it reports
-  `unconfirmed`, since a Codex that died there never records it.
+  `unconfirmed`, since a Codex that died there never records it. A delete Codex never answered, as when
+  the app-server exits, is tried again, and a message then gone from the queue is settled the same way,
+  even if its session has ended since.
 - OpenCode: until a poll is given it, or again once the plugin hands it back.
 
 The daemon keeps the IDs of the messages it has given a harness, and each delivery's latest result, until

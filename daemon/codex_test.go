@@ -132,6 +132,9 @@ func fakeAppServer(dir string) error {
 			if err != nil {
 				return err
 			}
+			if os.Remove(filepath.Join(dir, "drop")) == nil {
+				return errors.New("out of memory")
+			}
 			result = map[string]any{"deleted": len(kept) < len(q)}
 		}
 		if refusal != "" {
@@ -145,8 +148,8 @@ func fakeAppServer(dir string) error {
 
 // flagged reports whether the test has set flag, which changes what the app-server does: "hold" has it
 // hold its answers back, as one slow to start does; "down" has it stop before it answers anything;
-// "refuse" has it refuse to queue a message; "lose" has it stop before it has queued one; and "die" has
-// it stop once it has, unanswered.
+// "refuse" has it refuse to queue a message; "lose" has it stop before it has queued one; "die" has it
+// stop once it has, unanswered; and "drop" has it stop once it has deleted one, unanswered, and is cleared.
 func flagged(dir, flag string) bool {
 	_, err := os.Stat(filepath.Join(dir, flag))
 	return err == nil
