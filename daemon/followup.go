@@ -71,12 +71,14 @@ type followedSend struct {
 // daemon still follows them.
 type follows struct {
 	path string
-	mu   sync.Mutex
-	m    map[string]*followedSend
+	// oldEvery is followOldEvery, copied for the reason daemon.followEvery is.
+	oldEvery time.Duration
+	mu       sync.Mutex
+	m        map[string]*followedSend
 }
 
 func loadFollows(path string) (*follows, error) {
-	fs := &follows{path: path, m: map[string]*followedSend{}}
+	fs := &follows{path: path, oldEvery: followOldEvery, m: map[string]*followedSend{}}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return fs, nil
@@ -133,7 +135,7 @@ func (fs *follows) due(now time.Time) (map[string][]string, error) {
 			expired = true
 		case !now.Before(f.next):
 			if f.Until.Sub(now) < followFor-followYoung {
-				f.next = now.Add(followOldEvery)
+				f.next = now.Add(fs.oldEvery)
 			}
 			threads[f.Thread] = append(threads[f.Thread], id)
 		}
@@ -153,7 +155,7 @@ func (fs *follows) noticing(id string) {
 	}
 }
 
-// retry has id's notice tried again after followOldEvery, and reports false once it has had its
+// retry has id's notice tried again after oldEvery, and reports false once it has had its
 // tries.
 func (fs *follows) retry(id string) bool {
 	fs.mu.Lock()
@@ -163,7 +165,7 @@ func (fs *follows) retry(id string) bool {
 		return false
 	}
 	f.noticing = false
-	f.next = time.Now().Add(followOldEvery)
+	f.next = time.Now().Add(fs.oldEvery)
 	f.tries++
 	return f.tries < maxNoticeTries
 }
@@ -198,7 +200,7 @@ func (fs *follows) told(id string) error {
 	return fs.saveLocked()
 }
 
-// retell has id's notice that it is still queued tried again after followOldEvery, and reports false
+// retell has id's notice that it is still queued tried again after oldEvery, and reports false
 // once it has had its tries.
 func (fs *follows) retell(id string) bool {
 	fs.mu.Lock()
@@ -208,7 +210,7 @@ func (fs *follows) retell(id string) bool {
 		return false
 	}
 	f.telling = false
-	f.tellNext = time.Now().Add(followOldEvery)
+	f.tellNext = time.Now().Add(fs.oldEvery)
 	f.tellTries++
 	return f.tellTries < maxNoticeTries
 }
@@ -255,7 +257,7 @@ func (d *daemon) followLoop(ctx context.Context) {
 		return
 	case <-d.synced:
 	}
-	t := time.NewTicker(followEvery)
+	t := time.NewTicker(d.followEvery)
 	defer t.Stop()
 	for {
 		select {

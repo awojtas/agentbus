@@ -545,7 +545,7 @@ func TestRefusedWaitingNoticeIsTriedAgain(t *testing.T) {
 
 func TestOldSendsAreLookedUpLessOften(t *testing.T) {
 	now := time.Now()
-	fs := &follows{path: filepath.Join(t.TempDir(), "followed.json"), m: map[string]*followedSend{
+	fs := &follows{path: filepath.Join(t.TempDir(), "followed.json"), oldEvery: followOldEvery, m: map[string]*followedSend{
 		"young": {ID: "young", Thread: "t1", Until: now.Add(followFor)},
 		"old":   {ID: "old", Thread: "t2", Until: now.Add(followFor - 2*followYoung)},
 	}}
