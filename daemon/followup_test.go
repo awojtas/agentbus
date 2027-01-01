@@ -148,6 +148,11 @@ func TestDeliveredSendGivesNoNotice(t *testing.T) {
 	if d, ok := h.nextWithin(t, time.Second, alice); ok {
 		t.Fatalf("a notice for a delivered message: %+v", d)
 	}
+	h.stop()
+	// No longer followed, so it can't give one later either.
+	if fs, err := loadFollows(filepath.Join(h.dir, "followed.json")); err != nil || len(fs.m) != 0 {
+		t.Fatalf("followed = %v, %v, want none", fs.m, err)
+	}
 }
 
 // A held message's owner may still deny it, which is a failure its sender hasn't heard of.
@@ -386,31 +391,156 @@ func TestNoticeABusySenderHasntTakenSurvivesARestart(t *testing.T) {
 	h.oneNotice(t, alice, "m1")
 }
 
-func TestSendThatFailsAfterAnHourGivesANotice(t *testing.T) {
+// pass restarts the daemon as if the followed send id had been sent by earlier than it was.
+func (h *harness) pass(t *testing.T, id string, by time.Duration) {
+	t.Helper()
+	h.stop()
+	fs, err := loadFollows(filepath.Join(h.dir, "followed.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, ok := fs.m[id]
+	if !ok {
+		t.Fatalf("%s isn't kept as followed", id)
+	}
+	f.Until = f.Until.Add(-by)
+	if err := fs.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	h.restart()
+}
+
+// elsewhere lists bob on h2, a workstation whose daemon never takes its messages, as waiting on a person.
+func (h *harness) elsewhere(t *testing.T) {
+	t.Helper()
+	if err := h.bus.Sync(context.Background(), "h2", []wire.Report{{ID: "bob", Title: "bob",
+		Harness: wire.HarnessClaude, Status: wire.StatusBusy, Waiting: true}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSendStillQueuedGivesItsSenderOneNotice(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	h := startFronted(t, nil, quickSends(t))
+	alice := h.alice(t)
+	h.claude.setStatus("busy")
+	m := h.sendFrom(t, alice, "m1", "recv")
+	if m.State != wire.StateQueued {
+		t.Fatalf("state = %s, want queued", m.State)
+	}
+	h.pass(t, "m1", tellAfter-time.Minute)
+	if d, ok := h.nextWithin(t, time.Second, alice); ok {
+		t.Fatalf("a notice before %s: %+v", tellAfter, d)
+	}
+	h.pass(t, "m1", time.Minute)
+	h.oneNotice(t, alice, "waiting:m1")
+
+	// Two hours pass, and it fails: its sender hears that too.
+	h.pass(t, "m1", 2*time.Hour)
+	h.claude.end()
+	h.waitStateOf(t, alice, "m1", wire.StateFailed)
+	h.oneNotice(t, alice, "m1")
+}
+
+func TestWaitingNoticeSaysWhyAndHowToWithdraw(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	h := startFronted(t, nil, quickSends(t))
+	alice := h.alice(t)
+	h.elsewhere(t)
+	m := h.sendFrom(t, alice, "m1", "h2/bob")
+	h.pass(t, "m1", tellAfter)
+	d, ok := h.nextWithin(t, 5*time.Second, alice)
+	if !ok {
+		t.Fatal("no notice")
+	}
+	for _, want := range []string{"[agentbus notice", "message m1 to h2/bob on thread " + m.Thread, "still queued",
+		"h2/bob is waiting on a person", "don't send it again", "`agentbus withdraw m1`"} {
+		if !strings.Contains(d.Text, want) {
+			t.Errorf("notice lacks %q:\n%s", want, d.Text)
+		}
+	}
+}
+
+// Its sender already knows, and would be told to do what it has done.
+func TestSendBeingWithdrawnGivesNoWaitingNotice(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	h := startFronted(t, nil, quickSends(t))
+	alice := h.alice(t)
+	h.elsewhere(t)
+	h.sendFrom(t, alice, "m1", "h2/bob")
+	h.askWithdrawal(t, alice, "m1")
+	h.pass(t, "m1", tellAfter)
+	if d, ok := h.nextWithin(t, time.Second, alice); ok {
+		t.Fatalf("a notice for a message being withdrawn: %+v", d)
+	}
+}
+
+// A sender that doesn't poll is busy, so the notice waits for it, and can stop being true meanwhile.
+func TestWaitingNoticeIsDroppedOnceTheMessageIsDelivered(t *testing.T) {
 	shortPolls(t)
 	shortFollow(t)
 	h := startFronted(t, nil, quickSends(t))
 	alice := h.alice(t)
 	h.claude.setStatus("busy")
 	h.sendFrom(t, alice, "m1", "recv")
-	h.stop()
-	// Two hours pass.
-	fs, err := loadFollows(filepath.Join(h.dir, "followed.json"))
-	if err != nil {
+	h.pass(t, "m1", tellAfter)
+	// Long enough for the daemon to queue the notice.
+	time.Sleep(10 * followEvery)
+	h.claude.setStatus("idle")
+	h.waitStateOf(t, alice, "m1", wire.StateDelivered)
+	time.Sleep(10 * followEvery)
+	if d, ok := h.nextWithin(t, time.Second, alice); ok {
+		t.Fatalf("a notice for a delivered message: %+v", d)
+	}
+}
+
+func TestWaitingNoticeWaitsForASenderThatHasEnded(t *testing.T) {
+	shortPolls(t)
+	shortFollow(t)
+	h := startFronted(t, nil, quickSends(t))
+	alice := h.alice(t)
+	h.elsewhere(t)
+	h.sendFrom(t, alice, "m1", "h2/bob")
+	if err := h.cl.Unregister(context.Background(), alice); err != nil {
 		t.Fatal(err)
 	}
-	f, ok := fs.m["m1"]
-	if !ok {
-		t.Fatal("m1 isn't kept as followed")
+	h.pass(t, "m1", tellAfter)
+	if d, ok := h.nextWithin(t, time.Second, alice); ok {
+		t.Fatalf("a notice for a sender that has ended: %+v", d)
 	}
-	f.Until = f.Until.Add(-2 * time.Hour)
-	if err := fs.saveLocked(); err != nil {
+	// Back under the same ID, it is told.
+	h.alice(t)
+	h.oneNotice(t, alice, "waiting:m1")
+}
+
+// A refused notice is given up after its tries, and the send is still followed for its outcome.
+func TestRefusedWaitingNoticeIsTriedAgain(t *testing.T) {
+	d, _ := bareDaemon(t)
+	if err := d.reg.put(d.identify(wire.Registration{ID: "alice", Title: "alice", Harness: wire.HarnessOther}), "alice"); err != nil {
 		t.Fatal(err)
 	}
-	h.restart()
-	h.claude.end()
-	h.waitStateOf(t, alice, "m1", wire.StateFailed)
-	h.oneNotice(t, alice, "m1")
+	m := queuedAs(failed)
+	d.follow(m)
+	f := d.followed.m["m1"]
+	f.Until = f.Until.Add(-tellAfter)
+	at := time.Now()
+	for i := 1; i <= maxNoticeTries; i++ {
+		if !d.followed.untold("m1", at) {
+			t.Fatalf("not due before try %d", i)
+		}
+		d.tell(m, nil)
+		d.wg.Wait()
+		if d.followed.untold("m1", time.Now()) {
+			t.Fatalf("due again at once after try %d", i)
+		}
+		at = time.Now().Add(followOldEvery)
+	}
+	if f := d.followed.m["m1"]; f == nil || !f.Told || f.tries != 0 {
+		t.Fatalf("followed = %+v, want it followed, told, and its outcome's tries unspent", f)
+	}
 }
 
 func TestOldSendsAreLookedUpLessOften(t *testing.T) {

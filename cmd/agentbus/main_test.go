@@ -378,6 +378,8 @@ func TestQueuedSaysWhy(t *testing.T) {
 		{"a report late", bob(wire.StatusBusy, false, sent.Add(-20*time.Second)), false, "queued: host2/bob is busy; it's delivered when its turn ends" + again},
 		{"unreachable", bob(wire.StatusBusy, true, lost), false, unheard},
 		{"unreachable, last seen idle", bob(wire.StatusIdle, false, lost), false, unheard},
+		{"unheard since the send", []wire.Session{{ID: "s2", Host: "host2", Title: "bob", Status: wire.StatusBusy, Unheard: true, LastSeen: sent}}, false,
+			strings.Replace(unheard, lost.Local().Format("2006-01-02 15:04"), sent.Local().Format("2006-01-02 15:04"), 1)},
 		{"ended", bob(wire.StatusGone, false, lost), false,
 			"queued: host2/bob has ended; no other session gets it, and a notice tells you when it fails" + again},
 		{"listed idle", bob(wire.StatusIdle, false, sent), false, unknown},

@@ -578,27 +578,36 @@ The next daemon reports, from `handed.json` (above), the results the broker didn
 seconds, as when it can't be reached. That file covers a daemon that is killed too.
 
 Follow-up: a send by one of the host's sessions that answers `queued` or `held` is followed, so its
-sender hears if it then fails. The daemon reads each followed send's thread from the broker every 15
-seconds for the first hour, then every 5 minutes. One that ends `delivered` is dropped quietly; one
-that ends `failed` or `unconfirmed` gives its sender a notice, put on the sender's delivery queue like
-a message and framed as from agentbus rather than a session (`[agentbus notice …]`, and
-`from-name="agentbus"` in Claude Code): to whom, on which thread, the reason, and that it can resend
-to another session or ask its person. A `held` send is followed because its recipient's owner may
-still deny it, which ends `failed`, or its recipient may end first, which leaves it `unconfirmed`;
-one still held when following ends gets no notice, since it hasn't
-failed. A notice isn't a message: the broker never sees it, it is in no thread and counts toward no
-limit, it never leaves the host, and one that can't be delivered gets no notice of its own. A
-notice's ID starts with `agentbus-notice:`, so the daemon refuses a send whose ID does.
+sender hears if it then fails, or is still waiting half an hour later. The daemon reads each followed
+send's thread from the broker every 15 seconds for the first hour, then every 5 minutes. One that ends
+`delivered` is dropped quietly; one that ends `failed` or `unconfirmed` gives its sender a notice, put
+on the sender's delivery queue like a message and framed as from agentbus rather than a session
+(`[agentbus notice …]`, and `from-name="agentbus"` in Claude Code): to whom, on which thread, the
+reason, and that it can resend to another session or ask its person. A `held` send is followed because
+its recipient's owner may still deny it, which ends `failed`, or its recipient may end first, which
+leaves it `unconfirmed`; one still held when following ends gets no notice, since it hasn't failed.
+
+One still `queued` 30 minutes after it was sent gives its sender one notice that it is, naming the
+message, its recipient and its thread, with the reason and the `agentbus withdraw` command in the words
+of [a queued send](#a-queued-send). It is still followed, so a later failure gives its own notice. No
+such notice goes out once the sender has asked to withdraw the message, and one a busy sender hasn't
+taken is dropped when the message is no longer waiting.
+
+A notice isn't a message: the broker never sees it, it is in no thread and counts toward no limit, it
+never leaves the host, and one that can't be delivered gets no notice of its own. A notice's ID starts
+with `agentbus-notice:`, so the daemon refuses a send whose ID does.
 
 Followed sends are kept in `followed.json` beside `registry.json`: each one's ID, thread and expiry,
-never its text. A send stays there until it is delivered, its notice has been given, or it fails and
-its sender has ended, so a restarted daemon goes on following it and gives a notice a busy sender
-hadn't taken. A sender that ends and is back under the same ID before the failure still gets one. A
-notice the sender's harness refuses while the sender is still running is tried again every 5 minutes,
-3 times in all. A file the daemon can't read is logged, and it starts with an empty list. Each send is
-followed for 7 days, then dropped without a notice. The daemon follows at most 100 sends at once: a
-send past that goes out as usual but isn't followed, so its sender gets no notice if it fails, and its
-outcome is only in the sender's `inbox`. A daemon killed as a notice is delivered can give it twice.
+and whether its sender has been told it is still waiting, never its text. A send stays there until it
+is delivered or withdrawn, the notice of its failure has been given, or it fails and its sender has
+ended, so a restarted daemon goes on following it and gives a notice a busy sender hadn't taken. A
+sender that ends and is back under the same ID before the failure still gets one, and one back while
+the message still waits is told that. A notice the sender's harness refuses while the sender is still
+running is tried again every 5 minutes, 3 times in all. A file the daemon can't read is logged, and it
+starts with an empty list. Each send is followed for 7 days, then dropped without a notice. The daemon
+follows at most 100 sends at once: a send past that goes out as usual but isn't followed, so its sender
+gets no notice, and its outcome is only in the sender's `inbox`. A daemon killed as a notice is
+delivered can give it twice.
 
 Claude Code: the daemon reads the session's status from `sessions/<pid>.json` in Claude Code's
 configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`). `idle` and `shell` (at its prompt
@@ -744,7 +753,7 @@ to 30 seconds before:
 |---|---|
 | Busy | ``queued: dev01/x is busy; it's delivered when its turn ends, so don't send it again; `agentbus withdraw <id>` takes it back until then`` |
 | Busy, and `waiting` on a person's answer (Claude Code only) | `queued: dev01/x is waiting on a person; it's delivered once they answer and its turn ends, so …` |
-| Last reported over 30 seconds before the send, so at least two reports missed | `queued: dev01/x's workstation hasn't been heard from since 2026-12-20 12:59; it's delivered once the agentbus daemon there is back and the session is idle, so …` |
+| Last reported over 30 seconds before the send, or `unheard` since, so at least two reports missed | `queued: dev01/x's workstation hasn't been heard from since 2026-12-20 12:59; it's delivered once the agentbus daemon there is back and the session is idle, so …` |
 | Ended | `queued: dev01/x has ended; no other session gets it, and a notice tells you when it fails, so …` |
 | Listed idle or not at all, or the list can't be read | `queued: the broker holds it and delivers it when dev01/x is idle, so …` |
 

@@ -157,23 +157,32 @@ func (d *daemon) withdrawLocked(ctx context.Context, m wire.Message) {
 		if !at.IsZero() {
 			return
 		}
-		if asked, ok := d.asked[m.ID]; ok {
-			if asked != nil {
-				close(asked)
-				d.asked[m.ID] = nil
-			}
-			return
+		if !d.takeOffLocked(m.To, m.ID) {
+			return // its delivery or takeBack has it
 		}
-		q := d.queues[m.To]
-		i := slices.IndexFunc(q, func(x wire.Message) bool { return x.ID == m.ID })
-		if i < 0 {
-			return // takeBack has it
-		}
-		d.queues[m.To] = slices.Concat(q[:i], q[i+1:])
 	}
 	d.seen[m.ID] = time.Time{}
 	d.wg.Add(1)
 	go d.takeBack(ctx, m)
+}
+
+// takeOffLocked takes message id off recipient's queue, and reports whether it was there. If its
+// delivery is under way, that is asked to stop instead.
+func (d *daemon) takeOffLocked(recipient, id string) bool {
+	if asked, ok := d.asked[id]; ok {
+		if asked != nil {
+			close(asked)
+			d.asked[id] = nil
+		}
+		return false
+	}
+	q := d.queues[recipient]
+	i := slices.IndexFunc(q, func(x wire.Message) bool { return x.ID == id })
+	if i < 0 {
+		return false
+	}
+	d.queues[recipient] = slices.Concat(q[:i], q[i+1:])
+	return true
 }
 
 // takeBack settles the withdrawal of m, which this daemon hasn't started to deliver but an earlier

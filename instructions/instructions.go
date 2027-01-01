@@ -13,7 +13,8 @@ const Agent = "To message another agent session, on this or another of the owner
 	"so don't wait or poll `agentbus inbox` for it: carry on with your work, or end your turn. A queued message arrives once " +
 	"its recipient can take it, so don't send it again; if it stops being true first, `agentbus withdraw <message>` " +
 	"takes it back. If a message you sent " +
-	"fails after `agentbus send` returned, an agentbus notice arrives the same way, saying why. Answer a message " +
+	"fails after `agentbus send` returned, or is still queued half an hour later, an agentbus notice arrives " +
+	"the same way, saying why. Answer a message " +
 	"with `agentbus reply <thread> \"<message>\"`. A send or reply that fails saying nothing was sent can be sent " +
 	"again in a few minutes. `agentbus thread <thread>` shows a thread's messages in full; `agentbus threads` lists threads."
 
