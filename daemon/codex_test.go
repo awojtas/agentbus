@@ -62,6 +62,9 @@ func fakeAppServer(dir string) error {
 	enc := json.NewEncoder(os.Stdout)
 	// A notification first, as the real server sends one, which the client must skip.
 	enc.Encode(map[string]any{"method": "remoteControl/status/changed", "params": map[string]any{}})
+	if flagged(dir, "down") {
+		return errors.New("no state database")
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
 		var req struct {
@@ -87,15 +90,25 @@ func fakeAppServer(dir string) error {
 		refusal := ""
 		switch req.Method {
 		case "thread/queue/list":
-			for held(dir) {
+			for flagged(dir, "hold") {
 				time.Sleep(10 * time.Millisecond)
 			}
 			result = map[string]any{"data": load()}
 		case "thread/queue/add":
+			if flagged(dir, "refuse") {
+				refusal = "thread not found"
+				break
+			}
+			if flagged(dir, "lose") {
+				return errors.New("out of memory")
+			}
 			q := load()
 			item := fakeItem{ID: fmt.Sprintf("q%d", len(q)+1), ClientID: req.Params.ClientID, Text: req.Params.Input[0].Text}
 			if err := save(append(q, item)); err != nil {
 				return err
+			}
+			if flagged(dir, "die") {
+				return errors.New("out of memory")
 			}
 			result = map[string]any{"queuedSubmission": item}
 		case "thread/queue/update":
@@ -130,9 +143,12 @@ func fakeAppServer(dir string) error {
 	return nil
 }
 
-// held reports whether the test has the app-server hold its answers back, as one slow to start does.
-func held(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, "hold"))
+// flagged reports whether the test has set flag, which changes what the app-server does: "hold" has it
+// hold its answers back, as one slow to start does; "down" has it stop before it answers anything;
+// "refuse" has it refuse to queue a message; "lose" has it stop before it has queued one; and "die" has
+// it stop once it has, unanswered.
+func flagged(dir, flag string) bool {
+	_, err := os.Stat(filepath.Join(dir, flag))
 	return err == nil
 }
 
@@ -170,6 +186,19 @@ func newFakeCodex(t *testing.T) *fakeCodex {
 	f := &fakeCodex{t: t, dir: dir, rollout: filepath.Join(dir, "rollout.jsonl"), listed: true}
 	f.write(`{"type":"session_meta","payload":{"id":"thread-1"}}`)
 	return f
+}
+
+// flag sets or clears a flag for the app-server (flagged).
+func (f *fakeCodex) flag(name string, on bool) {
+	f.t.Helper()
+	path := filepath.Join(f.dir, name)
+	err := os.Remove(path)
+	if on {
+		err = os.WriteFile(path, nil, 0o600)
+	}
+	if err != nil && (on || !errors.Is(err, os.ErrNotExist)) {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *fakeCodex) registration() wire.Registration {

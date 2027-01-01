@@ -42,8 +42,11 @@ var (
 	codexOpenWait = 10 * time.Minute
 )
 
-// codexRetry is the wait after a withdrawal Codex's app-server didn't answer: each starts one.
-const codexRetry = 15 * time.Second
+// codexRetry is the wait after a request Codex's app-server didn't answer: each starts one. Looking
+// again for a message Codex may have doubles it each time, up to codexRetryMax. Tests shorten it.
+var codexRetry = 15 * time.Second
+
+const codexRetryMax = 5 * time.Minute
 
 // codexAppServer is how the daemon starts its app-server: its own process, embedded, so it needs
 // no shared daemon, with hooks and notify off since it only edits a thread's queue. A thread a
@@ -136,8 +139,9 @@ func codexTurn(b []byte) (busy, seen bool) {
 // resumed, unless a turn already has it. It returns StateQueued only when ctx ends first, leaving the
 // message for the next daemon to find at Codex, or to queue if hand wasn't called. handed is whether an
 // earlier daemon is known to have queued the message, which then isn't queued again, and hand records
-// that this one does. asked closes when the sender takes the message back, which works until a turn has
-// taken it off the queue.
+// that this one does. A message Codex may have, though it never answered, is waited for like a queued one
+// while the daemon looks for it again. asked closes when the sender takes the message back, which works
+// until a turn has taken it off the queue.
 func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, handed bool, hand func(), asked <-chan struct{}, current func() (wire.Handle, bool)) (wire.State, string) {
 	if h.CodexThread == "" {
 		return wire.StateFailed, "the session registered no Codex thread"
@@ -150,20 +154,34 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 	// Codex keeps the text as it is queued, and when the turn ahead of it ends isn't known, so its age
 	// is a bound, raised while it waits.
 	written := time.Now()
-	item, err := c.enqueue(ctx, h.CodexThread, id, frame(m, sentOver(m.Sent, written)), handed, hand)
-	if err != nil {
-		if ctx.Err() != nil {
-			return wire.StateQueued, ""
-		}
+	item, given, err := c.enqueue(ctx, h.CodexThread, id, frame(m, sentOver(m.Sent, written)), handed, hand)
+	if err != nil && ctx.Err() != nil {
+		return wire.StateQueued, ""
+	}
+	if err != nil && !given {
 		return wire.StateFailed, err.Error()
 	}
-	if item == "" {
+	// doubt is why it isn't known to have arrived, should it turn out to be nowhere.
+	doubt := handedReason
+	if err != nil && !handed {
+		doubt = err.Error() + ", so whether it arrived isn't known"
+	}
+	gone := func() (wire.State, string) {
 		// A turn may be starting with it, which the rollout shows only once hooks or a compaction have run.
-		st, reason, err := c.settleHanded(ctx, w, h.CodexRollout)
+		st, reason, err := c.settleHanded(ctx, w, h.CodexRollout, doubt)
 		if err != nil {
 			return wire.StateQueued, ""
 		}
 		return st, reason
+	}
+	if err == nil && item == "" {
+		return gone()
+	}
+	// look is when to look on the queue again for a message with no item yet, and wait the time between.
+	wait := codexRetry
+	look := time.Now().Add(wait)
+	if err != nil {
+		c.log.Warn("agentbus: Codex may have a message it didn't answer for; looking for it again", "id", m.ID, "thread", h.CodexThread, "err", err)
 	}
 	next := nextRewrite(m.Sent, written)
 	// recall is when to try to take the message back; zero is never.
@@ -174,7 +192,7 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 		case <-t.C:
 		case <-asked:
 			t.Stop()
-			asked, recall = nil, time.Now()
+			asked, recall, look, wait = nil, time.Now(), time.Now(), codexRetry
 		case <-ctx.Done():
 			t.Stop()
 			return wire.StateQueued, ""
@@ -188,7 +206,23 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 		if w.landed(h.CodexRollout) {
 			return wire.StateDelivered, ""
 		}
-		if !recall.IsZero() && !time.Now().Before(recall) {
+		// left is why the message may still be on an ended session's queue.
+		var left error
+		if item == "" && (!ok || !time.Now().Before(look)) {
+			written := time.Now()
+			item, _, left = c.enqueue(ctx, h.CodexThread, id, frame(m, sentOver(m.Sent, written)), true, hand)
+			switch {
+			case left != nil:
+				c.log.Debug("agentbus: looking for a message Codex may have", "id", m.ID, "thread", h.CodexThread, "err", left)
+				wait = min(wait*2, codexRetryMax)
+				look = time.Now().Add(wait)
+			case item == "":
+				return gone()
+			default:
+				next = nextRewrite(m.Sent, written)
+			}
+		}
+		if item != "" && !recall.IsZero() && !time.Now().Before(recall) {
 			recall = time.Time{}
 			deleted, err := c.withdraw(ctx, h.CodexThread, item)
 			switch {
@@ -205,7 +239,7 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 			// Otherwise a turn has taken it, and the rollout will show it.
 		}
 		if ok {
-			if written := time.Now(); m.Kind != kindNotice && !written.Before(next) {
+			if written := time.Now(); item != "" && m.Kind != kindNotice && !written.Before(next) {
 				// Refused once the turn has taken the message, and otherwise its older bound still holds.
 				if err := c.rewrite(ctx, h.CodexThread, item, frame(m, sentOver(m.Sent, written))); err != nil {
 					c.log.Debug("agentbus: rewriting the age of a message in a Codex thread's queue", "thread", h.CodexThread, "err", err)
@@ -214,14 +248,19 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 			}
 			continue
 		}
-		if _, err := c.withdraw(ctx, h.CodexThread, item); err != nil {
-			c.log.Warn("agentbus: taking a message back off an ended Codex thread's queue", "thread", h.CodexThread, "err", err)
+		if item != "" {
+			_, left = c.withdraw(ctx, h.CodexThread, item)
+		}
+		if left != nil {
+			c.log.Warn("agentbus: taking a message back off an ended Codex thread's queue", "thread", h.CodexThread, "err", left)
 		}
 		st, reason, err := c.settle(ctx, w, h.CodexRollout)
 		switch {
 		case err != nil:
 			// Off the queue, it can't be left there for the next daemon.
 			return wire.StateUnconfirmed, "the agentbus daemon stopped as the session ended, so whether a turn had it isn't known"
+		case st == wire.StateWithdrawn && left != nil:
+			return wire.StateUnconfirmed, "the session has ended, and the message may still be on its Codex queue, to arrive if it is resumed: " + left.Error()
 		case st == wire.StateWithdrawn:
 			return wire.StateFailed, "the session has ended"
 		}
@@ -294,10 +333,11 @@ type queuedSubmission struct {
 
 // enqueue queues text on thread as clientID and returns the queue item's ID. One an earlier daemon
 // queued gets the new text instead, or, if it is handed and no longer on the queue, is left alone, and
-// the ID is empty. hand is called just before Codex is given the message.
-func (c *codex) enqueue(ctx context.Context, thread, clientID, text string, handed bool, hand func()) (string, error) {
-	var item string
-	err := c.rpc(ctx, func(call rpcCall) error {
+// the ID is empty. hand is called just before Codex is given the message. With an error, given is
+// whether Codex may have the message all the same.
+func (c *codex) enqueue(ctx context.Context, thread, clientID, text string, handed bool, hand func()) (item string, given bool, err error) {
+	given = handed
+	err = c.rpc(ctx, func(call rpcCall) error {
 		queued, err := listQueue(call, thread)
 		if err != nil {
 			return err
@@ -325,9 +365,10 @@ func (c *codex) enqueue(ctx context.Context, thread, clientID, text string, hand
 			"input":               textInput(text),
 		}, &added)
 		item = added.Queued.ID
+		given = err == nil || errors.Is(err, errUnanswered)
 		return err
 	})
-	return item, err
+	return item, given, err
 }
 
 // rewrite gives a queued item new text. Codex keeps its client ID and its place in the queue, and
@@ -419,15 +460,16 @@ func (c *codex) recall(ctx context.Context, h wire.Handle, msgID string, handed 
 	if deleted {
 		return c.settle(ctx, w, h.CodexRollout)
 	}
-	return c.settleHanded(ctx, w, h.CodexRollout)
+	return c.settleHanded(ctx, w, h.CodexRollout, handedReason)
 }
 
-// settleHanded is settle for a message an earlier daemon handed over and this one didn't find on the
-// queue. One no turn shows isn't certainly withdrawn: that daemon may never have queued it.
-func (c *codex) settleHanded(ctx context.Context, w *rolloutWatch, rollout string) (wire.State, string, error) {
+// settleHanded is settle for a message handed over without an answer, as by an earlier daemon, and not
+// found on the queue. One no turn shows isn't certainly withdrawn: Codex may never have queued it.
+// doubt is the reason given then.
+func (c *codex) settleHanded(ctx context.Context, w *rolloutWatch, rollout, doubt string) (wire.State, string, error) {
 	st, reason, err := c.settle(ctx, w, rollout)
 	if st == wire.StateWithdrawn {
-		return wire.StateUnconfirmed, handedReason, nil
+		return wire.StateUnconfirmed, doubt, nil
 	}
 	return st, reason, err
 }
@@ -439,6 +481,14 @@ func listQueue(call rpcCall, thread string) ([]queuedSubmission, error) {
 	err := call("thread/queue/list", map[string]any{"threadId": thread}, &listed)
 	return listed.Data, err
 }
+
+// errUnanswered marks a request the app-server was sent and gave no answer to, so it may have done it.
+var errUnanswered = errors.New("unanswered")
+
+// unanswered is an errUnanswered that reads as its own error alone.
+type unanswered struct{ error }
+
+func (unanswered) Is(target error) bool { return target == errUnanswered }
 
 // rpcCall makes one JSON-RPC request and decodes its result into out, when out isn't nil.
 type rpcCall func(method string, params, out any) error
@@ -499,16 +549,19 @@ func (c *codex) rpc(ctx context.Context, f func(rpcCall) error) error {
 			if out == nil {
 				return nil
 			}
-			return json.Unmarshal(resp.Result, out)
+			if err := json.Unmarshal(resp.Result, out); err != nil {
+				return unanswered{fmt.Errorf("Codex's answer to %s can't be read: %w", method, err)}
+			}
+			return nil
 		}
 		if ctx.Err() != nil {
-			return fmt.Errorf("Codex's app-server didn't answer %s in time", method)
+			return unanswered{fmt.Errorf("Codex's app-server didn't answer %s in time", method)}
 		}
 		detail := strings.TrimSpace(stderr.String())
 		if i := strings.LastIndex(detail, "\n"); i >= 0 {
 			detail = detail[i+1:]
 		}
-		return fmt.Errorf("Codex's app-server stopped before answering %s: %s", method, detail)
+		return unanswered{fmt.Errorf("Codex's app-server stopped before answering %s: %s", method, detail)}
 	}
 	if err := call("initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "agentbus", "version": wire.ProtocolVersion},
