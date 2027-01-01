@@ -471,11 +471,7 @@ func TestSendBeingWithdrawnGivesNoWaitingNotice(t *testing.T) {
 	alice := h.alice(t)
 	h.elsewhere(t)
 	h.sendFrom(t, alice, "m1", "h2/bob")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if m, err := h.bus.Withdraw(ctx, "m1", wire.Withdrawal{From: alice}); err == nil {
-		t.Fatalf("withdraw = %+v with nobody to settle it", m)
-	}
+	h.askWithdrawal(t, alice, "m1")
 	h.pass(t, "m1", tellAfter)
 	if d, ok := h.nextWithin(t, time.Second, alice); ok {
 		t.Fatalf("a notice for a message being withdrawn: %+v", d)

@@ -27,6 +27,28 @@ func (h *harness) wantWithdrawn(t *testing.T, id string) {
 	}
 }
 
+// askWithdrawal asks to take back from's message id with nobody to settle it, and returns once the
+// broker has the request.
+func (h *harness) askWithdrawal(t *testing.T, from, id string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); h.bus.Withdraw(ctx, id, wire.Withdrawal{From: from}) }()
+	defer func() { cancel(); <-done }()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		msgs, err := h.bus.Inbox(context.Background(), wire.Lookup{Session: from})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(msgs, func(m wire.Message) bool { return m.ID == id && m.Withdrawing }) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the broker never had the request to withdraw %s", id)
+		}
+	}
+}
+
 func tooLate(err error) bool {
 	var we *wire.Error
 	return errors.As(err, &we) && we.Code == wire.ErrTooLate
@@ -77,11 +99,7 @@ func TestWithdrawWhileTheDaemonIsAwayIsSettledOnItsReturn(t *testing.T) {
 	h.stop()
 	h.queue(t, "m1", "recv")
 	h.queue(t, "m2", "recv")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	if m, err := h.bus.Withdraw(ctx, "m1", wire.Withdrawal{From: "s1"}); err == nil {
-		t.Fatalf("withdraw = %+v with nobody to settle it", m)
-	}
+	h.askWithdrawal(t, "s1", "m1")
 	h.restart()
 	h.gotOnly(t, "m2")
 	h.waitState(t, "m1", wire.StateWithdrawn)

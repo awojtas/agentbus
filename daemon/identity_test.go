@@ -29,11 +29,27 @@ func (h *harness) sendAs(from string, r wire.SendRequest) (wire.Message, error) 
 // queue leaves a message from s1 waiting at the broker, whether or not the daemon runs.
 func (h *harness) queue(t *testing.T, id, to string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	h.bus.Send(ctx, wire.Post{ID: id, From: "s1", To: to, Kind: wire.KindMessage, Text: "text of " + id})
-	if !h.listedIn(t, "s1", id) {
-		t.Fatalf("%s never reached the broker", id)
+	// The broker holds the send until the message is delivered. Giving up on it before the message is
+	// stored, as on a slow disk, would lose the message.
+	ctx, cancel := context.WithCancel(context.Background())
+	sent := make(chan error, 1)
+	go func() {
+		_, err := h.bus.Send(ctx, wire.Post{ID: id, From: "s1", To: to, Kind: wire.KindMessage, Text: "text of " + id})
+		sent <- err
+	}()
+	defer func() { cancel(); <-sent }()
+	for deadline := time.Now().Add(10 * time.Second); !h.listedIn(t, "s1", id); time.Sleep(10 * time.Millisecond) {
+		select {
+		case err := <-sent:
+			sent <- err
+			if err != nil {
+				t.Fatalf("sending %s: %v", id, err)
+			}
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never reached the broker", id)
+		}
 	}
 }
 
