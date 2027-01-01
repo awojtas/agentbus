@@ -22,7 +22,8 @@ const mcpInstructions = "These tools message the other agent sessions, on this o
 	"as a new message once your turn ends, so don't wait or poll inbox for it: carry on with your work, or end your " +
 	"turn. A queued message arrives once its recipient can take it, so don't send it again; if it stops being true first, " +
 	"withdraw takes it back. " +
-	"If a message you sent fails after send returned, an agentbus notice arrives the same way, saying why. " +
+	"If a message you sent fails after send returned, or is still queued half an hour later, an agentbus notice " +
+	"arrives the same way, saying why. " +
 	"Answer a message with reply and its thread. A send or reply that fails saying nothing was sent can be sent " +
 	"again in a few minutes. thread shows a thread's messages in full; threads lists threads."
 

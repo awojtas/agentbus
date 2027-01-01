@@ -27,6 +27,7 @@ import (
 	"github.com/awojtas/agentbus/v3/internal/claude"
 	"github.com/awojtas/agentbus/v3/internal/endpoint"
 	"github.com/awojtas/agentbus/v3/internal/opencode"
+	"github.com/awojtas/agentbus/v3/internal/queued"
 	"github.com/awojtas/agentbus/v3/local"
 	"github.com/awojtas/agentbus/v3/wire"
 )
@@ -427,7 +428,7 @@ func (c *cli) send(args []string, reply bool) int {
 		}
 		// The sent line goes last: agents often read only a command's last line.
 		if m.State == wire.StateQueued {
-			fmt.Fprintf(c.stdout, "queued: %s, so don't send it again; `agentbus withdraw %s` takes it back until then\n", whyQueued(ctx, cl, m), m.ID)
+			fmt.Fprintf(c.stdout, "queued: %s\n", whyQueued(ctx, cl, m))
 		}
 		fmt.Fprintln(c.stdout, line)
 		return nil
@@ -526,44 +527,18 @@ func unsure(id, why string) error {
 		"or take it back while it's queued with `agentbus withdraw %s`", why, id, id)
 }
 
-const (
-	// lookupWait bounds reading the recipient's status: the send has already waited wire.SendWait.
-	lookupWait = 3 * time.Second
-	// reportGap is how long before a send its recipient's last report can be. A daemon reports every
-	// 30 seconds, and the send has itself waited wire.SendWait, so an older one means it missed two.
-	reportGap = 30 * time.Second
-)
+// lookupWait bounds reading the recipient's status: the send has already waited wire.SendWait.
+const lookupWait = 3 * time.Second
 
-// whyQueued says why m is still queued, and what happens to it next.
+// whyQueued is queued.Why for m, from the sessions as the broker lists them now.
 func whyQueued(ctx context.Context, cl *client.Client, m wire.Message) string {
-	to := m.ToHost + "/" + m.ToTitle
-	unknown := "the broker holds it and delivers it when " + to + " is idle"
 	ctx, cancel := context.WithTimeout(ctx, lookupWait)
 	defer cancel()
 	sessions, err := cl.Sessions(ctx)
 	if err != nil {
-		return unknown
+		sessions = nil
 	}
-	i := slices.IndexFunc(sessions, func(s wire.Session) bool { return s.ID == m.To })
-	if i < 0 {
-		return unknown
-	}
-	s := sessions[i]
-	switch {
-	case s.Status == wire.StatusGone:
-		return to + " has ended; no other session gets it, and a notice tells you when it fails"
-	// Both times are the broker's, so this workstation's clock doesn't matter.
-	case s.LastSeen.Before(m.Sent.Add(-reportGap)):
-		return fmt.Sprintf("%s's workstation hasn't been heard from since %s; it's delivered once the agentbus daemon there is back and the session is idle",
-			to, s.LastSeen.Local().Format("2006-01-02 15:04"))
-	case s.Status == wire.StatusBusy && s.Waiting:
-		return to + " is waiting on a person; it's delivered once they answer and its turn ends"
-	case s.Status == wire.StatusBusy:
-		return to + " is busy; it's delivered when its turn ends"
-	}
-	// Listed idle: its last report is from before it became busy, or a message ahead of this one is
-	// still being delivered.
-	return unknown
+	return queued.Why(m, sessions)
 }
 
 // suggest is the live sessions closest to to, a name no session has, or none when they can't be

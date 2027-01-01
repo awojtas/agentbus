@@ -79,6 +79,7 @@ To back the broker up, bring it back on a new machine, or move it to another, fo
 | `internal/fakeclaude/` | A stand-in for a Claude Code session, for tests that run agentbus's own binaries |
 | `internal/setup/` | What `agentbus setup` installs, and undoes, for each harness |
 | `internal/standalone/` | The broker and daemon run without a host: the broker's secret and certificate, the join token, and the services that keep them running |
+| `internal/queued/` | Why a message is still queued, worded for both `agentbus send` and the daemon's later notice |
 | `internal/httpx/` | HTTP helpers shared by the broker and daemon |
 | `npm/agentbus/` | The npm package that ships the binaries |
 | `scripts/` | The release build, its npm shim test, `apicheck`, CI's check of the promised Go API, and `standalone-check.sh`, which follows this page on a clean machine |

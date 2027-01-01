@@ -323,10 +323,10 @@ func TestMCPQueuedSaysWhy(t *testing.T) {
 	}
 }
 
-// An agent told not to poll for a reply also needs to know a send that fails later comes back to it,
+// An agent told not to poll for a reply also needs to know a send that fails or still waits later comes back to it,
 // as instructions.Agent says.
-func TestMCPInstructionsSayAFailedSendComesBack(t *testing.T) {
-	if got := initializeInstructions(t); !strings.Contains(got, "fails after send returned, an agentbus notice arrives the same way") {
+func TestMCPInstructionsSayAFailedOrWaitingSendComesBack(t *testing.T) {
+	if got := initializeInstructions(t); !strings.Contains(got, "fails after send returned, or is still queued half an hour later, an agentbus notice arrives the same way") {
 		t.Errorf("instructions = %q", got)
 	}
 }
