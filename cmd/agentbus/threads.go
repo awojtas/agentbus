@@ -29,6 +29,7 @@ import (
 func (c *cli) threads(args []string) int {
 	fs := c.flags("threads", "[--text T] [--group G] [--no-reply [--since 24h]] [--session S] [--limit N] [--before C]\n"+
 		"       agentbus threads --failed [--since 24h] [--session S] [--limit N] [--before C]\n"+
+		"       agentbus threads --queued [--session S] [--limit N] [--before C]\n"+
 		"       agentbus threads --follow [--session S]")
 	session := fs.String("session", "", "only the threads this session (title, host/title or ID) is in")
 	text := fs.String("text", "", "only the threads with a message containing this, ignoring the case of ASCII letters")
@@ -38,6 +39,7 @@ func (c *cli) threads(args []string) int {
 	before := fs.String("before", "", "the page after the one that printed this cursor")
 	follow := fs.Bool("follow", false, "print each new message, and each change to one's state, until Ctrl-C")
 	failed := fs.Bool("failed", false, "instead, each message that failed, newest first, with why: those stats counts as failed")
+	queued := fs.Bool("queued", false, "instead, each message still waiting, whenever it was sent, oldest first, with its age and its recipient's state")
 	since := fs.Duration("since", wire.DefaultStatsPeriod, "with --failed or --no-reply, the period, ending now, the messages were sent or the threads started in")
 	if _, code := c.parse(fs, args, 0); code >= 0 {
 		return code
@@ -49,14 +51,14 @@ func (c *cli) threads(args []string) int {
 		return c.usage(fs, "--limit can't be negative")
 	case set["text"] && *text == "", set["group"] && *group == "":
 		return c.usage(fs, "--text and --group can't be empty")
-	case (*failed || *follow) && (*text != "" || *group != "" || *noReply):
-		return c.usage(fs, "--text, --group and --no-reply don't go with --failed or --follow")
+	case (*failed || *queued || *follow) && (*text != "" || *group != "" || *noReply):
+		return c.usage(fs, "--text, --group and --no-reply don't go with --failed, --queued or --follow")
 	case set["since"] && !*failed && !*noReply:
 		return c.usage(fs, "--since goes with --failed or --no-reply")
 	case *since <= 0:
 		return c.usage(fs, "--since is a period such as 24h or 168h")
-	case *failed && *follow:
-		return c.usage(fs, "--failed and --follow don't go together")
+	case btoi(*failed)+btoi(*queued)+btoi(*follow) > 1:
+		return c.usage(fs, "--failed, --queued and --follow don't go together")
 	}
 	if *follow {
 		if *limit != 0 || *before != "" {
@@ -66,6 +68,9 @@ func (c *cli) threads(args []string) int {
 	}
 	if *failed {
 		return c.failedThreads(*session, *before, *since, *limit)
+	}
+	if *queued {
+		return c.queuedThreads(*session, *before, *limit)
 	}
 	filter := wire.ThreadFilter{Session: *session, Text: *text, Group: *group}
 	if *noReply {
@@ -145,6 +150,69 @@ func (c *cli) failedThreads(session, before string, since time.Duration, limit i
 		}
 		return nil
 	})
+}
+
+// queuedThreads prints each message still waiting: its thread, when it was sent, how long ago, who sent
+// it to whom, and the recipient's state.
+func (c *cli) queuedThreads(session, before string, limit int) int {
+	return c.call(func(ctx context.Context, cl *client.Client) error {
+		page, err := cl.QueuedThreads(ctx, session, before, limit)
+		if err != nil {
+			return err
+		}
+		if c.json {
+			page.Threads = nonNil(page.Threads)
+			return c.printJSON(page)
+		}
+		if len(page.Threads) == 0 && page.Next == "" {
+			fmt.Fprintln(c.stdout, "(No messages waiting)")
+		}
+		tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+		for _, th := range page.Threads {
+			m := th.Last
+			st := recipientState(th.Queued.Recipient)
+			if m.Withdrawing {
+				st += ", withdrawal asked for"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s → %s/%s\t%s\t%s\n", th.ID, m.Sent.Local().Format("2006-01-02 15:04"),
+				age(th.Queued.AgeSeconds), from(m, true), m.ToHost, m.ToTitle, st, preview(m.Text))
+		}
+		if err := tw.Flush(); err != nil {
+			return err
+		}
+		if page.Next != "" {
+			fmt.Fprintf(c.stdout, "more: agentbus threads --queued%s --before %s\n",
+				flags(wire.ThreadFilter{Session: session}, wire.DefaultStatsPeriod, limit), page.Next)
+		}
+		return nil
+	})
+}
+
+// recipientState is what the session a message waits for is doing, as the broker last heard.
+func recipientState(s wire.Session) string {
+	st := string(s.Status)
+	switch {
+	case s.Status == wire.StatusGone:
+		st = "ended"
+	case s.Status == wire.StatusBusy && s.Waiting:
+		st = "waiting on a person"
+	}
+	return st + unheard(s)
+}
+
+// age is how long a message has waited, in its two largest units: 40s, 12m, 2h5m or 3d2h.
+func age(s float64) string {
+	d := time.Duration(s * float64(time.Second))
+	days, hours, minutes := int(d/(24*time.Hour)), int(d/time.Hour)%24, int(d/time.Minute)%60
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd%dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh%dm", hours, minutes)
+	case minutes > 0:
+		return fmt.Sprintf("%dm", minutes)
+	}
+	return fmt.Sprintf("%ds", int(d/time.Second))
 }
 
 // failedCommand is the command that lists the failed messages over since, leaving out what is the

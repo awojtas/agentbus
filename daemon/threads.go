@@ -31,6 +31,10 @@ func (d *daemon) handleThreads(w http.ResponseWriter, r *http.Request) {
 		flags = "--failed"
 		// A broker that ignores failed is refused by FailedThreads itself, saying so.
 		out, err = d.cfg.Broker.FailedThreads(r.Context(), l.Session, l.Before, l.Failed, n)
+	case l.Queued:
+		flags = "--queued"
+		// As for failed.
+		out, err = d.cfg.Broker.QueuedThreads(r.Context(), l.Session, l.Before, n)
 	case l.Text != "" || l.Group != "" || l.NoReply != 0:
 		flags = "--text, --group and --no-reply"
 		out, err = d.cfg.Broker.FindThreads(r.Context(), l.ThreadFilter, l.Before, n)

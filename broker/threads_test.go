@@ -3,6 +3,8 @@ package broker
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
@@ -600,5 +602,113 @@ func TestFailedRoute(t *testing.T) {
 	var we *wire.Error
 	if _, err := b.FailedThreads(ctx, "", "", -time.Hour, 0); !errors.As(err, &we) || we.Code != wire.ErrBadRequest {
 		t.Errorf("a negative period: %v, want bad_request", err)
+	}
+}
+
+// The queued list is every message still waiting, a person's too, oldest first, each with how long it
+// has waited and what its recipient is doing.
+func TestQueuedListsEachWaitingMessage(t *testing.T) {
+	s := threeSessions(t)
+	ctx := context.Background()
+	s.SetLimits(Limits{SenderPerMinute: 100, PairPerMinute: 100})
+	base := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+
+	ab := sendAt(t, s, base, "a", wire.SendRequest{ID: "stuck", To: "bob", Text: "one"}).Thread
+	// The thread moves on: its waiting message isn't its newest.
+	sendAt(t, s, base.Add(time.Minute), "b", wire.SendRequest{ID: "delivered", Thread: ab, Text: "two"})
+	deliver(t, s, "delivered")
+	ac := sendAt(t, s, base.Add(2*time.Minute), "a", wire.SendRequest{ID: "behind", To: "carol", Text: "three"}).Thread
+	for id, state := range map[string]wire.State{"failed": wire.StateFailed, "withdrawn": wire.StateWithdrawn, "held": wire.StateHeld} {
+		sendAt(t, s, base.Add(3*time.Minute), "a", wire.SendRequest{ID: id, Thread: ac, Text: id})
+		if err := s.setState(ctx, id, state, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at(t, base.Add(4*time.Minute))
+	if _, err := s.post(ctx, ac, wire.PersonPost{ID: "post", To: "carol", Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Three days on, bob is stopped on a person and carol's workstation has gone quiet.
+	end := base.Add(72 * time.Hour)
+	at(t, end)
+	if err := s.syncHost(ctx, "h1", []wire.Report{
+		{ID: "a", Title: "alice", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+		{ID: "b", Title: "bob", Harness: wire.HarnessClaude, Status: wire.StatusBusy, Waiting: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// What is waiting isn't removed, or left out, for being older than the broker keeps.
+	s.SetRetention(time.Hour)
+
+	list := func(session, before string, limit int) wire.ThreadPage {
+		t.Helper()
+		page, err := s.queued(ctx, session, before, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	ids := func(page wire.ThreadPage) []string {
+		var out []string
+		for _, th := range page.Threads {
+			out = append(out, th.ID+"/"+th.Last.ID)
+		}
+		return out
+	}
+	page := list("", "", 0)
+	if want := []string{ab + "/stuck", ac + "/behind", ac + "/post"}; !slices.Equal(ids(page), want) || page.Next != "" {
+		t.Fatalf("queued = %v (next %q), want %v", ids(page), page.Next, want)
+	}
+	stuck, behind := page.Threads[0].Queued, page.Threads[1].Queued
+	if stuck.AgeSeconds != (72*time.Hour).Seconds() || stuck.Recipient.ID != "b" || stuck.Recipient.Status != wire.StatusBusy ||
+		!stuck.Recipient.Waiting || stuck.Recipient.Unheard {
+		t.Errorf("stuck = %+v, want 72h old, for bob, waiting on a person", stuck)
+	}
+	if behind.AgeSeconds != (72*time.Hour-2*time.Minute).Seconds() || behind.Recipient.ID != "c" || !behind.Recipient.Unheard {
+		t.Errorf("behind = %+v, want 71h58m old, for carol, not heard from", behind)
+	}
+
+	if got := ids(list("bob", "", 0)); !slices.Equal(got, []string{ab + "/stuck"}) {
+		t.Errorf("bob's queued = %v, want only stuck", got)
+	}
+
+	first := list("", "", 2)
+	if want := []string{ab + "/stuck", ac + "/behind"}; !slices.Equal(ids(first), want) || first.Next == "" {
+		t.Fatalf("a page of 2 = %v (next %q), want %v and a next", ids(first), first.Next, want)
+	}
+	// Delivered between the pages, a message already listed doesn't move the next one.
+	deliver(t, s, "stuck")
+	if rest := list("", first.Next, 2); !slices.Equal(ids(rest), []string{ac + "/post"}) || rest.Next != "" {
+		t.Errorf("the page after = %v (next %q), want only the post", ids(rest), rest.Next)
+	}
+
+	if _, err := s.queued(ctx, "", "x", 0); code(t, err) != wire.ErrBadRequest {
+		t.Errorf("a malformed before: %v, want bad_request", err)
+	}
+	if _, err := s.queued(ctx, "nobody", "", 0); code(t, err) != wire.ErrUnknownTo {
+		t.Errorf("an unknown session: %v, want unknown_recipient", err)
+	}
+}
+
+func TestQueuedRoute(t *testing.T) {
+	s, b := newServer(t)
+	ctx := context.Background()
+	if page, err := b.QueuedThreads(ctx, "", "", 0); err != nil || len(page.Threads) != 0 {
+		t.Fatalf("queued with none = %+v, %v", page, err)
+	}
+	m := sendQueued(t, b)
+	page, err := b.QueuedThreads(ctx, "bob", "", 5)
+	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != m.Thread || page.Threads[0].Last.ID != "m1" ||
+		page.Threads[0].Queued.Recipient.Title != "bob" {
+		t.Fatalf("queued = %+v, %v", page, err)
+	}
+	for _, q := range []string{"queued=true&text=x", "queued=true&group=x", "queued=true&noReply=1h", "queued=true&failed=24h", "queued=yes"} {
+		r := httptest.NewRequest(http.MethodGet, "/v1/threads?"+q, nil)
+		r.Header.Set(wire.ProtocolHeader, wire.ProtocolVersion)
+		w := httptest.NewRecorder()
+		if s.Handler().ServeHTTP(w, r); w.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d %s, want 400", q, w.Code, w.Body)
+		}
 	}
 }

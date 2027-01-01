@@ -137,10 +137,12 @@ type ThreadList struct {
 	Before string
 	// Failed, when it isn't 0, is the period to list the failed messages of, instead of threads.
 	Failed time.Duration
+	// Queued asks for the messages still queued, instead of threads.
+	Queued bool
 }
 
 // Threads reads the query parameters of a request to list threads, answering a malformed period, or
-// a filter that failed doesn't take, itself.
+// a filter that failed or queued doesn't take, itself.
 func Threads(w http.ResponseWriter, r *http.Request) (ThreadList, bool) {
 	q := r.URL.Query()
 	l := ThreadList{Before: q.Get("before"),
@@ -157,6 +159,17 @@ func Threads(w http.ResponseWriter, r *http.Request) (ThreadList, bool) {
 			return l, false
 		}
 		l.Failed, ok = period(w, q, "failed")
+	}
+	if ok && q.Has("queued") {
+		if q.Get("queued") != "true" {
+			Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "queued is true or left out, not " + strconv.Quote(q.Get("queued"))})
+			return l, false
+		}
+		if l.Text != "" || l.Group != "" || l.NoReply != 0 || l.Failed != 0 {
+			Error(w, &wire.Error{Code: wire.ErrBadRequest, Message: "queued doesn't go with text, group, noReply or failed"})
+			return l, false
+		}
+		l.Queued = true
 	}
 	return l, ok
 }

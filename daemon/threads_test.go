@@ -107,9 +107,9 @@ func TestFailedThroughTheDaemon(t *testing.T) {
 	}
 }
 
-// A broker from before failed refuses the daemon's protocol as newer, or, when it accepts it,
+// A broker from before failed or queued refuses the daemon's protocol as newer, or, when it accepts it,
 // ignores the parameter: the CLI should hear that the broker is too old, not get every thread.
-func TestFailedFromABrokerTooOld(t *testing.T) {
+func TestFailedAndQueuedFromABrokerTooOld(t *testing.T) {
 	older := "2.5"
 	if maj, min, ok := strings.Cut(wire.ProtocolVersion, "."); ok {
 		n, _ := strconv.Atoi(min)
@@ -135,10 +135,14 @@ func TestFailedFromABrokerTooOld(t *testing.T) {
 			d := &daemon{cfg: Config{Broker: client.NewBroker(bs.Client(), bs.URL, "")}, reg: &registry{}}
 			ds := httptest.NewServer(d.handler())
 			t.Cleanup(ds.Close)
-			_, err := client.New(ds.Client(), ds.URL).FailedThreads(context.Background(), "", "", 0, 0)
-			var we *wire.Error
-			if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "broker is too old for threads --failed") {
-				t.Fatalf("failed from a broker that %s: %v, want unsupported, too old", name, err)
+			cl := client.New(ds.Client(), ds.URL)
+			_, failed := cl.FailedThreads(context.Background(), "", "", 0, 0)
+			_, queued := cl.QueuedThreads(context.Background(), "", "", 0)
+			for flag, err := range map[string]error{"--failed": failed, "--queued": queued} {
+				var we *wire.Error
+				if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "broker is too old for threads "+flag) {
+					t.Errorf("%s from a broker that %s: %v, want unsupported, too old", flag, name, err)
+				}
 			}
 		})
 	}
@@ -223,5 +227,25 @@ func TestFindFromABrokerTooOld(t *testing.T) {
 		if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "broker is too old for threads --text") {
 			t.Errorf("%+v: %v, want unsupported, too old", f, err)
 		}
+	}
+}
+
+func TestQueuedThroughTheDaemon(t *testing.T) {
+	h := start(t)
+	ctx := context.Background()
+	m, err := h.send("m1", "recv", "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.claude.got
+	if page, err := h.cl.QueuedThreads(ctx, "", "", 0); err != nil || len(page.Threads) != 0 {
+		t.Fatalf("queued once delivered = %+v, %v, want none", page, err)
+	}
+	if err := h.bus.SetState(ctx, "m1", wire.StateUpdate{State: wire.StateQueued}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := h.cl.QueuedThreads(ctx, "recv", "", 0)
+	if err != nil || len(page.Threads) != 1 || page.Threads[0].ID != m.Thread || page.Threads[0].Queued.Recipient.ID != page.Threads[0].Last.To {
+		t.Fatalf("queued = %+v, %v", page, err)
 	}
 }

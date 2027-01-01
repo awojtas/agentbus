@@ -61,6 +61,10 @@ func (c *cli) stats(args []string) int {
 		if a.Unanswered > 0 {
 			fmt.Fprintf(c.stdout, "no reply:    %s lists them\n", threadsCommand(wire.ThreadFilter{NoReply: *since}, 0))
 		}
+		if m.Queued > 0 {
+			// Not "lists them": that list isn't held to the period.
+			fmt.Fprintln(c.stdout, "queued:      agentbus threads --queued lists every message still waiting, oldest first")
+		}
 		if m.Failed > 0 {
 			fmt.Fprintf(c.stdout, "failed:      %s lists them\n", failedCommand(*since, "", 0))
 		}

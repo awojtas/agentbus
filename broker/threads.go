@@ -118,7 +118,7 @@ func (s *Store) threads(ctx context.Context, f wire.ThreadFilter, before string,
 	if err != nil {
 		return wire.ThreadPage{}, err
 	}
-	return s.page(ctx, rows, limit, false)
+	return s.page(ctx, rows, limit, "")
 }
 
 // failed lists the agents' messages sent since from that failed, newest first, each as its thread
@@ -141,10 +141,42 @@ func (s *Store) failed(ctx context.Context, session, before string, from time.Ti
 	if err != nil {
 		return wire.ThreadPage{}, err
 	}
-	return s.page(ctx, rows, limit, true)
+	return s.page(ctx, rows, limit, wire.StateFailed)
 }
 
-// listing resolves what threads and failed share: before as the seq a page ends after (0 for the
+// queued lists every message still queued, a person's included, oldest first, each as its thread with
+// Last that message and Queued set. It has no period: what has waited longest matters most. session
+// and limit are as for threads, and before is a page's Next.
+func (s *Store) queued(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
+	after, of, err := s.listing(ctx, session, before)
+	if err != nil {
+		return wire.ThreadPage{}, err
+	}
+	limit = pageSize(limit, defaultThreadPage)
+	rows, err := s.db.QueryContext(ctx, `SELECT m.thread, m.seq FROM messages m JOIN threads t ON t.id = m.thread
+		WHERE m.state = ? AND m.seq > ?
+		AND (? = '' OR t.a IN (SELECT value FROM json_each(?)) OR t.b IN (SELECT value FROM json_each(?)))
+		ORDER BY m.seq LIMIT ?`, string(wire.StateQueued), after, session, of, of, limit+1)
+	if err != nil {
+		return wire.ThreadPage{}, err
+	}
+	page, err := s.page(ctx, rows, limit, wire.StateQueued)
+	if err != nil {
+		return wire.ThreadPage{}, err
+	}
+	t := now()
+	for i := range page.Threads {
+		th := &page.Threads[i]
+		to, err := s.session(ctx, s.db, th.Last.To, wire.ErrNotFound)
+		if err != nil {
+			return wire.ThreadPage{}, err
+		}
+		th.Queued = &wire.Queued{AgeSeconds: max(time.Duration(t-th.Last.Sent.UnixNano()), 0).Seconds(), Recipient: to}
+	}
+	return page, nil
+}
+
+// listing resolves what threads, failed and queued share: before as the seq a page ends after (0 for the
 // first page), and session as a JSON array of the session IDs it names ("[]" for none).
 func (s *Store) listing(ctx context.Context, session, before string) (int64, string, error) {
 	var after int64
@@ -166,10 +198,11 @@ func (s *Store) listing(ctx context.Context, session, before string) (int64, str
 }
 
 // page reads rows of a thread and a message's seq, one more than limit when there is a next page,
-// into a page of the threads' summaries, whose Next is the last listed seq. With at, each
-// summary's Last is the message at that seq rather than the thread's newest. The page says how far
-// back the broker's history goes, so a short list isn't taken for the whole of it.
-func (s *Store) page(ctx context.Context, rows *sql.Rows, limit int, at bool) (wire.ThreadPage, error) {
+// into a page of the threads' summaries, whose Next is the last listed seq. With a state, each
+// summary's Last is the message at that seq rather than the thread's newest, left out if it has left
+// that state since it was listed. The page says how far back the broker's history goes, so a short
+// list isn't taken for the whole of it.
+func (s *Store) page(ctx context.Context, rows *sql.Rows, limit int, state wire.State) (wire.ThreadPage, error) {
 	// The cursor is each seq as listed: read again, a thread that has since moved on would move the
 	// next page back over threads already shown.
 	var ids []string
@@ -196,7 +229,7 @@ func (s *Store) page(ctx context.Context, rows *sql.Rows, limit int, at bool) (w
 			page.Next = strconv.FormatInt(seqs[i], 10)
 		}
 		t, err := s.summary(ctx, th)
-		if at && err == nil {
+		if state != "" && err == nil {
 			t.Last, err = scanMessage(s.db.QueryRowContext(ctx, `SELECT `+messageCols+` FROM messages WHERE seq = ?`, seqs[i]))
 			if errors.Is(err, sql.ErrNoRows) {
 				err = refuse(wire.ErrUnknownThread, "no thread %q", th)
@@ -206,6 +239,9 @@ func (s *Store) page(ctx context.Context, rows *sql.Rows, limit int, at bool) (w
 			continue // removed by the retention pass since it was listed
 		} else if err != nil {
 			return wire.ThreadPage{}, err
+		}
+		if state != "" && t.Last.State != state {
+			continue
 		}
 		page.Threads = append(page.Threads, t)
 	}

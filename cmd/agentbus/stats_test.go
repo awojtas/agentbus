@@ -58,7 +58,8 @@ func TestStats(t *testing.T) {
 		"messages:    5 sent: 4 delivered, 1 queued, 0 held, 0 unconfirmed, 0 failed, 0 muted, 0 withdrawn\n" +
 		"unreached:   4 sends reached no one: 2 unknown title, 1 ambiguous title, 0 unknown role, 1 ambiguous role\n" +
 		"a person:    0 messages posted\n" +
-		"no reply:    agentbus threads --no-reply lists them\n"
+		"no reply:    agentbus threads --no-reply lists them\n" +
+		"queued:      agentbus threads --queued lists every message still waiting, oldest first\n"
 	if r.code != exitOK || r.stdout != want {
 		t.Fatalf("stats = %+v, want:\n%s", r, want)
 	}
@@ -190,7 +191,7 @@ func TestStatsPointsAtTheFailedMessages(t *testing.T) {
 func TestStatsPointsAtTheThreadsWithNoReply(t *testing.T) {
 	startStats(t, &statsDaemon{report: report})
 	if r := runCLI("", personEnv, "stats", "--since", "72h"); r.code != exitOK ||
-		!strings.HasSuffix(r.stdout, "\nno reply:    agentbus threads --no-reply --since 72h lists them\n") {
+		!strings.Contains(r.stdout, "\nno reply:    agentbus threads --no-reply --since 72h lists them\n") {
 		t.Errorf("stats --since 72h = %+v", r)
 	}
 	replied := report
@@ -225,5 +226,21 @@ func TestStatsSaysWhereTheHistoryStarts(t *testing.T) {
 	var st wire.Stats
 	if err := json.Unmarshal([]byte(r.stdout), &st); err != nil || st.History == nil || !st.History.Since.Equal(brokerStart) || !st.History.Upgraded {
 		t.Errorf("stats --json = %q, %v", r.stdout, err)
+	}
+}
+
+// From a count of queued messages, stats points at the command that lists what is waiting, which has
+// no period.
+func TestStatsPointsAtTheQueuedMessages(t *testing.T) {
+	startStats(t, &statsDaemon{report: report})
+	if r := runCLI("", personEnv, "stats", "--since", "72h"); r.code != exitOK ||
+		!strings.HasSuffix(r.stdout, "\nqueued:      agentbus threads --queued lists every message still waiting, oldest first\n") {
+		t.Errorf("stats with one queued = %+v", r)
+	}
+	none := report
+	none.Messages = wire.MessageStats{Sent: 4, Delivered: 4}
+	startStats(t, &statsDaemon{report: none})
+	if r := runCLI("", personEnv, "stats"); r.code != exitOK || strings.Contains(r.stdout, "--queued") {
+		t.Errorf("stats with nothing queued = %+v, want no command", r)
 	}
 }

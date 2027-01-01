@@ -128,17 +128,41 @@ func (c *Client) FailedThreads(ctx context.Context, session, before string, sinc
 // onlyFailed refuses a page holding a message that isn't failed: a server from before the failed
 // parameter ignores it and lists every thread.
 func (c *Client) onlyFailed(page wire.ThreadPage) error {
+	for _, th := range page.Threads {
+		if th.Last.State != wire.StateFailed {
+			return c.ignored("--failed")
+		}
+	}
+	return nil
+}
+
+// ignored refuses the answer of a server that took no notice of what threads' flag asks for.
+func (c *Client) ignored(flag string) error {
 	server := "daemon"
 	if c.broker {
 		server = "broker"
 	}
-	for _, th := range page.Threads {
-		if th.Last.State != wire.StateFailed {
-			return &wire.Error{Code: wire.ErrUnsupported, Message: "the " + server + " is too old for threads --failed: " +
-				"it listed every thread instead; update it to a release that speaks protocol " + wire.ProtocolVersion}
+	return &wire.Error{Code: wire.ErrUnsupported, Message: "the " + server + " is too old for threads " + flag + ": " +
+		"it listed every thread instead; update it to a release that speaks protocol " + wire.ProtocolVersion}
+}
+
+// QueuedThreads lists every message still queued, a person's included, oldest first: each is its
+// thread with Last that message and Queued set, so a thread appears once for each. session, before and
+// limit are as for Threads. A server that ignores the request, being too old for it, is refused with
+// wire.ErrUnsupported.
+func (c *Client) QueuedThreads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
+	v := threadsValues(session, before, limit)
+	v.Set("queued", "true")
+	var out wire.ThreadPage
+	if err := c.do(ctx, http.MethodGet, "/v1/threads"+query(v), nil, &out); err != nil {
+		return out, err
+	}
+	for _, th := range out.Threads {
+		if th.Queued == nil {
+			return out, c.ignored("--queued")
 		}
 	}
-	return nil
+	return out, nil
 }
 
 // Thread returns thread id's newest limit messages, oldest first, and the version to pass as since

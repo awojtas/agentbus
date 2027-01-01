@@ -281,9 +281,12 @@ func (s *Server) handleThreads(w http.ResponseWriter, r *http.Request) {
 	}
 	var page wire.ThreadPage
 	var err error
-	if l.Failed != 0 {
+	switch {
+	case l.Failed != 0:
 		page, err = s.store.failed(r.Context(), l.Session, l.Before, fromNanos(now()).Add(-l.Failed), n)
-	} else {
+	case l.Queued:
+		page, err = s.store.queued(r.Context(), l.Session, l.Before, n)
+	default:
 		page, err = s.store.threads(r.Context(), l.ThreadFilter, l.Before, n)
 	}
 	if err != nil {
