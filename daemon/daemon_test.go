@@ -176,15 +176,17 @@ func (f *fakeClaude) serve(conn cc.Conn) {
 	} else {
 		conn.Close()
 	}
-	f.got <- lines
 	if len(lines) != 2 {
+		f.got <- lines
 		return
 	}
+	// Before got, since a test that has the message may send a receipt for it at once.
 	f.mu.Lock()
 	receipts := f.receipts
 	f.from, _ = lines[1]["from"].(string)
 	f.id, _ = lines[1]["msg_id"].(string)
 	f.mu.Unlock()
+	f.got <- lines
 	for _, st := range receipts {
 		f.receipt(st)
 	}
@@ -731,27 +733,74 @@ func (h *harness) gotOnly(t *testing.T, id string) {
 	}
 }
 
+// Claude Code sends no receipt for an ordinary delivery, so a stop mustn't take its silence so far
+// for a message that may not have arrived.
 func TestRestartInTheReceiptWaitDeliversOnce(t *testing.T) {
-	longReceiptWait(t)
+	claudeReceiptWait = time.Second
+	t.Cleanup(func() { claudeReceiptWait = shortReceiptWait })
 	h := start(t)
 	sent := h.sendAsync(t, "m1", "recv", "hi")
 	h.gotOnly(t, "m1")
 	h.stop()
-	if st, reason := h.state(t, "m1"); st != wire.StateUnconfirmed {
-		t.Fatalf("state between daemons = %s (%s), want unconfirmed", st, reason)
+	if st, reason := h.state(t, "m1"); st != wire.StateDelivered {
+		t.Fatalf("state between daemons = %s (%s), want delivered", st, reason)
 	}
-	if m := <-sent; m.State != wire.StateUnconfirmed {
-		t.Errorf("send answered %s, want unconfirmed", m.State)
+	if m := <-sent; m.State != wire.StateDelivered {
+		t.Errorf("send answered %s, want delivered", m.State)
 	}
 
-	// Set between daemons, since a running one reads it.
-	claudeReceiptWait = shortReceiptWait
 	h.restart()
 	h.waitListed(t, "recv")
 	if _, err := h.send("m2", "recv", "again"); err != nil {
 		t.Fatal(err)
 	}
 	h.gotOnly(t, "m2")
+}
+
+func TestReceiptThatComesAsTheDaemonStopsIsReported(t *testing.T) {
+	for receipt, want := range map[string]wire.State{"held": wire.StateHeld, "denied": wire.StateFailed} {
+		t.Run(receipt, func(t *testing.T) {
+			longReceiptWait(t)
+			h := start(t)
+			h.queue(t, "m1", "recv")
+			h.gotOnly(t, "m1")
+			stopped := make(chan struct{})
+			go func() {
+				h.stop()
+				close(stopped)
+			}()
+			// A stopping daemon closes its local API first.
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				if _, _, err := local.Client(h.dir); err != nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the daemon never began to stop")
+				}
+			}
+			h.claude.receipt(receipt)
+			<-stopped
+			if st, reason := h.state(t, "m1"); st != want || reason != "because "+receipt {
+				t.Errorf("state = %s (%s), want %s", st, reason, want)
+			}
+		})
+	}
+}
+
+// A receipt wait longer than a stopping daemon has is given up in time to say so.
+func TestStopIsBoundedInTheReceiptWait(t *testing.T) {
+	shortStop(t)
+	longReceiptWait(t)
+	h := start(t)
+	h.queue(t, "m1", "recv")
+	h.gotOnly(t, "m1")
+	began := time.Now()
+	h.stop()
+	if took := time.Since(began); took > stopWait+2*time.Second {
+		t.Fatalf("stopping took %s, want about %s at most", took, stopWait)
+	}
+	h.restart()
+	h.waitState(t, "m1", wire.StateUnconfirmed)
 }
 
 func TestStopBeforeDeliveringLeavesTheMessageQueued(t *testing.T) {

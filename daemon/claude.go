@@ -78,17 +78,13 @@ func claudeDir() (string, error) {
 	return filepath.Join(home, ".claude"), nil
 }
 
-// listen serves the receipt socket until ctx ends.
-func (c *claude) listen(ctx context.Context) error {
+// listen serves the receipt socket until the returned listener is closed.
+func (c *claude) listen() (io.Closer, error) {
 	ln, err := cc.Listen(c.receiptPath)
 	if err != nil {
-		return fmt.Errorf("listen for Claude Code receipts: %w", err)
+		return nil, fmt.Errorf("listen for Claude Code receipts: %w", err)
 	}
 	c.vouch()
-	go func() {
-		<-ctx.Done()
-		ln.Close()
-	}()
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -98,7 +94,7 @@ func (c *claude) listen(ctx context.Context) error {
 			go c.readReceipts(conn)
 		}
 	}()
-	return nil
+	return ln, nil
 }
 
 // vouch lets Claude Code send receipts here. It is repeated before each delivery, since Claude Code
@@ -220,8 +216,10 @@ func (c *claude) state(h wire.Handle) (st wire.SessionStatus, waiting bool) {
 }
 
 // deliver writes m to the session's socket and waits briefly for a receipt. It returns StateQueued
-// only when ctx ends before anything was written.
-func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wire.State, string) {
+// only when ctx ends before anything was written. A message fully written by then has until settle,
+// which outlives ctx, ends: no receipt is the usual sign of a delivery, so giving up sooner would call
+// a delivered message unconfirmed.
+func (c *claude) deliver(ctx, settle context.Context, h wire.Handle, m wire.Message) (wire.State, string) {
 	if h.ClaudeSocket == "" {
 		return wire.StateFailed, "the session registered no Claude Code socket"
 	}
@@ -245,7 +243,7 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 	}()
 
 	const stopped = "the daemon stopped before Claude Code answered"
-	refused, wrote, err := c.write(ctx, h, m)
+	refused, wrote, err := c.write(ctx, settle, h, m)
 	if err != nil {
 		switch {
 		case ctx.Err() == nil:
@@ -257,28 +255,31 @@ func (c *claude) deliver(ctx context.Context, h wire.Handle, m wire.Message) (wi
 	}
 	t := time.NewTimer(claudeReceiptWait)
 	defer t.Stop()
+	const refusal = "Claude Code refused the message: the session has ended, or doesn't accept the token agentbus has for it"
 	select {
 	case r := <-ch:
 		return receiptState(r)
 	case <-refused:
-		return wire.StateFailed, "Claude Code refused the message: the session has ended, or doesn't accept the token agentbus has for it"
+		return wire.StateFailed, refusal
 	case <-t.C:
 		return wire.StateDelivered, ""
-	case <-ctx.Done():
+	case <-settle.Done():
 		select {
 		case r := <-ch:
 			return receiptState(r)
+		case <-refused:
+			return wire.StateFailed, refusal
 		default:
 			return wire.StateUnconfirmed, stopped
 		}
 	}
 }
 
-// write sends m to the session and waits for it to be read, or for ctx to end. With an error it
-// reports whether any of m was written. On a named pipe it returns at once instead, since Claude Code
-// leaves the pipe open after reading a message; it closes it on a token it doesn't accept, and
-// refused is then closed.
-func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refused <-chan struct{}, wrote bool, err error) {
+// write sends m to the session, unless ctx ends first, and waits for it to be read, or for settle to
+// end. With an error it reports whether any of m was written. On a named pipe it returns at once
+// instead, since Claude Code leaves the pipe open after reading a message; it closes it on a token it
+// doesn't accept, and refused is then closed.
+func (c *claude) write(ctx, settle context.Context, h wire.Handle, m wire.Message) (refused <-chan struct{}, wrote bool, err error) {
 	c.vouch()
 	token := h.ClaudeToken
 	if cc.IsPipe(h.ClaudeSocket) {
@@ -293,12 +294,19 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refu
 	if err != nil {
 		return nil, false, fmt.Errorf("can't reach the session's socket: %w", err)
 	}
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now()) })
-	done := func() {
-		stop()
-		conn.Close()
-	}
+	deadline := time.Now().Add(10 * time.Second)
+	conn.SetDeadline(deadline)
+	// mu keeps a stop that comes as the write ends from cutting short the wait after it.
+	var mu sync.Mutex
+	written := false
+	stop := context.AfterFunc(ctx, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !written {
+			conn.SetDeadline(time.Now())
+		}
+	})
+	defer stop()
 	from := "uds:" + c.receiptPath
 	auth, _ := json.Marshal(map[string]string{"type": "auth", "token": token})
 	// No from-mode: Claude Code doesn't verify it, so agentbus claims no permission mode.
@@ -313,21 +321,26 @@ func (c *claude) write(ctx context.Context, h wire.Handle, m wire.Message) (refu
 		"from":     from,
 	})
 	if n, err := conn.Write(append(append(append(auth, '\n'), user...), '\n')); err != nil {
-		done()
+		conn.Close()
 		return nil, n > 0, fmt.Errorf("write to the session's socket: %w", err)
 	}
+	mu.Lock()
+	written = true
+	conn.SetDeadline(deadline)
+	mu.Unlock()
 	if cc.IsPipe(h.ClaudeSocket) {
 		closed := make(chan struct{})
 		conn.SetDeadline(time.Now().Add(claudeReceiptWait))
 		go func() {
-			defer done()
+			defer conn.Close()
 			if _, err := io.Copy(io.Discard, conn); !errors.Is(err, os.ErrDeadlineExceeded) {
 				close(closed)
 			}
 		}()
 		return closed, true, nil
 	}
-	defer done()
+	defer conn.Close()
+	defer context.AfterFunc(settle, func() { conn.SetDeadline(time.Now()) })()
 	if uc, ok := conn.(interface{ CloseWrite() error }); ok {
 		uc.CloseWrite()
 	}
