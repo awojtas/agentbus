@@ -45,6 +45,8 @@ const (
 	seenFor = time.Hour
 	// discoverWait bounds one call to Config.Discover.
 	discoverWait = 20 * time.Second
+	// endedReason is why a message fails whose recipient ended before it was delivered.
+	endedReason = "the session has ended"
 )
 
 // Config is what the daemon's host gives it.
@@ -87,6 +89,8 @@ type daemon struct {
 	cfg       Config
 	log       *slog.Logger
 	reg       *registry
+	// reported is the sessions this host's daemons have told the broker of.
+	reported *reported
 	// followed is the sends of this host's sessions being followed for their outcome.
 	followed *follows
 	// handed is the messages given to a harness, and results, that the broker hasn't taken a result for.
@@ -148,6 +152,10 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	if err != nil {
 		log.Warn("agentbus: registry", "err", err)
 	}
+	known, err := loadReported(filepath.Join(dir, "reported.json"))
+	if err != nil {
+		log.Warn("agentbus: sessions reported", "err", err)
+	}
 	followed, err := loadFollows(filepath.Join(dir, "followed.json"))
 	if err != nil {
 		log.Warn("agentbus: followed sends", "err", err)
@@ -157,7 +165,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		log.Warn("agentbus: messages handed over", "err", err)
 	}
 	d := &daemon{
-		cfg: cfg, log: log, reg: reg, followed: followed, handed: handed,
+		cfg: cfg, log: log, reg: reg, reported: known, followed: followed, handed: handed,
 		syncNow: make(chan struct{}, 1), synced: make(chan struct{}),
 		codex: &codex{log: log, poll: codexPoll},
 		seen:  map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{}, asked: map[string]chan struct{}{},
@@ -389,6 +397,9 @@ func (d *daemon) sync(ctx context.Context) error {
 	d.discover(ctx)
 	d.retitle()
 	registered, discovered := d.sessions()
+	if err := d.reported.add(slices.Concat(registered, discovered)); err != nil {
+		d.log.Warn("agentbus: saving the sessions reported", "err", err)
+	}
 	var reports []wire.Report
 	var gone []session
 	for _, r := range registered {
@@ -608,6 +619,10 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message, asked <-chan struc
 			return wire.StateUnconfirmed, handedReason
 		}
 		if !ok {
+			// One missing only because the host hasn't listed its sessions yet may still be running.
+			if d.reported.has(m.To) && d.gone(m.To) {
+				return wire.StateFailed, endedReason
+			}
 			return wire.StateFailed, "the session isn't registered on " + d.cfg.Host
 		}
 		switch r.Harness {
@@ -631,7 +646,7 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message, asked <-chan struc
 		}
 		switch d.status(r) {
 		case wire.StatusGone:
-			return wire.StateFailed, "the session has ended"
+			return wire.StateFailed, endedReason
 		case wire.StatusIdle:
 			select {
 			case <-asked:
