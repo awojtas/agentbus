@@ -234,6 +234,21 @@ func TestListMarksAWorkstationThatStoppedReporting(t *testing.T) {
 	}
 }
 
+func TestListMarksASessionStoppedOnAPerson(t *testing.T) {
+	d := start(t)
+	d.sessions = []wire.Session{
+		{ID: "s2", Host: "host2", Title: "bob", Harness: wire.HarnessClaude, Status: wire.StatusBusy, Waiting: true},
+		{ID: "s3", Host: "host3", Title: "eve", Harness: wire.HarnessClaude, Status: wire.StatusBusy},
+		{ID: "s4", Host: "host4", Title: "kim", Harness: wire.HarnessClaude, Status: wire.StatusBusy, Waiting: true, Muted: true, LastSeen: sent, Unheard: true},
+	}
+	want := "host2/bob  claude  busy, waiting on a person\n" +
+		"host3/eve  claude  busy\n" +
+		"host4/kim  claude  busy, waiting on a person, muted, not heard from since " + sent.Local().Format("2006-01-02 15:04") + "\n"
+	if r := runCLI("", env, "list"); r.code != 0 || r.stdout != want {
+		t.Fatalf("list = %d %q, want %q", r.code, r.stdout, want)
+	}
+}
+
 func TestListMarksAMutedSession(t *testing.T) {
 	d := start(t)
 	d.sessions = []wire.Session{

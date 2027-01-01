@@ -316,6 +316,9 @@ func (c *cli) list(args []string) int {
 				you = "\t(you)"
 			}
 			status := string(s.Status)
+			if s.Status == wire.StatusBusy && s.Waiting {
+				status += ", waiting on a person"
+			}
 			if s.Muted {
 				status += ", muted"
 			}

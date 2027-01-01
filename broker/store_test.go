@@ -680,30 +680,33 @@ func TestSendToARolePrefersAHostThatReports(t *testing.T) {
 }
 
 // TestSendToARolePicksOne holds the rule a send by role picks by when more than one live session has
-// the role: an idle one before a busy one, then the one with the newest message sent or received,
-// then the newest registration.
+// the role: an idle one before a busy one, a busy one before one stopped on a person, then the one
+// with the newest message sent or received, then the newest registration.
 func TestSendToARolePicksOne(t *testing.T) {
 	ctx := context.Background()
 	for name, c := range map[string]struct {
 		busy   []string
+		waits  []string // busy, and stopped on a person
 		recent []string // sent to in this order, so the last is the most recently active
 		want   string
 	}{
-		"two idle, the newer message wins":       {recent: []string{"c2", "c1"}, want: "c1"},
-		"the idle one, though the busy is newer": {busy: []string{"c2"}, recent: []string{"c1", "c2"}, want: "c1"},
-		"two busy, the newer message wins":       {busy: []string{"c1", "c2"}, recent: []string{"c2", "c1"}, want: "c1"},
-		"no messages, the newest registration":   {want: "c2"},
-		"one with messages beats none":           {recent: []string{"c1"}, want: "c1"},
+		"two idle, the newer message wins":          {recent: []string{"c2", "c1"}, want: "c1"},
+		"the idle one, though the busy is newer":    {busy: []string{"c2"}, recent: []string{"c1", "c2"}, want: "c1"},
+		"two busy, the newer message wins":          {busy: []string{"c1", "c2"}, recent: []string{"c2", "c1"}, want: "c1"},
+		"the busy one, though the stopped is newer": {busy: []string{"c1"}, waits: []string{"c2"}, recent: []string{"c1", "c2"}, want: "c1"},
+		"two stopped, the newer message wins":       {waits: []string{"c1", "c2"}, recent: []string{"c2", "c1"}, want: "c1"},
+		"no messages, the newest registration":      {want: "c2"},
+		"one with messages beats none":              {recent: []string{"c1"}, want: "c1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := open(t)
 			r := func(id string) wire.Report {
 				st := wire.StatusIdle
-				if slices.Contains(c.busy, id) {
+				if slices.Contains(c.busy, id) || slices.Contains(c.waits, id) {
 					st = wire.StatusBusy
 				}
 				return wire.Report{ID: id, Title: "agentbus-ci-" + id, Group: "agentbus", Roles: []string{"ci-engineer"},
-					Harness: wire.HarnessClaude, Status: st}
+					Harness: wire.HarnessClaude, Status: st, Waiting: slices.Contains(c.waits, id)}
 			}
 			if err := s.syncHost(ctx, "host1", []wire.Report{
 				{ID: "me", Title: "me", Group: "agentbus", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
@@ -736,6 +739,35 @@ func TestSendToARolePicksOne(t *testing.T) {
 	}
 	if m := send(t, s, "me", wire.SendRequest{ID: "mu", Role: "ci-engineer", Text: "x"}); m.To != "c1" {
 		t.Fatalf("went to %s, want the unmuted c1", m.To)
+	}
+
+	// One stopped on a person goes before a muted one and before one not heard from, and is picked when
+	// it's the only one.
+	s = open(t)
+	was, at := now, time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	now = func() int64 { return at.UnixNano() }
+	t.Cleanup(func() { now = was })
+	if err := s.syncHost(ctx, "laptop", []wire.Report{
+		{ID: "stale", Title: "stale", Roles: []string{"ci-engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	at = at.Add(unheardAfter + time.Second)
+	if err := s.syncHost(ctx, "host1", []wire.Report{
+		{ID: "me", Title: "me", Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+		{ID: "stopped", Title: "stopped", Roles: []string{"ci-engineer", "sre"}, Harness: wire.HarnessClaude, Status: wire.StatusBusy, Waiting: true},
+		{ID: "muted", Title: "muted", Roles: []string{"ci-engineer"}, Harness: wire.HarnessClaude, Status: wire.StatusIdle},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mute(ctx, wire.Mute{Session: "host1/muted", Muted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if m := send(t, s, "me", wire.SendRequest{ID: "st", Role: "ci-engineer", Text: "x"}); m.To != "stopped" || m.Picked != 3 {
+		t.Fatalf("went to %s, picked from %d; want the stopped one from 3", m.To, m.Picked)
+	}
+	if m := send(t, s, "me", wire.SendRequest{ID: "al", Role: "sre", Text: "x"}); m.To != "stopped" || m.Picked != 0 {
+		t.Fatalf("went to %s, picked from %d; want the stopped one, alone", m.To, m.Picked)
 	}
 
 	// A title more than one live session has is still refused, not picked.

@@ -125,10 +125,12 @@ from before `unheard` leaves it out.
 - `role` instead of `to` sends to a live session, other than the sender, that has that role, and
   `group` with it narrows that to the sessions in that group. None is 404 `unknown_recipient`. More
   than one is not refused: the broker picks an unmuted one if any is unmuted, then one whose
-  workstation is still reporting if any is (not `unheard`), then an `idle` one if any is idle, else
-  from them all; among those, the one with the newest message sent or received, those with none last; then the newest
-  registration. The answer's `toHost` and `toTitle` name the pick, and `picked` says how many it was
-  picked from (absent when only one had the role). A `group` without a `role` is 400 `bad_request`,
+  workstation is still reporting if any is (not `unheard`), then one
+  that isn't stopped on a person if any isn't (not `waiting`, which only Claude Code reports), then
+  an `idle` one if any is idle, else from them all; among those, the one with the newest message sent
+  or received, those with none last; then the newest registration. The answer's `toHost` and
+  `toTitle` name the pick, and `picked` says how many it was picked from (absent when only one had
+  the role). A `group` without a `role` is 400 `bad_request`,
   as is giving more than one of `to`, `role` and `thread`.
 - `thread` instead of `to` replies on that thread to its other participant; an unknown thread, or one
   the sender isn't in, is 404 `unknown_thread`, and a thread whose other participant has no session
@@ -723,7 +725,7 @@ version 2 is its default export's `setup`, and it uses nothing OpenCode marks ex
 
 | Command | Does |
 |---|---|
-| `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`, then its purpose if it has one. A session whose workstation has stopped reporting has its last status and when it was last heard from, `idle, not heard from since 2026-12-20 12:59`; with `--json` its `status` is unchanged and `unheard` is true. A session a person has muted has `muted` after its status, `idle, muted`, until `unmute --session` lifts it. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
+| `list [--all] [--role R] [--group G]` | The sessions that can be messaged: host/title, harness, status, group and roles, with the caller marked `(you)`, then its purpose if it has one. A busy session stopped on a person's answer (Claude Code only) is `busy, waiting on a person`; with `--json` its `status` is `busy` and `waiting` is true. A session whose workstation has stopped reporting has its last status and when it was last heard from, `idle, not heard from since 2026-12-20 12:59`; with `--json` its `status` is unchanged and `unheard` is true. A session a person has muted has `muted` after its status, `idle, muted`, until `unmute --session` lifts it. `--all` adds the sessions that have ended; `--role` and `--group` keep those that have them |
 | `send <to> <text>` | Starts a thread. Text `-` reads standard input. A `to` no session has (404 `unknown_recipient`) is refused with up to three live sessions, other than the caller, whose `host/title` is closest to it, under `the closest live sessions:`, or with none when nothing is close; `--json` puts them in the error's `candidates`. Closest: has every word of `to`, or is within one edit per five characters of it; nearest by edit distance first. A `to` with a slash is compared with `host/title`, otherwise with the title. A title more than one live session has (409 `ambiguous_title`) is refused with those sessions, under `the matching live sessions:`. A session listed in a refusal whose workstation has stopped reporting has when it was last heard from after it, `host2/bob, not heard from since 2026-12-20 12:59`. Either refusal ends, below any sessions, with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |
 | `send --role R [--group G] <text>` | Starts a thread with a session that has role R, in group G when given. When more than one does, the broker picks one (`/v1/send`). No session having it is refused with `not sent: <why>`. The `sent` line ends with the recipient, and how many it was picked from when there was a choice: `sent <id> · thread <t> · <state> · to <host>/<title> (picked from N by role)`; the MCP `send` tool answers the same |
 | `reply <thread> <text>` | Replies on a thread, to the other session. One whose other session has ended is refused (`session_ended`, exit 1) with a message naming it and the live sessions with its title or its role, to start a new thread with instead; the MCP `reply` tool answers the same. One whose other participant has no session (404 `unknown_recipient`) is refused with `not sent: <why>`. One that answers `queued` prints [why](#a-queued-send) above the `sent` line |

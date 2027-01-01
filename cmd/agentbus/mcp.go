@@ -52,7 +52,8 @@ func (c *cli) mcp(args []string) int {
 	s := &mcp.Server{Name: "agentbus", Version: version, Instructions: mcpInstructions, Tools: []mcp.Tool{{
 		Name: "list",
 		Description: "The sessions you can message: host/title, harness, status, group and roles, with you marked (you). " +
-			"A status ending in \"not heard from since\" is a session whose workstation has stopped reporting: a message to it waits " +
+			"A status with \"waiting on a person\" is a session stopped until a person answers it, which can take days: a message " +
+			"to it waits until they answer and its turn ends. A status ending in \"not heard from since\" is a session whose workstation has stopped reporting: a message to it waits " +
 			"until it's back. A status with \"muted\" is a session a person has muted: it can't send, and a message to it is refused. " +
 			"Sessions that have ended are left out unless all is true.",
 		InputSchema: object(map[string]any{
