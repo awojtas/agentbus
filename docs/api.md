@@ -657,14 +657,24 @@ queued isn't queued twice, and one a turn was starting with isn't queued again (
 While it waits, the daemon rewrites its text with its age (`thread/queue/update`) a minute after it was
 sent, then each time that age doubles, at most an hour apart. A rewrite keeps the ID and the place in
 the queue. Codex refuses one that comes after the turn has taken the message, which then reads with its
-last bound. A session that stops being listed,
-whose process ends or whose Codex moves to another thread, has its waiting message taken back off the
-queue (`thread/queue/delete`), so it can't surface when the thread is next resumed. A turn may already
-have it, so the daemon watches the rollout as it does for a withdrawal ([Daemon](#daemon)): the message
-is `delivered` if it shows there, and otherwise fails with "the session has ended". It is `unconfirmed`
-when that can't be told, as when the session registered no rollout or the daemon stops meanwhile. The
-session's status is read from the end of its rollout: busy after a `task_started` event, idle after
-`task_complete` or `turn_aborted`.
+last bound.
+
+Codex may have a message whose `thread/queue/add` it never answered, as when the app-server exits or 45
+seconds pass, and one an earlier daemon handed over when the app-server can't be asked about it. Such a
+message stays `queued`, never `failed`: the daemon goes on watching the rollout, and looks for it on the
+queue again after 15 seconds, then at intervals that double up to 5 minutes, or at once when its sender
+withdraws it. Found there, it is waited for like any other. In neither place, it is `unconfirmed` once the
+rollout has been watched as for a withdrawal. One Codex refuses, or was never given because the
+app-server didn't get that far, fails with the reason.
+
+A session that stops being listed, whose process ends or whose Codex moves to another thread, has its
+waiting message taken back off the queue (`thread/queue/delete`), so it can't surface when the thread is
+next resumed. A turn may already have it, so the daemon watches the rollout as it does for a withdrawal
+([Daemon](#daemon)): the message is `delivered` if it shows there, and otherwise fails with "the session
+has ended". It is `unconfirmed` when that can't be told, as when the session registered no rollout, the
+daemon stops meanwhile, or the app-server didn't confirm taking it off the queue. The session's status
+is read from the end of its rollout: busy after a `task_started` event, idle after `task_complete` or
+`turn_aborted`.
 
 OpenCode: agentbus's plugin, installed by `agentbus opencode install`, delivers. One file serves
 OpenCode 1 and, from 2.3.0, OpenCode 2, where [some things differ](#opencode-2). An OpenCode 1 before
