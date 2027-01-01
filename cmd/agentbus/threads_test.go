@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -703,5 +704,90 @@ func TestQuote(t *testing.T) {
 		if got := quote(c.arg, "windows"); got != c.windows {
 			t.Errorf("%s on Windows = %s, want %s", c.arg, got, c.windows)
 		}
+	}
+}
+
+func TestThreadsQueued(t *testing.T) {
+	entry := func(id string, m wire.Message, age time.Duration, to wire.Session) wire.Thread {
+		m.ToHost, m.ToTitle, m.State, m.Sent = "host2", "bob", wire.StateQueued, sent
+		return wire.Thread{ID: id, A: alice, B: bob, Messages: 4, Last: m, Queued: &wire.Queued{AgeSeconds: age.Seconds(), Recipient: to}}
+	}
+	fromAlice := wire.Message{ID: "m1", FromHost: "host1", FromTitle: "alice", Text: "are you\nthere"}
+	withdrawing := fromAlice
+	withdrawing.Withdrawing = true
+	d := &failedDaemon{page: wire.ThreadPage{Threads: []wire.Thread{
+		entry("t1", fromAlice, 74*time.Hour+5*time.Minute, wire.Session{Status: wire.StatusBusy, Waiting: true}),
+		entry("t2", wire.Message{ID: "p", FromTitle: wire.Person, Person: true, Text: "hi"}, 2*time.Hour, wire.Session{Status: wire.StatusBusy}),
+		entry("t3", withdrawing, 12*time.Minute, wire.Session{Status: wire.StatusIdle, Unheard: true, LastSeen: brokerStart}),
+		entry("t4", fromAlice, 40*time.Second, wire.Session{Status: wire.StatusIdle}),
+		entry("t5", fromAlice, 0, wire.Session{Status: wire.StatusGone}),
+	}, Next: "42"}}
+	srv := httptest.NewServer(d)
+	t.Cleanup(srv.Close)
+	setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
+
+	r := runCLI("", personEnv, "threads", "--queued", "--session", "bob", "--limit", "5", "--before", "7")
+	if r.code != exitOK {
+		t.Fatalf("threads --queued = %+v", r)
+	}
+	when, seen := sent.Local().Format("2006-01-02 15:04"), brokerStart.Local().Format("2006-01-02 15:04")
+	want := [][]string{
+		{"t1", when, "3d2h", "host1/alice → host2/bob", "waiting on a person", "are you…"},
+		{"t2", when, "2h0m", "person → host2/bob", "busy", "hi"},
+		{"t3", when, "12m", "host1/alice → host2/bob", "idle, not heard from since " + seen + ", withdrawal asked for", "are you…"},
+		{"t4", when, "40s", "host1/alice → host2/bob", "idle", "are you…"},
+		{"t5", when, "0s", "host1/alice → host2/bob", "ended", "are you…"},
+		{"more: agentbus threads --queued --session bob --limit 5 --before 42"},
+	}
+	lines := strings.Split(strings.TrimSuffix(r.stdout, "\n"), "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("threads --queued printed %d lines, want %d:\n%s", len(lines), len(want), r.stdout)
+	}
+	columns := regexp.MustCompile(` {2,}`)
+	for i, line := range lines {
+		if got := columns.Split(line, -1); !slices.Equal(got, want[i]) {
+			t.Errorf("line %d = %q, want %q", i, got, want[i])
+		}
+	}
+	if q := d.queries[len(d.queries)-1]; q != "before=7&limit=5&queued=true&session=bob" {
+		t.Errorf("query = %q", q)
+	}
+
+	r = runCLI("", personEnv, "threads", "--queued", "--json")
+	var page wire.ThreadPage
+	if err := json.Unmarshal([]byte(r.stdout), &page); err != nil || r.code != exitOK || len(page.Threads) != 5 || page.Next != "42" ||
+		page.Threads[0].Queued == nil || page.Threads[0].Queued.AgeSeconds != (74*time.Hour+5*time.Minute).Seconds() || !page.Threads[0].Queued.Recipient.Waiting {
+		t.Errorf("threads --queued --json = %+v, %v", r, err)
+	}
+
+	d.page = wire.ThreadPage{Threads: []wire.Thread{}}
+	if r := runCLI("", personEnv, "threads", "--queued"); r.code != exitOK || r.stdout != "(No messages waiting)\n" {
+		t.Errorf("threads --queued with none = %+v", r)
+	}
+	for _, args := range [][]string{{"--since", "24h"}, {"--failed"}, {"--follow"}, {"--no-reply"}, {"--text", "x"}, {"--group", "x"}} {
+		if r := runCLI("", personEnv, append([]string{"threads", "--queued"}, args...)...); r.code != exitUsage {
+			t.Errorf("--queued %v = %+v, want usage", args, r)
+		}
+	}
+}
+
+// Against a daemon too old for --queued, the command says the daemon is what to update; a daemon
+// says the same of its broker.
+func TestThreadsQueuedFromADaemonTooOld(t *testing.T) {
+	older := shifted(0, -1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/config" {
+			_ = json.NewEncoder(w).Encode(wire.Config{Protocol: older, Host: "host1"})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(protocolRefusal(wire.ProtocolVersion, older))
+	}))
+	t.Cleanup(srv.Close)
+	setConnect(t, func() (*http.Client, string, error) { return srv.Client(), srv.URL, nil })
+	if r := runCLI("", personEnv, "threads", "--queued"); r.code != exitRefused || !strings.Contains(r.stderr, "the daemon speaks protocol "+older) ||
+		!strings.Contains(r.stderr, "update what runs the daemon") {
+		t.Errorf("threads --queued = %+v, want it to say to update the daemon", r)
 	}
 }

@@ -121,6 +121,9 @@ func (t ids) thread(th *wire.Thread) {
 	t.in(&th.A.ID)
 	t.in(&th.B.ID)
 	t.message(&th.Last)
+	if th.Queued != nil {
+		t.in(&th.Queued.Recipient.ID)
+	}
 }
 
 // answer puts local IDs in v, the broker's answer, and in its refusal. It returns v, since some

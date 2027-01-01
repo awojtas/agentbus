@@ -34,6 +34,28 @@
       "person": true,
       "picked": 1,
       "withdrawing": true
+    },
+    "queued": {
+      "ageSeconds": 1.5,
+      "recipient": {
+        "id": "string",
+        "host": "string",
+        "title": "string",
+        "group": "string",
+        "roles": [
+          "string"
+        ],
+        "purpose": "string",
+        "harness": "harness",
+        "status": "sessionstatus",
+        "waiting": true,
+        "lastSeen": "2026-01-02T03:04:05Z",
+        "unheard": true,
+        "muted": true,
+        "subagents": [
+          "string"
+        ]
+      }
     }
   },
   "messages": [

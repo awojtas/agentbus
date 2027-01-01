@@ -96,6 +96,11 @@ func (b *Broker) FailedThreads(ctx context.Context, session, before string, sinc
 	return b.c.FailedThreads(ctx, session, before, since, limit)
 }
 
+// QueuedThreads lists every message still queued, oldest first, as Client.QueuedThreads does.
+func (b *Broker) QueuedThreads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error) {
+	return b.c.QueuedThreads(ctx, session, before, limit)
+}
+
 // Thread returns thread id's newest limit messages, and the version to pass as since to wait for
 // its next change.
 func (b *Broker) Thread(ctx context.Context, id string, limit int, since string) (wire.ThreadView, string, error) {

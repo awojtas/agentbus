@@ -163,3 +163,33 @@ func TestFindThreadsSendsItsFilter(t *testing.T) {
 		t.Errorf("no filter: %v with query %q, want none", err, query)
 	}
 }
+
+// A server from before queued ignores the parameter, and its entries say nothing of what they wait
+// for, even when a thread's newest message happens to be queued.
+func TestQueuedThreadsRefusesAServerThatIgnoresIt(t *testing.T) {
+	var query string
+	th := wire.Thread{ID: "t1", Last: wire.Message{ID: "m1", State: wire.StateQueued}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		_ = json.NewEncoder(w).Encode(wire.ThreadPage{Threads: []wire.Thread{th}})
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	for name, cl := range map[string]interface {
+		QueuedThreads(ctx context.Context, session, before string, limit int) (wire.ThreadPage, error)
+	}{"daemon": New(srv.Client(), srv.URL), "broker": NewBroker(srv.Client(), srv.URL, "")} {
+		th.Queued = nil
+		_, err := cl.QueuedThreads(ctx, "bob", "7", 5)
+		var we *wire.Error
+		if !errors.As(err, &we) || we.Code != wire.ErrUnsupported || !strings.Contains(we.Message, "the "+name+" is too old for threads --queued") {
+			t.Errorf("%s: entries without queued: %v, want unsupported, too old", name, err)
+		}
+		if query != "before=7&limit=5&queued=true&session=bob" {
+			t.Errorf("%s: query = %q", name, query)
+		}
+		th.Queued = &wire.Queued{AgeSeconds: 1}
+		if page, err := cl.QueuedThreads(ctx, "", "", 0); err != nil || len(page.Threads) != 1 {
+			t.Errorf("%s: queued = %+v, %v", name, page, err)
+		}
+	}
+}

@@ -14,7 +14,7 @@ import (
 
 // ProtocolVersion is sent as the Agentbus-Protocol header on every request. A server accepts its own
 // major version at its own minor or the one before, so the package and its hosts can update apart.
-const ProtocolVersion = "2.14"
+const ProtocolVersion = "2.15"
 
 // ProtocolHeader carries ProtocolVersion.
 const ProtocolHeader = "Agentbus-Protocol"
@@ -400,6 +400,15 @@ type Thread struct {
 	Created  time.Time `json:"created"`
 	// Last is the thread's newest message.
 	Last Message `json:"last"`
+	// Queued is set only in a list of queued messages, where Last is the message it is about.
+	Queued *Queued `json:"queued,omitempty"`
+}
+
+// Queued is how long a message still queued has waited, by the broker's clock, and its recipient as
+// the broker last heard of it.
+type Queued struct {
+	AgeSeconds float64 `json:"ageSeconds"`
+	Recipient  Session `json:"recipient"`
 }
 
 // ThreadPage is one page of threads, newest activity first. Next, when set, is the before that

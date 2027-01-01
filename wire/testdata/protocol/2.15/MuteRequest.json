@@ -1,0 +1,8 @@
+{
+  "from": {
+    "string": "string"
+  },
+  "thread": "string",
+  "session": "string",
+  "muted": true
+}

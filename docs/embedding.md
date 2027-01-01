@@ -200,6 +200,10 @@ existing version's.
 
 #### Protocol history
 
+- **2.15**: `GET /v1/threads` takes `queued`, and then lists the messages still queued, oldest first,
+  one entry for each, with `last` the message and `queued` its age and recipient. A broker before 2.15
+  refuses a 2.15 daemon, so the relay moves first; through the daemon that is 501 `unsupported`,
+  saying the broker is too old.
 - **2.14**: the daemon's `POST /v1/withdraw` and the broker's `POST /v1/messages/{id}/withdraw`, which
   take back a queued message; its state `withdrawn`, which a daemon reports; and the refusal 409
   `too_late`. A message's `withdrawing` and `withdrawn` in `wire.Stats` are new in answers. A daemon
