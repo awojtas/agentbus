@@ -132,6 +132,9 @@ type daemon struct {
 	reportsDone bool
 	// reportBackoff is the first wait between report's attempts, doubling up to reportBackoffMax.
 	reportBackoff, reportBackoffMax time.Duration
+	// syncEvery and followEvery are the package's, copied before the loops start: a loop can outlive
+	// run's wait for it, and then reading the variable itself would race with a test changing it.
+	syncEvery, followEvery time.Duration
 }
 
 func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
@@ -171,6 +174,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 		seen:  map[string]time.Time{}, queues: map[string][]wire.Message{}, running: map[string]bool{}, asked: map[string]chan struct{}{},
 		reports: map[string][]wire.StateUpdate{}, early: map[string][]wire.StateUpdate{},
 		reportBackoff: time.Second, reportBackoffMax: time.Minute,
+		syncEvery: syncEvery, followEvery: followEvery,
 	}
 	d.openCode = newOpenCode(d.requestSync, d.hand, d.unhand)
 	d.claude = &claude{
@@ -429,7 +433,7 @@ func (d *daemon) sync(ctx context.Context) error {
 }
 
 func (d *daemon) syncLoop(ctx context.Context) {
-	t := time.NewTicker(syncEvery)
+	t := time.NewTicker(d.syncEvery)
 	defer t.Stop()
 	failing := false
 	first := true
