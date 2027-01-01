@@ -528,9 +528,11 @@ func TestRefusedWaitingNoticeIsTriedAgain(t *testing.T) {
 	}
 	m := queuedAs(failed)
 	d.follow(m)
-	later := time.Now().Add(tellAfter + time.Minute)
+	f := d.followed.m["m1"]
+	f.Until = f.Until.Add(-tellAfter)
+	at := time.Now()
 	for i := 1; i <= maxNoticeTries; i++ {
-		if !d.followed.untold("m1", later) {
+		if !d.followed.untold("m1", at) {
 			t.Fatalf("not due before try %d", i)
 		}
 		d.tell(m, nil)
@@ -538,6 +540,7 @@ func TestRefusedWaitingNoticeIsTriedAgain(t *testing.T) {
 		if d.followed.untold("m1", time.Now()) {
 			t.Fatalf("due again at once after try %d", i)
 		}
+		at = time.Now().Add(followOldEvery)
 	}
 	if f := d.followed.m["m1"]; f == nil || !f.Told || f.tries != 0 {
 		t.Fatalf("followed = %+v, want it followed, told, and its outcome's tries unspent", f)
