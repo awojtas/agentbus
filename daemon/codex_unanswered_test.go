@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -99,6 +100,74 @@ func TestMessageCodexQueuedUnansweredCanBeWithdrawn(t *testing.T) {
 	}
 }
 
+// The next app-server answers that the item isn't there, which is also its answer once a turn has it.
+func TestWithdrawalCodexCarriedOutUnansweredIsSettled(t *testing.T) {
+	shortRetry(t)
+	shortSettle(t)
+	f := newFakeCodex(t)
+	f.flag("drop", true)
+	h := f.startCodex(t)
+	h.sendAsync(t, "m1", "cx", "hello")
+	f.waitQueued()
+	h.queue(t, "m2", "cx")
+	h.wantWithdrawn(t, "m1")
+	f.startTurn(f.waitQueued())
+	h.waitState(t, "m2", wire.StateDelivered)
+}
+
+func TestWithdrawalCodexCarriedOutUnansweredAfterATurnTookTheMessageIsDelivered(t *testing.T) {
+	shortRetry(t)
+	shortSettle(t)
+	f := newFakeCodex(t)
+	f.flag("drop", true)
+	h := f.startCodex(t)
+	h.sendAsync(t, "m1", "cx", "hello")
+	it := f.waitQueued()
+	f.write(taskStarted)
+	h.askWithdrawal(t, "s1", "m1")
+	f.waitFor("never asked again", func() bool { return f.called("thread/queue/delete") > 1 })
+	h.stillQueued(t, "m1")
+	f.write(it.userMessage())
+	h.waitState(t, "m1", wire.StateDelivered)
+}
+
+// The daemon that started the delivery has stopped, so the next one takes the message back.
+func TestWithdrawalCodexCarriedOutUnansweredIsSettledByTheNextDaemon(t *testing.T) {
+	it := fakeItem{ID: "q1", ClientID: messageUUID("m1"), Text: "earlier"}
+	for name, c := range map[string]struct {
+		handed, turn, moved bool
+		want                wire.State
+	}{
+		"handed over":                       {handed: true, want: wire.StateWithdrawn},
+		"not known to be handed over":       {want: wire.StateWithdrawn},
+		"a turn had it":                     {turn: true, want: wire.StateDelivered},
+		"the session moved to a new thread": {moved: true, want: wire.StateUnconfirmed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shortSettle(t)
+			f := newFakeCodex(t)
+			f.setQueue(it)
+			f.flag("drop", true)
+			cx := &codex{log: slog.New(slog.DiscardHandler), poll: codexPoll}
+			h := f.registration().Handle
+			var unanswered string
+			if st, _, err := cx.recall(t.Context(), h, "m1", c.handed, &unanswered); err == nil {
+				t.Fatalf("recall = %s, want an error while Codex hasn't answered", st)
+			}
+			if c.turn {
+				f.write(taskStarted, it.userMessage())
+			}
+			if c.moved {
+				h.CodexThread = "thread-2"
+			}
+			st, reason, err := cx.recall(t.Context(), h, "m1", c.handed, &unanswered)
+			if err != nil || st != c.want {
+				t.Errorf("recall = %s (%s), %v, want %s", st, reason, err, c.want)
+			}
+		})
+	}
+}
+
 // A message that can't be taken back off an ended session's queue may still arrive once it is resumed.
 func TestMessageLeftOnAnEndedCodexSessionsQueueIsUnconfirmed(t *testing.T) {
 	for name, answered := range map[string]bool{"queued": true, "queued unanswered": false} {
@@ -129,4 +198,30 @@ func TestMessageCodexNeverHadFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The sender asked first, so the session ending meanwhile doesn't make it a failure.
+func TestWithdrawalCodexCarriedOutUnansweredOutlastsItsSession(t *testing.T) {
+	shortSettle(t)
+	f := newFakeCodex(t)
+	f.flag("drop", true)
+	cx := &codex{log: slog.New(slog.DiscardHandler), poll: codexPoll}
+	h := f.registration().Handle
+	asked, ended, got := make(chan struct{}), make(chan struct{}), make(chan wire.State, 1)
+	go func() {
+		st, _ := cx.deliver(t.Context(), h, wire.Message{ID: "m1", Text: "hi", Sent: time.Now()}, false, func() {}, asked, func() (wire.Handle, bool) {
+			select {
+			case <-ended:
+				return wire.Handle{}, false
+			default:
+				return h, true
+			}
+		})
+		got <- st
+	}()
+	f.waitQueued()
+	close(asked)
+	f.waitFor("never took the message back", func() bool { return len(f.queue()) == 0 })
+	close(ended)
+	f.wantState(got, wire.StateWithdrawn)
 }

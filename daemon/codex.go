@@ -186,6 +186,8 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 	next := nextRewrite(m.Sent, written)
 	// recall is when to try to take the message back; zero is never.
 	var recall time.Time
+	// unanswered is whether Codex may have taken the message back already without saying so.
+	unanswered := false
 	for {
 		t := time.NewTimer(c.poll)
 		select {
@@ -224,12 +226,13 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 		}
 		if item != "" && !recall.IsZero() && !time.Now().Before(recall) {
 			recall = time.Time{}
-			deleted, err := c.withdraw(ctx, h.CodexThread, item)
+			deleted, sent, err := c.withdraw(ctx, h.CodexThread, item)
 			switch {
 			case err != nil:
+				unanswered = unanswered || sent
 				c.log.Warn("agentbus: withdrawing a message from a Codex thread's queue", "thread", h.CodexThread, "err", err)
 				recall = time.Now().Add(codexRetry)
-			case deleted:
+			case deleted || unanswered:
 				st, reason, err := c.settle(ctx, w, h.CodexRollout)
 				if err != nil {
 					return wire.StateQueued, ""
@@ -249,7 +252,7 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 			continue
 		}
 		if item != "" {
-			_, left = c.withdraw(ctx, h.CodexThread, item)
+			_, _, left = c.withdraw(ctx, h.CodexThread, item)
 		}
 		if left != nil {
 			c.log.Warn("agentbus: taking a message back off an ended Codex thread's queue", "thread", h.CodexThread, "err", left)
@@ -261,6 +264,8 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 			return wire.StateUnconfirmed, "the agentbus daemon stopped as the session ended, so whether a turn had it isn't known"
 		case st == wire.StateWithdrawn && left != nil:
 			return wire.StateUnconfirmed, "the session has ended, and the message may still be on its Codex queue, to arrive if it is resumed: " + left.Error()
+		case st == wire.StateWithdrawn && unanswered:
+			return wire.StateWithdrawn, ""
 		case st == wire.StateWithdrawn:
 			return wire.StateFailed, endedReason
 		}
@@ -414,13 +419,15 @@ func (c *codex) settle(ctx context.Context, w *rolloutWatch, rollout string) (wi
 }
 
 // withdraw takes an item off a thread's queue, and reports whether it was still there. That alone
-// doesn't say no turn has it: see settle.
-func (c *codex) withdraw(ctx context.Context, thread, item string) (deleted bool, err error) {
+// doesn't say no turn has it: see settle. With an error, unanswered is whether Codex may have done it
+// all the same.
+func (c *codex) withdraw(ctx context.Context, thread, item string) (deleted, unanswered bool, err error) {
 	err = c.rpc(ctx, func(call rpcCall) error {
 		deleted, err = remove(call, thread, item)
+		unanswered = errors.Is(err, errUnanswered)
 		return err
 	})
-	return deleted, err
+	return deleted, unanswered, err
 }
 
 func remove(call rpcCall, thread, item string) (bool, error) {
@@ -432,8 +439,9 @@ func remove(call rpcCall, thread, item string) (bool, error) {
 }
 
 // recall takes back message msgID, which an earlier daemon may have queued on the session's thread,
-// and says what became of it. handed is whether one is known to have.
-func (c *codex) recall(ctx context.Context, h wire.Handle, msgID string, handed bool) (wire.State, string, error) {
+// and says what became of it. handed is whether one is known to have. unanswered, kept from one try to
+// the next, is the thread Codex may have taken it off without saying so.
+func (c *codex) recall(ctx context.Context, h wire.Handle, msgID string, handed bool, unanswered *string) (wire.State, string, error) {
 	id := messageUUID(msgID)
 	w := &rolloutWatch{want: []byte(id)}
 	deleted := false
@@ -446,6 +454,9 @@ func (c *codex) recall(ctx context.Context, h wire.Handle, msgID string, handed 
 			if item.ClientID == id {
 				handed = true
 				deleted, err = remove(call, h.CodexThread, item.ID)
+				if errors.Is(err, errUnanswered) {
+					*unanswered = h.CodexThread
+				}
 				return err
 			}
 		}
@@ -454,10 +465,10 @@ func (c *codex) recall(ctx context.Context, h wire.Handle, msgID string, handed 
 	if err != nil {
 		return "", "", err
 	}
-	if !handed {
+	if !handed && *unanswered == "" {
 		return wire.StateWithdrawn, "", nil
 	}
-	if deleted {
+	if deleted || *unanswered == h.CodexThread {
 		return c.settle(ctx, w, h.CodexRollout)
 	}
 	return c.settleHanded(ctx, w, h.CodexRollout, handedReason)

@@ -189,8 +189,9 @@ func (d *daemon) takeOffLocked(recipient, id string) bool {
 // one may have.
 func (d *daemon) takeBack(ctx context.Context, m wire.Message) {
 	defer d.wg.Done()
+	var unanswered string
 	for backoff := d.reportBackoff; ; backoff = min(backoff*2, d.reportBackoffMax) {
-		st, reason, err := d.recall(ctx, m)
+		st, reason, err := d.recall(ctx, m, &unanswered)
 		if err == nil {
 			d.delivered(m.ID, st, reason)
 			return
@@ -208,13 +209,13 @@ func (d *daemon) takeBack(ctx context.Context, m wire.Message) {
 	}
 }
 
-// recall is what became of m. An error means that can't be told yet.
-func (d *daemon) recall(ctx context.Context, m wire.Message) (wire.State, string, error) {
+// recall is what became of m. An error means that can't be told yet. unanswered is codex.recall's.
+func (d *daemon) recall(ctx context.Context, m wire.Message, unanswered *string) (wire.State, string, error) {
 	was := d.handed.has(m.ID)
 	if r, ok := d.lookupBroker(m.To); ok && r.Harness == wire.HarnessCodex {
-		return d.codex.recall(ctx, r.Handle, m.ID, was)
+		return d.codex.recall(ctx, r.Handle, m.ID, was, unanswered)
 	}
-	if was {
+	if was || *unanswered != "" {
 		return wire.StateUnconfirmed, handedReason, nil
 	}
 	return wire.StateWithdrawn, "", nil

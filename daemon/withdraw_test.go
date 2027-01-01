@@ -335,7 +335,7 @@ func TestWithdrawSettlesWhatAnEarlierDaemonGaveCodex(t *testing.T) {
 				}
 			}
 			cx := &codex{log: slog.New(slog.DiscardHandler), poll: codexPoll}
-			st, reason, err := cx.recall(context.Background(), f.registration().Handle, "m1", c.handed)
+			st, reason, err := cx.recall(context.Background(), f.registration().Handle, "m1", c.handed, new(string))
 			if err != nil || st != c.want {
 				t.Errorf("recall = %s (%s), %v, want %s", st, reason, err, c.want)
 			}
