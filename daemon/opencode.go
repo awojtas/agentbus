@@ -147,7 +147,7 @@ func (o *openCode) deliver(ctx context.Context, h wire.Handle, m wire.Message, a
 			case !claimed.IsZero() && time.Since(claimed) > openCodeResultWait:
 				return wire.StateUnconfirmed, "OpenCode's agentbus plugin didn't report the delivery"
 			case claimed.IsZero() && !live():
-				return wire.StateFailed, "the session has ended"
+				return wire.StateFailed, endedReason
 			}
 		}
 	}

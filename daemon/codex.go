@@ -262,7 +262,7 @@ func (c *codex) deliver(ctx context.Context, h wire.Handle, m wire.Message, hand
 		case st == wire.StateWithdrawn && left != nil:
 			return wire.StateUnconfirmed, "the session has ended, and the message may still be on its Codex queue, to arrive if it is resumed: " + left.Error()
 		case st == wire.StateWithdrawn:
-			return wire.StateFailed, "the session has ended"
+			return wire.StateFailed, endedReason
 		}
 		return st, reason
 	}

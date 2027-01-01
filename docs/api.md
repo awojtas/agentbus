@@ -529,6 +529,12 @@ to a process started at another time means the session has ended. A delivery tha
 its session has ended, or isn't registered, reports the host's sessions again before its result, so
 the broker knows of the end when it takes the result.
 
+Every message waiting for a session that ended fails with "the session has ended", unless its harness
+may already have it. The daemon keeps the broker IDs of the sessions it has reported in `reported.json`
+beside `registry.json`, at most 1000, those longest gone dropped first, so it can tell after the session
+has left the registry or the host's list, and after a restart. "The session isn't registered on <host>"
+is for one it has no record of, or can't tell about because the host hasn't yet listed its sessions.
+
 A host that runs sessions itself can list them with `Config.Discover`, so they need no hook to
 register: each report calls it, a session it stops listing is reported gone, and a registration
 with the same ID takes precedence. A failed call keeps its last answer. No message is delivered
