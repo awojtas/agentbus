@@ -50,22 +50,18 @@ func TestClaudeStatus(t *testing.T) {
 	}
 }
 
-// A stop leaves a message queued when nothing was written, and unconfirmed once it was, without
-// waiting for a session that is slow to close.
+// A stop leaves a message queued when nothing was written, and gives one fully written until the
+// daemon's time to settle is up, even for a session slow to close.
 func TestClaudeDeliveryWhenTheDaemonStops(t *testing.T) {
-	sock := filepath.Join(shortDir(t), "cc.sock")
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	c := &claude{log: slog.New(slog.DiscardHandler), waiting: map[string]chan receipt{}, sent: map[string]sentMessage{}}
+	c, ln, h := claudeAt(t)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	settle, giveUp := context.WithCancel(context.Background())
+	defer giveUp()
 
 	done := make(chan wire.State, 1)
 	go func() {
-		st, _ := c.deliver(ctx, wire.Handle{ClaudeSocket: sock}, wire.Message{ID: "m1"})
+		st, _ := c.deliver(ctx, settle, h, wire.Message{ID: "m1"})
 		done <- st
 	}()
 	conn, err := ln.Accept()
@@ -80,19 +76,73 @@ func TestClaudeDeliveryWhenTheDaemonStops(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Let the write return, or the stop can still cut it off.
+	time.Sleep(50 * time.Millisecond)
+	stop()
+	select {
+	case st := <-done:
+		t.Fatalf("the stop ended the delivery, %s, with time left to settle it", st)
+	case <-time.After(2 * shortReceiptWait):
+	}
+	giveUp()
+	select {
+	case st := <-done:
+		if st != wire.StateUnconfirmed {
+			t.Errorf("never answered for: %s, want unconfirmed", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delivery outlived its time to settle")
+	}
+
+	if st, reason := c.deliver(ctx, settle, h, wire.Message{ID: "m2"}); st != wire.StateQueued {
+		t.Errorf("stopped before the write: %s (%s), want queued", st, reason)
+	}
+}
+
+// A message cut off part-way can't be answered for, so the stop ends its delivery at once.
+func TestStopCutsOffAMessagePartlyWritten(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Go doesn't say how much of a write it cancelled on Windows was written")
+	}
+	c, ln, h := claudeAt(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan wire.State, 1)
+	go func() {
+		// More than the socket's buffers hold.
+		st, _ := c.deliver(ctx, context.Background(), h, wire.Message{ID: "m1", Text: strings.Repeat("x", 16<<20)})
+		done <- st
+	}()
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
 	stop()
 	select {
 	case st := <-done:
 		if st != wire.StateUnconfirmed {
-			t.Errorf("stopped after the write: %s, want unconfirmed", st)
+			t.Errorf("cut off part-way: %s, want unconfirmed", st)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("the delivery outlived the stop")
+		t.Fatal("the stop didn't cut the write off")
 	}
+}
 
-	if st, reason := c.deliver(ctx, wire.Handle{ClaudeSocket: sock}, wire.Message{ID: "m2"}); st != wire.StateQueued {
-		t.Errorf("stopped before the write: %s (%s), want queued", st, reason)
+// claudeAt is a claude adapter, and a session's socket for a test to serve itself.
+func claudeAt(t *testing.T) (*claude, net.Listener, wire.Handle) {
+	t.Helper()
+	sock := filepath.Join(shortDir(t), "cc.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { ln.Close() })
+	c := &claude{log: slog.New(slog.DiscardHandler), waiting: map[string]chan receipt{}, sent: map[string]sentMessage{}}
+	return c, ln, wire.Handle{ClaudeSocket: sock}
 }
 
 // Claude Code closes a named pipe, and only then, when it doesn't accept the token; otherwise it
@@ -107,8 +157,14 @@ func TestClaudePipeRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		accept bool
+		stop   bool
 		want   wire.State
-	}{{"accepted", true, wire.StateDelivered}, {"refused", false, wire.StateFailed}} {
+	}{
+		{"accepted", true, false, wire.StateDelivered},
+		{"refused", false, false, wire.StateFailed},
+		{"accepted as the daemon stops", true, true, wire.StateDelivered},
+		{"refused as the daemon stops", false, true, wire.StateFailed},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sock, dir := cc.ReceiptPath(""), t.TempDir()
 			if err := os.Mkdir(filepath.Join(dir, "sessions"), 0o700); err != nil {
@@ -123,12 +179,22 @@ func TestClaudePipeRefusal(t *testing.T) {
 			}
 			defer ln.Close()
 			held := make(chan cc.Conn, 1)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
 			go func() {
 				conn, err := ln.Accept()
 				if err != nil {
 					return
 				}
-				bufio.NewReader(conn).ReadString('\n')
+				r := bufio.NewReader(conn)
+				r.ReadString('\n')
+				r.ReadString('\n')
+				if tc.stop {
+					// Let the write return, or the stop can still cut it off.
+					time.Sleep(50 * time.Millisecond)
+					stop()
+					time.Sleep(50 * time.Millisecond)
+				}
 				if !tc.accept {
 					conn.Close()
 					return
@@ -136,7 +202,7 @@ func TestClaudePipeRefusal(t *testing.T) {
 				held <- conn
 			}()
 			c := &claude{dir: dir, log: slog.New(slog.DiscardHandler), waiting: map[string]chan receipt{}, sent: map[string]sentMessage{}}
-			st, reason := c.deliver(context.Background(), wire.Handle{ClaudeSocket: sock, ClaudeToken: "tok", PID: os.Getpid()}, wire.Message{ID: "m1"})
+			st, reason := c.deliver(ctx, context.Background(), wire.Handle{ClaudeSocket: sock, ClaudeToken: "tok", PID: os.Getpid()}, wire.Message{ID: "m1"})
 			if st != tc.want {
 				t.Errorf("state = %s (%s), want %s", st, reason, tc.want)
 			}

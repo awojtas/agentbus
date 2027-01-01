@@ -582,9 +582,12 @@ The daemon delivers to Claude Code, Codex and OpenCode; a message to any other h
 the reason.
 
 Stopping: a daemon told to stop starts no more deliveries and has 5 seconds in all to answer the
-local API's open requests and report the results it has. A message already written to Claude Code, or
-taken by an OpenCode poll, and not yet answered for is reported `unconfirmed`, so the next daemon
-doesn't deliver it again and a sender being followed gets a notice. One not handed over yet stays
+local API's open requests and report the results it has. A message already written in full to Claude
+Code still gets its 3 seconds for a receipt (below), and is reported as it would have been without the
+stop: `delivered` when none comes, `held` or `failed` when one says so. It is reported `unconfirmed` if
+the stop cut it off part-way, or if that takes longer than 4 of the 5 seconds, as when Claude Code is
+slow to read it. So is a message taken by an OpenCode poll and not yet answered for. The next daemon
+then doesn't deliver it again, and a sender being followed gets a notice. One not handed over yet stays
 `queued` for the next daemon, as does one waiting in Codex's queue, which the next daemon finds there.
 The next daemon reports, from `handed.json` (above), the results the broker didn't take in those 5
 seconds, as when it can't be reached. That file covers a daemon that is killed too.

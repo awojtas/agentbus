@@ -28,9 +28,13 @@ import (
 // Codex delivery sees its session's end. Tests shorten it.
 var syncEvery = 30 * time.Second
 
-// stopWait bounds how long a stopping daemon takes to answer the local API's open requests and to
-// report the results it has. Tests shorten it.
+// stopWait bounds how long a stopping daemon takes to answer the local API's open requests, see out
+// the deliveries already made and report their results. Tests shorten it.
 var stopWait = 5 * time.Second
+
+// settleWait is how much of stopWait a message already written to Claude Code has to be answered for,
+// leaving the rest to report the result. It covers claudeReceiptWait.
+func settleWait() time.Duration { return stopWait * 4 / 5 }
 
 const (
 	// idlePoll is how often a delivery waiting for its recipient to be idle looks again.
@@ -78,6 +82,8 @@ type daemon struct {
 	ctx context.Context
 	// reportCtx outlives ctx by stopWait, for the results of deliveries the stop cut short.
 	reportCtx context.Context
+	// settleCtx outlives ctx by settleWait, for messages already written to Claude Code.
+	settleCtx context.Context
 	cfg       Config
 	log       *slog.Logger
 	reg       *registry
@@ -171,9 +177,15 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	reportCtx, stopReports := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopReports()
 	d.reportCtx = reportCtx
-	if err := d.claude.listen(ctx); err != nil {
+	settleCtx, stopSettling := context.WithCancel(reportCtx)
+	defer stopSettling()
+	d.settleCtx = settleCtx
+	// Open until run returns, since a receipt can come while a stopping daemon waits for one.
+	receipts, err := d.claude.listen()
+	if err != nil {
 		return err
 	}
+	defer receipts.Close()
 	defer d.claude.unvouch()
 	ln, err := endpoint.Listen(dir)
 	if err != nil {
@@ -208,6 +220,7 @@ func run(ctx context.Context, cfg Config, dir, claudeConfigDir string) error {
 	}
 	// Results go to the broker while the servers shut down, in the same stopWait.
 	defer time.AfterFunc(stopWait, stopReports).Stop()
+	defer time.AfterFunc(settleWait(), stopSettling).Stop()
 	for _, s := range servers {
 		s.Shutdown(reportCtx)
 	}
@@ -627,7 +640,7 @@ func (d *daemon) deliver(ctx context.Context, m wire.Message, asked <-chan struc
 			}
 			// From here on it is too late to withdraw.
 			d.hand(m.ID)
-			st, reason := d.claude.deliver(ctx, r.Handle, m)
+			st, reason := d.claude.deliver(ctx, d.settleCtx, r.Handle, m)
 			if st == wire.StateQueued {
 				d.unhand(m.ID)
 			}
